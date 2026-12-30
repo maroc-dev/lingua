@@ -121,9 +121,9 @@ class Overlay(QWidget):
         rect, needed = self.geometry(), round(3.4 * self.source.look.font_size) + 2 * PAD + 14
         if rect.height() < needed:
             rect.setTop(rect.bottom() + 1 - needed)
-            self._move_to(rect)
+            self.move_to(rect)
 
-    def _move_to(self, rect):
+    def move_to(self, rect):
         screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
         self.source.place = to_place(rect, screen)
         self.place()  # snaps back if it is off screen
@@ -185,5 +185,5 @@ class Overlay(QWidget):
     def mouseReleaseEvent(self, event):
         if self._grab:
             self._grab = None
-            self._move_to(self.geometry())
+            self.move_to(self.geometry())
             self.moved.emit()

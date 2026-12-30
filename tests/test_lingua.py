@@ -10,7 +10,7 @@ import pytest
 from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication
 
-from lingua import engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
+from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
 from lingua.paths import asset
 from voxgo.audio.process_loopback import root_process
 
@@ -152,10 +152,10 @@ def test_big_text_gets_a_bigger_box(qt):
 
 
 def test_dashboard_shows_what_a_source_is_doing(qt):
-    app = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
-                          colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
-                          add_source=lambda: None, toggle_editing=lambda: None)
-    key, board = app.settings.sources[0].id, window.Dashboard(app)
+    fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
+                           colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
+                           add_source=lambda: None, toggle_editing=lambda: None)
+    key, board = fake.settings.sources[0].id, window.Dashboard(fake)
     assert not board.cards[key].start.isHidden()
     board.cards[key].show_state(engine.LISTENING)
     board.cards[key].show_level(-20)
@@ -199,3 +199,29 @@ def test_setup_form(qt, monkeypatch):
     form._summarise()
     form.go.click()
     assert (form.source.listen, form.source.learn, form.source.model, form.source.path) == ("ja", "en", "fugumt-ja-en", "")
+
+
+def test_four_sources_stack_like_a_list_and_are_saved(qt, monkeypatch):
+    class Form:  # someone choosing an app and pressing Start
+        def __init__(self, *_):
+            self.source = settings.Source("App", "C:/app.exe")
+
+        def exec_(self):
+            return True
+    monkeypatch.setattr(app, "SourceDialog", Form)
+    monkeypatch.setattr(app.Engine, "start", lambda *_: None)
+    lingua = app.App(qt)
+    for _ in range(4):
+        lingua.add_source()
+
+    def stacked():
+        boxes = [lingua.overlays[source.id].geometry() for source in lingua.settings.sources]
+        return all(above.bottom() < below.top() for below, above in zip(boxes, boxes[1:]))
+    assert stacked()
+    assert not lingua.window.dashboard.add.isEnabled()
+    lingua.change_look("font_size", 30)
+    assert lingua.overlays[lingua.settings.sources[0].id].height() > overlay.SMALLEST.height() and stacked()
+    lingua.save()
+    assert [source.look.font_size for source in settings.load().sources] == [30] * 4
+    lingua.remove_source(lingua.settings.sources[0])
+    assert len(settings.load().sources) == len(lingua.overlays) == 3 and lingua.window.dashboard.add.isEnabled()

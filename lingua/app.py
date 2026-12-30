@@ -129,8 +129,13 @@ class App(QObject):
         """One look for every source, applied while the slider moves."""
         for look in (self.settings.look, *(source.look for source in self.settings.sources)):
             setattr(look, field, value)
-        for overlay in self.overlays.values():
+        placed = []
+        for overlay in sorted(self.overlays.values(), key=lambda item: -item.geometry().bottom()):
             overlay.grow()
+            for lower in placed:  # bigger text makes taller boxes, so push the ones above further up
+                if overlay.geometry().intersects(lower):
+                    overlay.move_to(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
+            placed.append(overlay.geometry())
             overlay.update()
         self._save_soon.start()
 
