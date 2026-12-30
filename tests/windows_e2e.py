@@ -42,8 +42,14 @@ def wait(what, check, seconds):
 
 
 def overlay():
-    handle = user32.FindWindowW(None, "Lingua subtitles: Everything playing on this PC")
+    handle = user32.FindWindowW(None, "Lingua subtitles: All PC audio")
     return handle if handle and user32.IsWindowVisible(handle) else None
+
+
+def find(title):
+    """By handle, because Windows lists a dialog under its parent window and not on the desktop."""
+    handle = wait(f"the window {title}", lambda: user32.FindWindowW(None, title), 60)
+    return Desktop(backend="uia").window(handle=handle)
 
 
 def rect(handle):
@@ -75,13 +81,13 @@ def main(setup, shots):
     player = None
     try:
         subprocess.Popen([EXE])
-        form = Desktop(backend="uia").window(title="Set up Lingua")
-        form.wait("visible", timeout=60)
+        form = find("Welcome to Lingua")
+        form.wait("visible", timeout=30)
         picture("1-setup")
         started = time.monotonic()
         form.child_window(title="Download and start", control_type="Button").click_input()
-        window = Desktop(backend="uia").window(title="Lingua", control_type="Window")
-        window.child_window(title="Listening", control_type="Text").wait("exists", timeout=300)
+        window = find("Lingua")
+        window.child_window(title_re="Listening|Active", control_type="Text").wait("exists", timeout=300)
         step(f"downloaded and listening after {time.monotonic() - started:.0f} s")
         picture("2-listening")
 
@@ -118,12 +124,17 @@ def main(setup, shots):
         keyboard.send_keys("^%e")
         wait("clicks pass through again", lambda: overlay() and not takes_clicks(overlay()), 30)
 
+        for number, name in enumerate(("Languages", "Settings"), 5):
+            window.child_window(title=name, found_index=0).click_input()
+            time.sleep(1)
+            picture(f"{number}-{name.lower()}")
+
         step("hide and show")
         keyboard.send_keys("^%h")
         wait("the subtitles hide", lambda: not overlay(), 5)
         time.sleep(8)
         assert not overlay(), "hidden subtitles came back by themselves"
-        assert window.child_window(title="Listening", control_type="Text").exists(), "hiding stopped the source"
+        assert window.child_window(title_re="Listening|Active", control_type="Text").exists(), "hiding stopped the source"
         keyboard.send_keys("^%h")
         wait("the subtitles return", overlay, 30)
 
@@ -149,6 +160,7 @@ def main(setup, shots):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     folder = Path(sys.argv[2])
     folder.mkdir(parents=True, exist_ok=True)
     main(str(Path(sys.argv[1]).resolve()), folder)

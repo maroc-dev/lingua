@@ -2,12 +2,13 @@ import hashlib
 import io
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication
 
-from lingua import engine, hotkeys, models, overlay, settings, source_dialog
+from lingua import engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
 from voxgo.audio.process_loopback import root_process
 
 
@@ -28,8 +29,10 @@ def test_every_language_pair_has_a_translation_model():
 
 
 def test_picker_shows_size_and_other_languages():
-    assert models.describe("fugumt-en-ja", "en", "ja") == "FuguMT, 124 MB (recommended)\nFast. English to Japanese only."
-    assert models.describe("m2m100", "en", "ja").endswith("\nAlso supports Chinese, Korean, Russian.")
+    assert models.describe("fugumt-en-ja", "en", "ja") == (
+        "FuguMT (recommended)", "124 MB", "Fast.\nEnglish to Japanese only.")
+    title, size, note = models.describe("m2m100", "en", "ja")
+    assert (title, size) == ("M2M100", "496 MB") and note.endswith("\nAlso supports Chinese, Korean, Russian.")
 
 
 @pytest.mark.parametrize("sent, works", [(b"good", True), (b"evil", False), (b"go", False), (b"good+more", False)])
@@ -76,6 +79,12 @@ def test_app_with_helper_processes_resolves_to_its_main_one():
     assert root_process(rows, "discord.exe") == [10]
 
 
+def test_source_names_and_icons():
+    assert identity.app_name(r"C:\Games\hades.exe") == "Hades" and identity.app_name("") == identity.EVERYTHING
+    assert [identity.kind(path) for path in ("", r"C:\x\Discord.exe", "chrome.exe", "Spotify.exe", "Hades.exe")] == [
+        "monitor-speaker", "headphones", "globe", "music", "gamepad-2"]
+
+
 class Screen:
     def __init__(self, name, *area):
         self.name, self.availableGeometry = lambda: name, lambda: QRect(*area)
@@ -97,28 +106,54 @@ def line(source, text="こんにちは"):
 def test_overlay_hides_when_empty_and_keeps_lines_while_editing(qt):
     source = settings.Source("Game")
     source.look.seconds = 0.05
-    window = overlay.Overlay(source)
-    assert not window.isVisible()
-    window.add(line(source))
-    assert window.isVisible()
-    window.set_editing(True)
+    box = overlay.Overlay(source)
+    assert not box.isVisible()
+    box.add(line(source))
+    assert box.isVisible()
+    box.set_editing(True)
     time.sleep(0.1)
     qt.processEvents()
-    assert window._lines and window.isVisible()
-    window.set_editing(False)
+    assert box._lines and box.isVisible()
+    box.set_editing(False)
     time.sleep(0.1)
     qt.processEvents()
-    assert not window._lines and not window.isVisible()
+    assert not box._lines and not box.isVisible()
 
 
 def test_hidden_overlay_still_receives_subtitles(qt):
     source = settings.Source("Game", visible=False)
-    window = overlay.Overlay(source)
-    window.add(line(source))
-    assert not window.isVisible()
+    box = overlay.Overlay(source)
+    box.add(line(source))
+    assert not box.isVisible()
     source.visible = True
-    window.refresh()
-    assert window.isVisible()
+    box.refresh()
+    assert box.isVisible()
+
+
+def test_big_text_gets_a_bigger_box(qt):
+    source = settings.Source("Game")
+    box = overlay.Overlay(source)
+    before = box.geometry()
+    source.look.font_size = 48
+    box.grow()
+    assert box.height() > before.height() and box.geometry().bottom() <= before.bottom()
+
+
+def test_dashboard_shows_what_a_source_is_doing(qt):
+    app = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
+                          colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
+                          add_source=lambda: None, toggle_editing=lambda: None)
+    key, board = app.settings.sources[0].id, window.Dashboard(app)
+    assert not board.cards[key].start.isHidden()
+    board.cards[key].show_state(engine.LISTENING)
+    board.cards[key].show_level(-20)
+    card = board.cards[key]
+    assert card.status.text() == "Active" and card.start.isHidden() and card.bar.value() > 50
+    board.rebuild()  # adding or hiding another source must not reset this one
+    board.cards[key].show_level(-58)
+    assert board.cards[key].status.text() == "Listening"
+    board.cards[key].show_state(engine.FAILED, "No sound card")
+    assert board.cards[key].detail.text() == "No sound card"
 
 
 def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):

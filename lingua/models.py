@@ -158,16 +158,15 @@ def size_text(size):
     return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
 
 
-def describe(key, source, target):
-    """Name and size on one line, what it is good for on the next."""
-    model = TRANSLATION.get(key) or SPEECH[key]
-    note, best = f"{model.note}.", key == "base"
-    if key in TRANSLATION:
-        others = other_languages(key, source, target)
-        note += (f"\nAlso supports {', '.join(others)}." if others
-                 else f" {LANGUAGES[source]} to {LANGUAGES[target]} only.")
-        best = key == options(source, target)[0]
-    return f"{model.title}, {size_text(model.size)}{' (recommended)' if best else ''}\n{note}"
+def describe(key, source="", target=""):
+    """Title, size and what it is good for, as shown when choosing a model."""
+    model = _model(key)
+    if key in SPEECH:
+        return model.title + (" (recommended)" if key == "base" else ""), size_text(model.size), f"{model.note}."
+    others = other_languages(key, source, target)
+    covers = f"Also supports {', '.join(others)}." if others else f"{LANGUAGES[source]} to {LANGUAGES[target]} only."
+    best = " (recommended)" if key == options(source, target)[0] else ""
+    return model.title + best, size_text(model.size), f"{model.note}.\n{covers}"
 
 
 def _model(key):
@@ -202,6 +201,8 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
         target.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(target.parent).free < model.size + 200_000_000:
             raise OSError(f"Not enough free disk space: {model.title} needs {size_text(model.size)}.")
+        for old in target.parent.glob(".download-*"):  # left behind if the PC was switched off halfway
+            shutil.rmtree(old, ignore_errors=True)
         staging, done = Path(tempfile.mkdtemp(prefix=".download-", dir=target.parent)), 0
         try:
             for item in model.files:

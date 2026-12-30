@@ -1,16 +1,20 @@
 """One floating subtitle window per source."""
 import time
-from html import escape
+from types import SimpleNamespace
 
 from PyQt5.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QGuiApplication, QPainter, QPen, QTextDocument
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
 from PyQt5.QtWidgets import QWidget
 
+from lingua.identity import app_picture
 from lingua.settings import Place
 
 HANDLE = 22
-SMALLEST = QSize(220, 70)
-FONTS = "'Segoe UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Malgun Gothic', sans-serif"
+SMALLEST = QSize(260, 116)
+PAD = 13
+EDGE = "#818CF8"
+# Chinese and Japanese share characters that each language draws differently.
+GLYPHS = {"ja": "Yu Gothic UI", "zh": "Microsoft YaHei UI", "ko": "Malgun Gothic"}
 
 
 def to_rect(place: Place, screens, primary) -> QRect:
@@ -31,6 +35,63 @@ def to_place(rect: QRect, screen) -> Place:
                  rect.width() / area.width(), rect.height() / area.height())
 
 
+def _font(size, language, weight=QFont.Normal):
+    font = QFont()
+    font.setFamilies(["Segoe UI", *([GLYPHS[language]] if language in GLYPHS else [])])
+    font.setPixelSize(max(11, round(size)))
+    font.setWeight(weight)
+    return font
+
+
+def _blocks(source, lines, width, scale, originals):
+    """Every piece of text as (text, font, colour, height)."""
+    look = source.look
+    big = _font(look.font_size * scale, source.learn, QFont.DemiBold)
+    small = _font(look.font_size * scale * 0.68, source.listen)
+    blocks = []
+    for subtitle in lines:
+        blocks.append((subtitle.translated, big, look.text_color))
+        if originals and look.show_original:
+            blocks.append((subtitle.original, small, "#B9BFC9"))
+    return [(text, font, color, QFontMetrics(font).boundingRect(QRect(0, 0, width, 9999), Qt.TextWordWrap, text).height() + 3)
+            for text, font, color in blocks]
+
+
+def draw_card(painter, area, source, picture, lines, editing=False):
+    """The app's icon and name with its subtitles below, at the bottom of the area."""
+    look, width = source.look, area.width() - 2 * PAD
+    icon = max(18, round(look.font_size * 1.05))
+    room = area.height() - 2 * PAD - icon - 6
+    lines = lines or [SimpleNamespace(translated="Drag to move", original="Drag the corner to resize")]
+    # Too much text: first drop older subtitles, then use smaller letters, then leave out the original words.
+    while len(lines) > 1 and sum(block[3] for block in _blocks(source, lines, width, 1, True)) > room:
+        lines = lines[1:]
+    for scale, originals in ((1, True), (0.85, True), (0.7, True), (0.7, False)):
+        blocks = _blocks(source, lines, width, scale, originals)
+        if sum(block[3] for block in blocks) <= room:
+            break
+    height = min(area.height(), 2 * PAD + icon + 6 + sum(block[3] for block in blocks))
+    card = QRect(area) if editing else QRect(area.x(), area.bottom() + 1 - height, area.width(), height)
+
+    painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    shade = QColor("#171717")
+    shade.setAlphaF(max(0.35, look.background_opacity) if editing else look.background_opacity)
+    painter.setBrush(shade)
+    painter.setPen(QPen(QColor(EDGE), 1.5) if editing else Qt.NoPen)
+    painter.drawRoundedRect(QRectF(card).adjusted(1, 1, -1, -1), 14, 14)
+    x, y = card.x() + PAD, card.y() + PAD
+    painter.drawPixmap(QRect(x, y, icon, icon), picture)
+    painter.setPen(QColor("#A9A9A9"))
+    painter.setFont(_font(look.font_size * 0.68, "en"))
+    painter.drawText(QRect(x + icon + 9, y, width - icon - 9, icon), Qt.AlignVCenter, source.name)
+    y += icon + 6
+    for text, font, color, size in blocks:
+        painter.setPen(QColor(color))
+        painter.setFont(font)
+        painter.drawText(QRect(x, y, width, size), Qt.TextWordWrap, text)
+        y += size
+
+
 class Overlay(QWidget):
     moved = pyqtSignal()
 
@@ -39,17 +100,33 @@ class Overlay(QWidget):
                          | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setWindowTitle(f"Lingua subtitles: {source.name}")
         self.source, self.editing = source, False
+        self.identify()
         self._lines = []  # (time it expires, subtitle), oldest first
         self._grab = None
         self._expiry = QTimer(self, singleShot=True)
         self._expiry.timeout.connect(self._expire)
         self.place()
 
+    def identify(self):
+        self.setWindowTitle(f"Lingua subtitles: {self.source.name}")
+        self._picture = app_picture(self.source.path, 48)
+
     def place(self):
         app = QGuiApplication
         self.setGeometry(to_rect(self.source.place, app.screens(), app.primaryScreen()))
+
+    def grow(self):
+        """Make room, upwards, for one subtitle in the chosen text size."""
+        rect, needed = self.geometry(), round(3.4 * self.source.look.font_size) + 2 * PAD + 14
+        if rect.height() < needed:
+            rect.setTop(rect.bottom() + 1 - needed)
+            self._move_to(rect)
+
+    def _move_to(self, rect):
+        screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+        self.source.place = to_place(rect, screen)
+        self.place()  # snaps back if it is off screen
 
     def add(self, subtitle):
         self._lines.append((time.monotonic() + self.source.look.seconds, subtitle))
@@ -81,45 +158,13 @@ class Overlay(QWidget):
         self._lines = [line for line in self._lines if line[0] > now]
         self.refresh()
 
-    def _html(self, lines):
-        look = self.source.look
-        if not lines:
-            return (f"<p align='center' style='font-size:{look.font_size}px'>{escape(self.source.name)}</p>"
-                    "<p align='center' style='font-size:14px'>Drag to move. Drag the corner to resize.</p>")
-        original = (lambda s: f"<br><span style='font-size:{max(12, round(look.font_size * 0.62))}px;color:#D5DBE3'>"
-                              f"{escape(s.original)}</span>") if look.show_original else (lambda s: "")
-        return "".join(f"<p align='center' style='margin:0 0 6px 0;font-size:{look.font_size}px;font-weight:600'>"
-                       f"{escape(s.translated)}{original(s)}</p>" for s in lines)
-
     def paintEvent(self, event):
-        look, painter = self.source.look, QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        document = QTextDocument()
-        document.setDocumentMargin(10)
-        document.setDefaultStyleSheet(f"p {{color:{look.text_color};font-family:{FONTS}}}")
-        document.setTextWidth(self.width())
-        lines = [subtitle for _, subtitle in self._lines]
-        document.setHtml(self._html(lines))
-        while len(lines) > 1 and document.size().height() > self.height():
-            lines = lines[1:]  # drop a whole old subtitle rather than show half of it
-            document.setHtml(self._html(lines))
-        height = min(self.height(), document.size().height())
-        # Subtitles sit at the bottom, and only the text itself gets a backdrop.
-        box = QRectF(0, 0, self.width(), self.height()) if self.editing else QRectF(
-            (self.width() - document.idealWidth()) / 2, self.height() - height, document.idealWidth(), height)
-        shade = QColor(12, 16, 22)
-        shade.setAlphaF(max(0.35, look.background_opacity) if self.editing else look.background_opacity)
-        painter.setBrush(shade)
-        painter.setPen(QPen(QColor("#7FB4FF"), 1.5) if self.editing else Qt.NoPen)
-        painter.drawRoundedRect(box.adjusted(1, 1, -1, -1), 10, 10)
-        painter.save()
-        painter.setClipRect(self.rect())
-        painter.translate(0, self.height() - document.size().height())  # keep the newest line if it overflows
-        document.drawContents(painter)
-        painter.restore()
+        painter = QPainter(self)
+        draw_card(painter, self.rect(), self.source, self._picture, [subtitle for _, subtitle in self._lines], self.editing)
         if self.editing:
-            corner = self.rect().bottomRight() - QPoint(6, 6)
-            for step in (6, 12, 18):
+            painter.setPen(QPen(QColor(EDGE), 1.5))
+            corner = self.rect().bottomRight() - QPoint(7, 7)
+            for step in (5, 10, 15):
                 painter.drawLine(corner - QPoint(step, 0), corner - QPoint(0, step))
 
     def mousePressEvent(self, event):
@@ -140,7 +185,5 @@ class Overlay(QWidget):
     def mouseReleaseEvent(self, event):
         if self._grab:
             self._grab = None
-            screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
-            self.source.place = to_place(self.geometry(), screen)
-            self.place()  # snaps back if it was dropped off screen
+            self._move_to(self.geometry())
             self.moved.emit()

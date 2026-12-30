@@ -3,16 +3,16 @@ import hashlib
 import sys
 
 from loguru import logger
-from PyQt5.QtCore import QObject, Qt
+from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtGui import QGuiApplication, QIcon
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 import lingua
-from lingua import settings
+from lingua import settings, theme
 from lingua.engine import Engine
 from lingua.hotkeys import Hotkeys
-from lingua.overlay import Overlay
+from lingua.overlay import Overlay, to_place
 from lingua.paths import asset, data_dir
 from lingua.source_dialog import SourceDialog
 from lingua.window import ControlCenter
@@ -23,6 +23,9 @@ class App(QObject):
     def __init__(self, qt):
         super().__init__()
         self.settings = settings.load()
+        self.colors = theme.apply(qt, self.settings.theme)
+        self._save_soon = QTimer(self, singleShot=True, interval=500)
+        self._save_soon.timeout.connect(self.save)
         self.engine = Engine(self.settings.speech_model)
         self.editing = False
         self.overlays = {}
@@ -34,7 +37,7 @@ class App(QObject):
 
         menu = QMenu()
         menu.addAction("Open Lingua", self.open)
-        self.edit_action = menu.addAction("Move and resize subtitles", self.toggle_editing)
+        self.edit_action = menu.addAction("Move subtitles", self.toggle_editing)
         menu.addAction("Hide or show subtitles", self.toggle_visible)
         menu.addSeparator()
         menu.addAction("Quit", qt.quit)
@@ -46,7 +49,12 @@ class App(QObject):
 
         self.hotkeys = Hotkeys(qt)
         self._set_hotkeys()
-        qt.aboutToQuit.connect(self.engine.close)
+        qt.aboutToQuit.connect(self._close)
+
+    def _close(self):
+        self.engine.close()
+        if self._save_soon.isActive():
+            self.save()
 
     def _set_hotkeys(self):
         wanted = {self.settings.edit_hotkey: self.toggle_editing, self.settings.hide_hotkey: self.toggle_visible}
@@ -76,6 +84,7 @@ class App(QObject):
         overlay = self.overlays.get(subtitle.source_id)
         if overlay:
             overlay.add(subtitle)
+            self.window.dashboard.latency = subtitle.delay
 
     def add_source(self):
         self._edit(None)
@@ -87,29 +96,50 @@ class App(QObject):
         self.settings.ready = True
         if not source:
             source = dialog.source
-            # Stack new overlays upwards so they do not start on top of each other.
-            source.place.y -= source.place.height * len(self.settings.sources)
+            if self.settings.sources:  # start directly above the previous one, like a list
+                last = self.overlays[self.settings.sources[-1].id]
+                screen = QGuiApplication.screenAt(last.geometry().center()) or QGuiApplication.primaryScreen()
+                source.place = to_place(last.geometry().translated(0, -last.height() - 8), screen)
             self.settings.sources.append(source)
             self._add_overlay(source)
         self.save()
-        running = [item for item in self.settings.sources if item.id in self.engine.sessions]
-        if self.engine.speech_model != self.settings.speech_model:
-            self.engine.use_speech_model(self.settings.speech_model)
-        else:
-            running = [item for item in running if item is source]
+        self.overlays[source.id].identify()
         self.overlays[source.id].refresh()
-        self.window.rebuild()
-        for item in {item.id: item for item in [*running, source]}.values():
-            self.engine.start(item)
+        self.window.dashboard.rebuild()
+        self.engine.start(source)
 
     edit_source = _edit
+
+    def use_speech_model(self, key):
+        self.settings.speech_model = key
+        self.save()
+        self.engine.use_speech_model(key)
+        for source in self.settings.sources:
+            if source.id in self.engine.sessions:
+                self.engine.start(source)
+
+    def use_theme(self, name):
+        self.settings.theme = name
+        self.save()
+        self.colors = theme.apply(QApplication.instance(), name)
+        theme.match_title_bar(self.window, name)
+        self.window.dashboard.rebuild()
+
+    def change_look(self, field, value):
+        """One look for every source, applied while the slider moves."""
+        for look in (self.settings.look, *(source.look for source in self.settings.sources)):
+            setattr(look, field, value)
+        for overlay in self.overlays.values():
+            overlay.grow()
+            overlay.update()
+        self._save_soon.start()
 
     def remove_source(self, source):
         self.engine.stop(source.id)
         self.overlays.pop(source.id).deleteLater()
         self.settings.sources.remove(source)
         self.save()
-        self.window.rebuild()
+        self.window.dashboard.rebuild()
 
     def set_visible(self, sources, visible):
         """Hiding only hides. The source keeps listening."""
@@ -117,7 +147,7 @@ class App(QObject):
             source.visible = visible
             self.overlays[source.id].refresh()
         self.save()
-        self.window.rebuild()
+        self.window.dashboard.rebuild()
 
     def toggle_visible(self):
         self.set_visible(self.settings.sources, not any(source.visible for source in self.settings.sources))
@@ -126,8 +156,8 @@ class App(QObject):
         self.editing = not self.editing
         for overlay in self.overlays.values():
             overlay.set_editing(self.editing)
-        self.edit_action.setText("Finish moving subtitles" if self.editing else "Move and resize subtitles")
-        self.window.show_editing(self.editing)
+        self.edit_action.setText("Done moving" if self.editing else "Move subtitles")
+        self.window.dashboard.show_editing(self.editing)
 
 
 def _ask_running(name, message):

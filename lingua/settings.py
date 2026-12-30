@@ -11,10 +11,10 @@ MAX_SOURCES = 4
 
 @dataclass
 class Look:
-    font_size: int = 26
+    font_size: int = 22
     text_color: str = "#FFFFFF"
-    background_opacity: float = 0.55
-    lines: int = 2
+    background_opacity: float = 0.85
+    lines: int = 1
     seconds: float = 6.0
     show_original: bool = True
 
@@ -23,10 +23,10 @@ class Look:
 class Place:
     """Fractions of one screen, so a resolution or scaling change keeps the overlay in place."""
     screen: str = ""
-    x: float = 0.25
-    y: float = 0.78
-    width: float = 0.5
-    height: float = 0.16
+    x: float = 0.33
+    y: float = 0.87
+    width: float = 0.34
+    height: float = 0.11
 
 
 @dataclass
@@ -46,8 +46,10 @@ class Source:
 class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "base"
+    theme: str = "dark"
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"
+    look: Look = field(default_factory=Look)  # what new sources start with
     sources: list = field(default_factory=list)
 
 

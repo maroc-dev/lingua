@@ -18,4 +18,7 @@ removed, and recording everything except Lingua itself was added.
 
 The exact repositories and versions are in `lingua/models.py`.
 
+**Icons.** `lingua/assets/icons` is from [Lucide](https://lucide.dev) 1.96.0, ISC License, Copyright (c) 2026 Lucide Icons and
+Contributors. Some are derived from Feather, MIT License, Copyright (c) 2013-present Cole Bemis.
+
 **Test recording.** `tests/data/en.wav` is from [FLEURS](https://huggingface.co/datasets/google/fleurs) by Google, CC BY 4.0.
