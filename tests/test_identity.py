@@ -2,12 +2,13 @@ import ctypes
 import http.client
 import io
 import os
-import shutil
 import struct
 import socket
 import subprocess
 import sys
 import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -621,17 +622,18 @@ def test_windows_product_name_and_window_titles():
     assert identity.app_name(sys.executable) == "Python"
     assert identity.app_name(os.path.join(os.environ["WINDIR"], "explorer.exe")) == "Explorer"
     assert isinstance(now_playing._titles(os.path.join(os.environ["WINDIR"], "explorer.exe")), list)
-    assert isinstance(now_playing._playing("msedge"), str)
+    with ThreadPoolExecutor(1) as pool:  # Qt set up the main thread differently
+        assert isinstance(pool.submit(now_playing._playing, "msedge").result(), str)
     assert now_playing.site(sys.executable) == ""
 
 
 PAGE = """<!doctype html><title>Test talk - YouTube</title>
-<audio id="talk" src="en.wav" loop autoplay></audio>
+<audio id="talk" src="talk.wav" loop autoplay></audio>
 <script>
 navigator.mediaSession.metadata = new MediaMetadata({title: "Test talk"});  // what YouTube does
 const talk = document.getElementById("talk");
 talk.onpause = () => document.title = "(1) Test talk - YouTube";  // a mark the test reads, which still matches
-setTimeout(() => talk.pause(), 20000);
+setTimeout(() => talk.pause(), 25000);
 </script>"""
 
 
@@ -645,7 +647,18 @@ def test_edge_playing_a_page_shows_its_site_and_paused_shows_nothing(tmp_path, m
         folder, "Microsoft", "Edge", "Application", "msedge.exe"))), None)
     if not edge:
         pytest.skip("Edge is not installed")
-    shutil.copy(Path(__file__).parent / "data" / "en.wav", tmp_path / "en.wav")
+    with wave.open(str(Path(__file__).parent / "data" / "en.wav")) as short, wave.open(str(tmp_path / "talk.wav"), "wb") as long:
+        long.setparams(short.getparams())  # browsers tell Windows nothing about sounds shorter than 5 seconds
+        long.writeframes(short.readframes(short.getnframes()) * 8)
+    apps, asked = set(), set()
+    known, matched = now_playing._browser, websites.site_of
+    monkeypatch.setattr(now_playing, "_browser", lambda app, firefox: apps.add(app) or known(app, firefox))
+    monkeypatch.setattr(websites, "site_of", lambda titles, media, browser: asked.add((*titles, media)) or matched(
+        titles, media, browser))
+
+    def site():  # on a thread of its own like in Lingua, because Qt set up the main one differently
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(now_playing.site, edge).result()
     page = tmp_path / "talk.html"
     page.write_text(PAGE, encoding="utf-8")
     browser = subprocess.Popen([edge, f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run",
@@ -654,17 +667,17 @@ def test_edge_playing_a_page_shows_its_site_and_paused_shows_nothing(tmp_path, m
         # An Edge the user already runs would be the oldest root, so look at the one this test started.
         monkeypatch.setattr(process_loopback, "resolve_target", lambda config: {"pid": browser.pid})
         deadline = time.monotonic() + 18
-        while now_playing.site(edge) != "YouTube" and time.monotonic() < deadline:
+        while (found := site()) != "YouTube" and time.monotonic() < deadline:
             time.sleep(0.5)
-        assert now_playing.site(edge) == "YouTube"
-        deadline = time.monotonic() + 25
+        assert found == "YouTube", f"media sessions {apps}, compared {asked}, windows {now_playing._titles(edge)}"
+        deadline = time.monotonic() + 30
         while not any(title.startswith("(1) ") for title in now_playing._titles(edge)) and time.monotonic() < deadline:
             time.sleep(0.5)
         assert any(title.startswith("(1) ") for title in now_playing._titles(edge))  # the page has paused
         deadline = time.monotonic() + 5
-        while now_playing.site(edge) and time.monotonic() < deadline:
+        while site() and time.monotonic() < deadline:
             time.sleep(0.5)
-        assert now_playing.site(edge) == ""  # its window still matches, but nothing plays
+        assert site() == ""  # its window still matches, but nothing plays
     finally:
         subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"], capture_output=True)
         browser.wait(10)

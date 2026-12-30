@@ -465,6 +465,7 @@ def test_performance_follows_a_changed_source(qt, monkeypatch):
     chosen = settings.Settings(speech_model="base", sources=[settings.Source("Game")])
     store, source = history.History(chosen), chosen.sources[0]
     said(store, source, 1, 4.0)
+    time.sleep(0.05)  # the Windows clock moves in steps of about 16 ms
     app = fake_app(store, chosen)
     app.engine.sessions = {source.id: session(time.time())}
     monkeypatch.setattr(models, "options", lambda *_: ["only"])
