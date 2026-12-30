@@ -1,0 +1,44 @@
+name: Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: ruff check .
+      # A virtual sound card, so the tests can play and record real audio.
+      - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
+      - run: python -m pytest -q -rs
+        env:
+          LINGUA_SOUND_TESTS: "1"
+      - run: pyinstaller --noconfirm installer/lingua.spec
+      - name: Build the installer
+        run: |
+          $version = python -c "import lingua; print(lingua.VERSION)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" installer\Lingua.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Installer: {0:N0} MB" -f ((Get-Item dist\Lingua-Setup.exe).Length / 1MB)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Lingua-Setup
+          path: dist/Lingua-Setup.exe
+      - name: Install, use and uninstall it like a person would
+        run: python tests/windows_e2e.py dist/Lingua-Setup.exe screenshots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
