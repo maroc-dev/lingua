@@ -9,7 +9,7 @@ KINDS = {
     "headphones": {"discord", "discordptb", "discordcanary", "ms-teams", "teams", "zoom", "slack", "skype", "telegram",
                    "whatsapp", "ts3client_win64", "teamspeak", "mumble", "signal"},
     "globe": {"chrome", "firefox", "msedge", "brave", "opera", "opera_gx", "vivaldi", "arc", "zen", "librewolf"},
-    "music": {"spotify", "vlc", "mpv", "mpc-hc64", "mpc-be64", "potplayermini64", "wmplayer", "itunes", "applemusic"},
+    "audio-lines": {"spotify", "vlc", "mpv", "mpc-hc64", "mpc-be64", "potplayermini64", "wmplayer", "itunes", "applemusic"},
 }
 
 

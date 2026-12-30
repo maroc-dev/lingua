@@ -1,7 +1,9 @@
 import hashlib
 import io
 import json
+import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication
 
 from lingua import engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
+from lingua.paths import asset
 from voxgo.audio.process_loopback import root_process
 
 
@@ -82,7 +85,16 @@ def test_app_with_helper_processes_resolves_to_its_main_one():
 def test_source_names_and_icons():
     assert identity.app_name(r"C:\Games\hades.exe") == "Hades" and identity.app_name("") == identity.EVERYTHING
     assert [identity.kind(path) for path in ("", r"C:\x\Discord.exe", "chrome.exe", "Spotify.exe", "Hades.exe")] == [
-        "monitor-speaker", "headphones", "globe", "music", "gamepad-2"]
+        "monitor-speaker", "headphones", "globe", "audio-lines", "gamepad-2"]
+
+
+def test_every_icon_the_app_uses_exists():
+    code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (identity, theme, window, source_dialog))
+    names = {*identity.KINDS, *re.findall(r'line_icon\("([a-z0-9-]+)"', code), *re.findall(r'"icons/([a-z0-9-]+)\.svg"', code),
+             "monitor-speaker", "gamepad-2", "layout-dashboard", "languages", "settings"}
+    assert "plus" in names and "check" in names
+    for name in names:
+        assert asset(f"icons/{name}.svg").is_file(), name
 
 
 class Screen:
