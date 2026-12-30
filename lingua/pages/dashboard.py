@@ -81,6 +81,10 @@ class SourceCard(Card):
             menu.addAction("Stop", lambda: app.engine.stop(source.id))
         menu.addAction("Hide subtitles" if source.visible else "Show subtitles",
                        lambda: app.set_visible([source], not source.visible))
+        if app.editing:
+            overlay = app.overlays[source.id]
+            menu.addAction("Unlock" if source.locked else "Lock", overlay.toggle_locked)
+            menu.addAction("Quick settings", overlay.toggle_quick_settings)
         menu.addSeparator()
         menu.addAction("Change…", lambda: app.edit_source(source))
         menu.addAction("Remove", self._remove)

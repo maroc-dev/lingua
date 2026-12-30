@@ -40,8 +40,8 @@ QPushButton#nav {{ background: transparent; color: {text}; text-align: left; pad
 QPushButton#nav:checked {{ background: {raised}; }}
 QPushButton#gear {{ background: transparent; padding: 4px; }}
 QPushButton#gear::menu-indicator {{ image: none; width: 0; }}
-QComboBox {{ background: {card}; color: {text}; border: 1px solid {track}; border-radius: 9px; padding: 9px 12px; }}
-QComboBox:focus {{ border-color: {accents[0]}; }}
+QComboBox, QLineEdit {{ background: {card}; color: {text}; border: 1px solid {track}; border-radius: 9px; padding: 9px 12px; }}
+QComboBox:focus, QLineEdit:focus {{ border-color: {accents[0]}; }}
 QComboBox::drop-down {{ border: none; width: 30px; }}
 QComboBox::down-arrow {{ image: url("{chevron}"); width: 16px; height: 16px; }}
 QComboBox QAbstractItemView {{ background: {card}; color: {text}; border: 1px solid {track};
@@ -79,7 +79,8 @@ def apply(app, name):
                       (QPalette.ButtonText, "text"), (QPalette.ToolTipBase, "card"), (QPalette.ToolTipText, "text"),
                       (QPalette.HighlightedText, "page")):
         palette.setColor(role, QColor(colors[key]))
-    palette.setColor(QPalette.Highlight, QColor(colors["accents"][0]))
+    for role in (QPalette.Highlight, QPalette.Link):
+        palette.setColor(role, QColor(colors["accents"][0]))
     app.setPalette(palette)
     app.setStyleSheet(STYLE.format(chevron=asset("icons/chevron-down.svg").as_posix(),
                                    check=asset("icons/check.svg").as_posix(), **colors))

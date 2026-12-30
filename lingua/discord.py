@@ -1,5 +1,36 @@
 """Who is speaking in Discord, through Discord's own local connection."""
+import asyncio
+import base64
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import struct
+import sys
+import threading
+import time
+from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
+
+import aiohttp
+from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt5.QtGui import QImage
+
+from lingua.paths import data_dir
+
+_HEADER = struct.Struct("<II")
+_MAX_FRAME = 1024 * 1024
+_MAX_AVATAR = 64 * 1024
+_SCOPE = "rpc.voice.read"
+_RETRY = 1
+_HISTORY = 60
+_NOISE = 0.2
+_SKEW = 0.12
+_CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
+                   "SPEAKING_START", "SPEAKING_STOP")
 
 
 @dataclass(frozen=True)
@@ -9,15 +40,676 @@ class Speaker:
     avatar: str = ""  # an image file on this PC, "" if there is none
 
 
-class Discord:
+@dataclass(repr=False)
+class _Token:
+    access: str
+    refresh: str
+    expires: float
+    renew: float
+
+
+class _ProtocolError(Exception):
+    pass
+
+
+class _Refused(Exception):
+    pass
+
+
+class _UserAction(Exception):
+    """Only fixed, local messages may reach the UI."""
+
+
+def valid_client_id(value):
+    return (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None
+            and int(value) < 2**64)
+
+
+def _object(value):
+    if not isinstance(value, dict):
+        raise _ProtocolError
+    return value
+
+
+def _id(value):
+    if not valid_client_id(value):
+        raise _ProtocolError
+    return value
+
+
+def _credential(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,2048}", value):
+        raise _ProtocolError
+    return value
+
+
+def _ipc_addresses():
+    if sys.platform == "win32":
+        return [rf"\\?\pipe\discord-ipc-{index}" for index in range(10)]
+    candidates = (os.environ.get(key) for key in ("XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"))
+    root = next((value for value in candidates if value), "/tmp")
+    return [os.path.join(root, f"discord-ipc-{index}") for index in range(10)]
+
+
+async def _open_ipc():
+    loop = asyncio.get_running_loop()
+    for address in _ipc_addresses():
+        try:
+            async with asyncio.timeout(0.35):
+                if sys.platform == "win32":
+                    reader = asyncio.StreamReader()
+                    transport, protocol = await loop.create_pipe_connection(
+                        lambda: asyncio.StreamReaderProtocol(reader), address)
+                    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+                return await asyncio.open_unix_connection(address)
+        except (OSError, TimeoutError, ValueError):
+            continue
+    raise OSError
+
+
+class _RPC:
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+
+    async def send(self, opcode, payload):
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.writer.write(_HEADER.pack(opcode, len(body)) + body)
+        await self.writer.drain()
+
+    async def receive(self):
+        while True:
+            opcode, size = _HEADER.unpack(await self.reader.readexactly(_HEADER.size))
+            if opcode not in (1, 2, 3, 4) or size > _MAX_FRAME:
+                raise _ProtocolError
+            data = await self.reader.readexactly(size)
+            if opcode == 2:
+                if data:
+                    try:
+                        code = _object(json.loads(data.decode("utf-8"))).get("code")
+                    except (ValueError, RecursionError):
+                        raise _ProtocolError from None
+                    if type(code) is not int:
+                        raise _ProtocolError
+                    if code == 4000:
+                        raise _UserAction("Discord rejected the application ID. Check it and connect again.")
+                    if code == 4003:
+                        raise _UserAction("Discord revoked the connection. Connect again.")
+                raise EOFError
+            if opcode == 3:
+                self.writer.write(_HEADER.pack(4, size) + data)
+                await self.writer.drain()
+            if opcode != 1:
+                continue
+            try:
+                frame = _object(json.loads(data.decode("utf-8")))
+            except (ValueError, RecursionError):
+                raise _ProtocolError from None
+            if not isinstance(frame.get("cmd"), str):
+                raise _ProtocolError
+            for key in ("evt", "nonce"):
+                if frame.get(key) is not None and not isinstance(frame[key], str):
+                    raise _ProtocolError
+            if "data" not in frame or (frame["data"] is not None and not isinstance(frame["data"], dict)):
+                raise _ProtocolError
+            return frame
+
+    async def call(self, cmd, args=None, *, event=None, dispatch=None, timeout=10):
+        nonce = secrets.token_hex(16)
+        request = {"cmd": cmd, "nonce": nonce, "args": args or {}}
+        if event:
+            request["evt"] = event
+        async with asyncio.timeout(timeout):
+            await self.send(1, request)
+            while True:
+                response = await self.receive()
+                if response.get("nonce") != nonce:
+                    if dispatch:
+                        dispatch(response)
+                    continue
+                if response["cmd"] != cmd:
+                    raise _ProtocolError
+                if response.get("evt") == "ERROR":
+                    if type(_object(response["data"]).get("code")) is not int:
+                        raise _ProtocolError
+                    raise _Refused
+                if event and response.get("evt") != event:
+                    raise _ProtocolError
+                return response["data"]
+
+
+def _dpapi(data, protect):
+    if sys.platform != "win32":
+        raise OSError
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.c_void_p)]
+
+    library = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    operation = library.CryptProtectData if protect else library.CryptUnprotectData
+    operation.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
+    operation.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    buffer = ctypes.create_string_buffer(data)
+    source, output = Blob(len(data), ctypes.addressof(buffer)), Blob()
+    if not operation(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
+        raise OSError
+    try:
+        return ctypes.string_at(output.pbData, output.cbData)
+    finally:
+        kernel.LocalFree(output.pbData)
+
+
+def _token_path():
+    return data_dir() / "discord-token.dat"
+
+
+def _save_token(client_id, token):
+    if sys.platform == "win32":
+        path = _token_path()
+        fields = {"client_id": client_id, **vars(token)}
+        encrypted = _dpapi(json.dumps(fields).encode("utf-8"), True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        draft = path.with_suffix(".tmp")
+        try:
+            draft.write_bytes(encrypted)
+            draft.replace(path)
+        finally:
+            draft.unlink(missing_ok=True)
+
+
+def _load_token(client_id):
+    if sys.platform != "win32":
+        return None
+    try:
+        with _token_path().open("rb") as source:
+            encrypted = source.read(16_385)
+        if not 0 < len(encrypted) <= 16_384:
+            raise _ProtocolError
+        fields = _object(json.loads(_dpapi(encrypted, False)))
+        if fields.get("client_id") != client_id:
+            return None
+        expires, renew = fields.get("expires"), fields.get("renew")
+        if any(type(value) not in (int, float) or not 0 < value <= time.time() + 31 * 86400
+               for value in (renew, expires)) or renew > expires:
+            raise _ProtocolError
+        return _Token(_credential(fields.get("access")), _credential(fields.get("refresh")), expires, renew)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError, _ProtocolError):
+        raise _UserAction("Could not read the Discord connection. Connect again.") from None
+
+
+async def _limited(response, limit):
+    if response.content_length is not None and response.content_length > limit:
+        raise _ProtocolError
+    data = bytearray()
+    async for chunk in response.content.iter_chunked(8192):
+        data.extend(chunk)
+        if len(data) > limit:
+            raise _ProtocolError
+    return bytes(data)
+
+
+async def _token_request(http, client_id, **form):
+    async with http.post("https://discord.com/api/oauth2/token", data={"client_id": client_id, **form},
+                         allow_redirects=False) as response:
+        if response.status in (400, 401, 403):
+            raise _UserAction("Discord refused the connection. Check Public Client and connect again.")
+        if response.status != 200 or response.content_type != "application/json":
+            raise _ProtocolError
+        result = _object(json.loads(await _limited(response, 8192)))
+    lifetime = result.get("expires_in")
+    scope = result.get("scope")
+    if (result.get("token_type") != "Bearer" or type(lifetime) is not int or not 0 < lifetime <= 31 * 86400
+            or not isinstance(scope, str) or scope.split() != [_SCOPE]):
+        raise _ProtocolError
+    now = time.time()
+    return _Token(_credential(result.get("access_token")), _credential(result.get("refresh_token")),
+                  now + lifetime, now + lifetime - min(60, lifetime / 2))
+
+
+async def _authorize(rpc, http, client_id):
+    verifier = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    try:
+        result = await rpc.call("AUTHORIZE", {
+            "client_id": client_id, "scopes": [_SCOPE], "prompt": "consent",
+            "code_challenge": challenge, "code_challenge_method": "S256",
+        }, timeout=120)
+    except (_Refused, TimeoutError):
+        raise _UserAction("Discord approval did not finish. Connect again and approve in Discord.") from None
+    return await _token_request(http, client_id, grant_type="authorization_code",
+                                code=_credential(_object(result).get("code")), code_verifier=verifier)
+
+
+def _member(data):
+    data = _object(data)
+    user = _object(data.get("user"))
+    user_id = _id(user.get("id"))
+    for name in (data.get("nick"), user.get("global_name"), user.get("username")):
+        if isinstance(name, str) and 0 < len(name) <= 128 and name.isprintable() and name.strip():
+            avatar = user.get("avatar")
+            if not isinstance(avatar, str) or not re.fullmatch(r"(?:a_)?[a-f0-9]{32}", avatar):
+                avatar = ""
+            return user_id, (name.strip(), avatar)
+    return user_id, ("", "")
+
+
+def _valid_png(data):
+    signature = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    if len(data) > _MAX_AVATAR or not data.startswith(signature + struct.pack(">II", 64, 64)):
+        return False
+    return not QImage.fromData(data, "PNG").isNull()
+
+
+async def _avatar(http, user_id, avatar, attempted):
+    path = data_dir() / "avatars" / f"{avatar}.png"
+    try:
+        try:
+            with path.open("rb") as cached:
+                if _valid_png(cached.read(_MAX_AVATAR + 1)):
+                    return str(path)
+        except FileNotFoundError:
+            pass
+        if avatar in attempted:
+            return ""
+        attempted.add(avatar)
+        url = f"https://cdn.discordapp.com/avatars/{user_id}/{avatar}.png?size=64"
+        async with http.get(url, allow_redirects=False) as response:
+            if response.status != 200 or response.content_type != "image/png":
+                return ""
+            data = await _limited(response, _MAX_AVATAR)
+        if not _valid_png(data):
+            return ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        draft = path.with_suffix(".tmp")
+        try:
+            draft.write_bytes(data)
+            draft.replace(path)
+        finally:
+            draft.unlink(missing_ok=True)
+        return str(path)
+    except (OSError, TimeoutError, aiohttp.ClientError, _ProtocolError):
+        return ""
+
+
+class Discord(QObject):
+    changed = pyqtSignal()
+
     def __init__(self, settings):
+        super().__init__()
         self.settings = settings
+        self._lock = threading.Lock()
+        self._status = "Discord is off."
+        self._worker = None
+        self._task = None
+        self._stop = False
+        self._forget = False
+        self._attempted = set()
+        self._members = {}
+        self._avatars = {}
+        self._speaking = {}
+        self._history = deque()
+        self._since = math.inf
+        self._prune_timer = None
+        if sys.platform == "win32" and valid_client_id(self.settings.discord_client_id):
+            self._start(explicit=False)
+
+    def state(self):
+        with self._lock:
+            return self._status, self._worker is not None, self._stop
+
+    def connect(self):
+        if valid_client_id(self.settings.discord_client_id):
+            self._start(explicit=True)
+        else:
+            self._set_status("Enter your Discord application ID.")
+
+    def disconnect(self):
+        self._cancel(forget=True)
+
+    def close(self):
+        self._cancel(forget=False)
+
+    def _start(self, explicit):
+        with self._lock:
+            if self._worker:
+                return
+            self._stop = self._forget = False
+            self._status = "Opening Discord…"
+            self._worker = threading.Thread(target=self._work, name="discord", daemon=True,
+                                            args=(self.settings.discord_client_id, explicit))
+            self._worker.start()
+        self.changed.emit()
+
+    def _cancel(self, forget):
+        with self._lock:
+            if self._worker is None or self._stop:
+                return
+            self._stop = True
+            self._forget = forget
+            self._since = math.inf
+            self._status = "Disconnecting…"
+            if self._task:
+                with suppress(RuntimeError):
+                    self._task.get_loop().call_soon_threadsafe(self._task.cancel)
+            if forget:
+                # A Quit immediately after Disconnect must still finish removing credentials.
+                threading.Thread(target=self._worker.join, name="discord-disconnect", daemon=False).start()
+        self.changed.emit()
+
+    def _set_status(self, status):
+        with self._lock:
+            if self._stop or self._status == status:
+                return
+            self._status = status
+        self.changed.emit()
+
+    def _work(self, client_id, explicit):
+        status = "Discord is off."
+        invalid_token = False
+        try:
+            asyncio.run(self._run(client_id, explicit))
+        except asyncio.CancelledError:
+            pass
+        except _UserAction as error:
+            status = str(error)
+            invalid_token = True
+        except Exception:
+            status = "Discord could not connect. Open Discord and connect again."
+        finally:
+            with self._lock:
+                self._task = None
+                forget = self._forget or (sys.platform == "win32" and invalid_token)
+                if not forget:
+                    self._worker = None
+                    self._stop = False
+                    self._status = status
+            if forget:
+                try:
+                    _token_path().unlink(missing_ok=True)
+                except OSError:
+                    status = "Could not remove the Discord connection. Connect and try Disconnect again."
+                with self._lock:
+                    self._worker = None
+                    self._stop = False
+                    self._status = status
+            self.changed.emit()
+
+    async def _run(self, client_id, explicit):
+        with self._lock:
+            if self._stop:
+                return
+            self._task = asyncio.current_task()
+        token = None if explicit else _load_token(client_id)
+        if token is None and not explicit:
+            return
+        delay = _RETRY
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
+            while True:
+                online_since = None
+                rpc = None
+                try:
+                    rpc = _RPC(*(await _open_ipc()))
+                    async with asyncio.timeout(10):
+                        await rpc.send(0, {"v": 1, "client_id": client_id})
+                        ready = await rpc.receive()
+                    if ready["cmd"] != "DISPATCH" or ready.get("evt") != "READY":
+                        raise _ProtocolError
+                    ready_data = _object(ready["data"])
+                    if type(ready_data.get("v")) is not int or ready_data["v"] != 1:
+                        raise _ProtocolError
+                    local_id = _id(_object(ready_data.get("user")).get("id"))
+                    refreshed = False
+                    if token is None:
+                        self._set_status("Approve the connection in Discord.")
+                        token = await _authorize(rpc, http, client_id)
+                        self._remember(client_id, token)
+                    elif time.time() >= token.renew:
+                        token = await _token_request(http, client_id, grant_type="refresh_token",
+                                                     refresh_token=token.refresh)
+                        self._remember(client_id, token)
+                        refreshed = True
+                    try:
+                        user_id = await self._authenticate(rpc, token)
+                    except _Refused:
+                        if refreshed:
+                            raise _UserAction("Discord refused the saved connection. Connect again.") from None
+                        token = await _token_request(http, client_id, grant_type="refresh_token",
+                                                     refresh_token=token.refresh)
+                        self._remember(client_id, token)
+                        try:
+                            user_id = await self._authenticate(rpc, token)
+                        except _Refused:
+                            raise _UserAction("Discord refused the connection. Connect again.") from None
+                    if user_id != local_id:
+                        raise _UserAction("Discord changed accounts. Connect again.")
+                    online_since = time.monotonic()
+                    try:
+                        async with asyncio.timeout(max(0, token.renew - time.time())) as expiry:
+                            await self._listen(rpc, http, user_id)
+                    except TimeoutError:
+                        if expiry.expired():
+                            delay = _RETRY
+                            continue
+                        raise
+                except _Refused:
+                    raise _UserAction(
+                        "Discord refused voice access. Check your application and connect again."
+                    ) from None
+                except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError,
+                        _ProtocolError):
+                    self._set_status("Waiting for Discord. Open the desktop app.")
+                finally:
+                    self._reset_voice()
+                    if rpc:
+                        rpc.writer.close()
+                        with suppress(OSError, TimeoutError):
+                            await asyncio.wait_for(rpc.writer.wait_closed(), 1)
+                if online_since is not None and time.monotonic() - online_since >= 30:
+                    delay = _RETRY
+                await asyncio.sleep(delay)
+                delay = min(30, delay * 2)
+
+    @staticmethod
+    def _remember(client_id, token):
+        try:
+            _save_token(client_id, token)
+        except OSError:
+            raise _UserAction("Could not save the Discord connection. Connect again.") from None
+
+    @staticmethod
+    async def _authenticate(rpc, token):
+        result = _object(await rpc.call("AUTHENTICATE", {"access_token": token.access}))
+        if result.get("scopes") != [_SCOPE]:
+            raise _ProtocolError
+        return _id(_object(result.get("user")).get("id"))
+
+    async def _listen(self, rpc, http, self_id):
+        channel = None
+        changed = True
+        downloads = {}
+        subscribed = []
+        download_slots = asyncio.Semaphore(4)
+
+        def cancel_avatars():
+            for task in downloads.values():
+                task.cancel()
+            downloads.clear()
+
+        async def load_avatar(user_id, avatar):
+            async with download_slots:
+                path = await _avatar(http, user_id, avatar, self._attempted)
+            if path:
+                with self._lock:
+                    if any(member[1] == avatar for member in self._members.values()):
+                        self._avatars[avatar] = path
+
+        def dispatch(frame):
+            nonlocal changed
+            if frame["cmd"] != "DISPATCH":
+                return
+            event = frame.get("evt")
+            if event == "VOICE_CHANNEL_SELECT":
+                data = _object(frame["data"])
+                if "channel_id" not in data:
+                    raise _ProtocolError
+                if data["channel_id"] is not None:
+                    _id(data["channel_id"])
+                changed = True
+                self._reset_voice()
+                cancel_avatars()
+            elif not changed and channel and event in _CHANNEL_EVENTS:
+                data = _object(frame["data"])
+                if "channel_id" in data and _id(data["channel_id"]) != channel:
+                    return
+                avatar = self._voice_event(event, data, self_id)
+                if avatar:
+                    user_id, avatar_hash = avatar
+                    if avatar_hash not in downloads or downloads[avatar_hash].done():
+                        downloads[avatar_hash] = asyncio.create_task(load_avatar(user_id, avatar_hash))
+
+        try:
+            await rpc.call("SUBSCRIBE", event="VOICE_CHANNEL_SELECT", dispatch=dispatch)
+            while True:
+                for event in subscribed:
+                    await rpc.call("UNSUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
+                subscribed.clear()
+                changed = False
+                selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
+                channel = None if selected is None else _id(selected.get("id"))
+                if changed:
+                    continue
+                if channel:
+                    for event in _CHANNEL_EVENTS:
+                        await rpc.call("SUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
+                        subscribed.append(event)
+                        if changed:
+                            break
+                    if changed:
+                        continue
+                    selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
+                    if changed or selected is None or _id(selected.get("id")) != channel:
+                        continue
+                    states = selected.get("voice_states")
+                    if not isinstance(states, list) or len(states) > 1024:
+                        raise _ProtocolError
+                    members = dict(_member(state) for state in states)
+                    members.pop(self_id, None)
+                    with self._lock:
+                        self._members = members
+                        if not self._stop:
+                            self._since = time.monotonic()
+                    self._set_status("Connected to Discord voice.")
+                else:
+                    self._set_status("Connected. Join a voice channel in Discord.")
+                while not changed:
+                    dispatch(await rpc.receive())
+        finally:
+            self._reset_voice()
+            cancel_avatars()
+
+    def _reset_voice(self):
+        with self._lock:
+            self._since = math.inf
+            self._members.clear()
+            self._avatars.clear()
+            self._speaking.clear()
+            self._history.clear()
+            if self._prune_timer:
+                self._prune_timer.cancel()
+                self._prune_timer = None
+
+    def _voice_event(self, event, data, self_id):
+        with self._lock:
+            if self._since == math.inf:
+                return None
+            now = time.monotonic()
+            if event in ("SPEAKING_START", "SPEAKING_STOP"):
+                user_id = _id(data.get("user_id"))
+                if user_id != self_id:
+                    if event == "SPEAKING_START":
+                        name, avatar = self._members.get(user_id, ("", ""))
+                        self._speaking.setdefault(user_id, (now, bool(name)))
+                        if name and avatar and avatar not in self._avatars:
+                            return user_id, avatar
+                    else:
+                        self._end_speech(user_id, now)
+            else:
+                user_id, member = _member(data)
+                if user_id != self_id:
+                    if event == "VOICE_STATE_DELETE":
+                        self._end_speech(user_id, now, missing_ok=True)
+                        old = self._members.pop(user_id, ("", ""))
+                    else:
+                        old = self._members.get(user_id, ("", ""))
+                        self._members[user_id] = member
+                    if old[1] and all(value[1] != old[1] for value in self._members.values()):
+                        self._avatars.pop(old[1], None)
+            return None
+
+    def _end_speech(self, user_id, now, missing_ok=False):
+        entry = self._speaking.pop(user_id, None)
+        if entry is None:
+            if not missing_ok:
+                # A lost start leaves every segment up to this point uncertain.
+                self._since = now
+            return
+        start, known = entry
+        if now - start < _NOISE:
+            return
+        if len(self._history) >= 4096:
+            self._since = max(self._since, self._history.popleft()[2])
+        self._history.append((user_id, start, now, known))
+        if self._prune_timer is None:
+            self._prune_timer = asyncio.get_running_loop().call_later(_HISTORY, self._prune)
+
+    def _prune(self):
+        with self._lock:
+            now = time.monotonic()
+            while self._history and self._history[0][2] <= now - _HISTORY:
+                self._history.popleft()
+            self._prune_timer = None
+            if self._history:
+                delay = self._history[0][2] + _HISTORY - now
+                self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
 
     def speaker(self, start, end):
         """The Speaker if exactly one person spoke between these time.monotonic() moments, otherwise None.
 
         Called from the capture threads."""
-        return None
-
-    def close(self):
-        pass
+        now = time.monotonic()
+        with self._lock:
+            if not max(self._since, now - _HISTORY) <= start - _SKEW < end <= now or start >= end:
+                return None
+            left, right = start - _SKEW, end + _SKEW
+            overlaps = {}
+            inside = set()
+            for user_id, began, stopped, known in self._history:
+                overlap = min(right, stopped) - max(left, began)
+                if overlap > 0:
+                    if not known:
+                        return None
+                    overlaps[user_id] = overlaps.get(user_id, 0) + overlap
+                    if began < end and stopped > start:
+                        inside.add(user_id)
+            for user_id, (began, known) in self._speaking.items():
+                overlap = min(right, now) - max(left, began)
+                if overlap > 0:
+                    if not known or now - began < _NOISE:
+                        return None
+                    overlaps[user_id] = overlaps.get(user_id, 0) + overlap
+                    if began < end:
+                        inside.add(user_id)
+            if len(overlaps) != 1:
+                return None
+            user_id, overlap = next(iter(overlaps.items()))
+            name, avatar = self._members.get(user_id, ("", ""))
+            if overlap >= _NOISE and name and user_id in inside:
+                return Speaker(user_id, name, self._avatars.get(avatar, ""))
+            return None

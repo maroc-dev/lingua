@@ -13,7 +13,7 @@ import lingua
 from lingua import settings, theme
 from lingua.dictionary import Dictionary
 from lingua.discord import Discord
-from lingua.engine import Engine
+from lingua.engine import PAUSED, Engine
 from lingua.history import History
 from lingua.hotkeys import Hotkeys
 from lingua.identity import Identities, app_name
@@ -42,14 +42,14 @@ class App(QObject):
             lambda source, start, end: self.discord.speaker(start, end) if source.speakers and is_discord(source) else None,
             lambda source, text: self.dictionary.readings(text, source.learn) if source.look.show_reading else ())
         self.editing = False
-        self.overlays = {}
+        self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
             self._add_overlay(source)
-        self.layouts, self.popup = Layouts(self), WordPopup(self)
+        self.layouts = Layouts(self)
         self.identities.changed.connect(self._show_identity)
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
-        self.engine.status.connect(self.window.show_status)
+        self.engine.status.connect(self._show_status)
 
         menu = QMenu()
         menu.addAction("Open Lingua", self.open)
@@ -112,9 +112,15 @@ class App(QObject):
             self.history.add(self.identities.name(overlay.source), overlay.source, subtitle)
             self.window.dashboard.latency = subtitle.delay
 
+    def _show_status(self, source_id, state, message):
+        self.window.show_status(source_id, state, message)
+        if source_id in self.overlays:
+            self.overlays[source_id].set_paused(state == PAUSED)
+
     def _show_identity(self, source_id):
         if source_id in self.overlays:
             self.overlays[source_id].identify()
+            self.overlays[source_id].update()
             self.window.dashboard.rebuild()
 
     def _overlay_asked(self, source, what):
@@ -177,7 +183,7 @@ class App(QObject):
         for overlay in sorted(self.overlays.values(), key=lambda item: -item.geometry().bottom()):
             overlay.grow()
             for lower in placed:  # bigger text makes taller boxes, so push the ones above further up
-                if overlay.geometry().intersects(lower):
+                if overlay.geometry().intersects(lower) and not overlay.source.locked:
                     overlay.move_to(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
             placed.append(overlay.geometry())
             overlay.update()

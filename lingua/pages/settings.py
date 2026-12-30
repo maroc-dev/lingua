@@ -4,6 +4,7 @@ from PyQt5.QtGui import QColor, QLinearGradient, QPainter
 from PyQt5.QtWidgets import QComboBox, QSlider, QVBoxLayout, QWidget
 
 from lingua import theme
+from lingua.discord_card import DiscordCard
 from lingua.engine import Subtitle
 from lingua.identity import EVERYTHING, app_picture
 from lingua.overlay import draw_card
@@ -60,6 +61,8 @@ class SettingsPage(QWidget):
         page.addWidget(self._row("Theme", self.theme))
         page.addWidget(label("Shortcuts", "section"))
         page.addWidget(self.hint)
+        page.addWidget(label("Discord", "section"))
+        page.addWidget(DiscordCard(app))
         page.addStretch()
 
     def opened(self):

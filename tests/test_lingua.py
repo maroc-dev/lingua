@@ -227,3 +227,24 @@ def test_four_sources_stack_like_a_list_and_are_saved(qt, monkeypatch):
     assert [source.look.font_size for source in settings.load().sources] == [30] * 4
     lingua.remove_source(lingua.settings.sources[0])
     assert len(settings.load().sources) == len(lingua.overlays) == 3 and lingua.window.dashboard.add.isEnabled()
+
+
+def test_saved_source_opens_again_and_its_controls_follow_it(qt, monkeypatch):
+    monkeypatch.setattr(app.Engine, "start", lambda *_: None)
+    saved = settings.Settings(ready=True, sources=[settings.Source("Discord", "C:/Discord.exe"), settings.Source("Game")])
+    settings.save(saved)
+    lingua = app.App(qt)
+    source = lingua.settings.sources[0]
+    box, card = lingua.overlays[source.id], lingua.window.dashboard.cards[source.id]
+    lingua.toggle_editing()
+    lingua.engine.status.emit(source.id, engine.PAUSED, "")
+    assert box._toolbar.pause.accessibleName() == "Resume"
+    card._fill_menu()
+    actions = {action.text(): action for action in card._menu.actions()}
+    actions["Lock"].trigger()
+    before = box.geometry()
+    lingua.change_look("font_size", 48)
+    assert source.locked and box.geometry() == before
+    lingua.toggle_editing()
+    card._fill_menu()
+    assert "Quick settings" not in [action.text() for action in card._menu.actions()]
