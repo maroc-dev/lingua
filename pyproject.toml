@@ -1,0 +1,23 @@
+[project]
+name = "lingua"
+version = "0.1.0"
+description = "Live translated subtitles over any app, for language learners"
+requires-python = ">=3.12"
+license = "GPL-3.0-only"
+dependencies = [
+    "aiohttp", "ctranslate2", "faster-whisper", "loguru", "numpy", "PyQt5", "sentencepiece", "soxr", "webrtcvad-wheels",
+]
+
+[project.optional-dependencies]
+dev = ["pillow", "psutil", "pyinstaller", "pytest", "pywinauto", "ruff"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
