@@ -1,5 +1,5 @@
 """The name and picture of an audio source."""
-from PyQt5.QtCore import QFileInfo
+from PyQt5.QtCore import QFileInfo, QObject, pyqtSignal
 from PyQt5.QtWidgets import QApplication, QFileIconProvider
 
 from lingua.theme import line_icon
@@ -34,3 +34,17 @@ def app_picture(path, size):
     icon = QFileIconProvider().icon(QFileInfo(path)) if path else QApplication.windowIcon()
     pixmap = icon.pixmap(size, size)
     return line_icon(kind(path), size=size) if pixmap.isNull() else pixmap
+
+
+class Identities(QObject):
+    """What to call each source and which picture to show. Every window asks here."""
+    changed = pyqtSignal(str)  # source id, when its name or picture is different from before
+
+    def name(self, source):
+        return source.name
+
+    def picture(self, source, size):
+        return app_picture(source.path, size)
+
+    def line_icon(self, source, color, size):
+        return line_icon(kind(source.path), color, size)

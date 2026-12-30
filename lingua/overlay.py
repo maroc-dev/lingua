@@ -6,7 +6,6 @@ from PyQt5.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
 from PyQt5.QtWidgets import QWidget
 
-from lingua.identity import app_picture
 from lingua.settings import Place
 
 HANDLE = 22
@@ -57,7 +56,7 @@ def _blocks(source, lines, width, scale, originals):
             for text, font, color in blocks]
 
 
-def draw_card(painter, area, source, picture, lines, editing=False):
+def draw_card(painter, area, source, name, picture, lines, editing=False):
     """The app's icon and name with its subtitles below, at the bottom of the area."""
     look, width = source.look, area.width() - 2 * PAD
     icon = max(18, round(look.font_size * 1.05))
@@ -83,7 +82,7 @@ def draw_card(painter, area, source, picture, lines, editing=False):
     painter.drawPixmap(QRect(x, y, icon, icon), picture)
     painter.setPen(QColor("#A9A9A9"))
     painter.setFont(_font(look.font_size * 0.68, "en"))
-    painter.drawText(QRect(x + icon + 9, y, width - icon - 9, icon), Qt.AlignVCenter, source.name)
+    painter.drawText(QRect(x + icon + 9, y, width - icon - 9, icon), Qt.AlignVCenter, name)
     y += icon + 6
     for text, font, color, size in blocks:
         painter.setPen(QColor(color))
@@ -93,14 +92,16 @@ def draw_card(painter, area, source, picture, lines, editing=False):
 
 
 class Overlay(QWidget):
-    moved = pyqtSignal()
+    changed = pyqtSignal()  # place, look or name: save it
+    asked = pyqtSignal(str)  # "pause", "hide" or "restart" (another language was chosen)
+    word_clicked = pyqtSignal(str, int, str, QPoint)  # sentence, character in it, language, point on the screen
 
-    def __init__(self, source):
+    def __init__(self, source, identities):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
                          | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.source, self.editing = source, False
+        self.source, self.identities, self.editing = source, identities, False
         self.identify()
         self._lines = []  # (time it expires, subtitle), oldest first
         self._grab = None
@@ -109,8 +110,11 @@ class Overlay(QWidget):
         self.place()
 
     def identify(self):
-        self.setWindowTitle(f"Lingua subtitles: {self.source.name}")
-        self._picture = app_picture(self.source.path, 48)
+        """Take over a new name or picture."""
+        self._name = self.identities.name(self.source)
+        self.setWindowTitle(f"Lingua subtitles: {self._name}")
+        self._picture = self.identities.picture(self.source, 48)
+        self.update()
 
     def place(self):
         app = QGuiApplication
@@ -160,7 +164,8 @@ class Overlay(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        draw_card(painter, self.rect(), self.source, self._picture, [subtitle for _, subtitle in self._lines], self.editing)
+        draw_card(painter, self.rect(), self.source, self._name, self._picture,
+                  [subtitle for _, subtitle in self._lines], self.editing)
         if self.editing:
             painter.setPen(QPen(QColor(EDGE), 1.5))
             corner = self.rect().bottomRight() - QPoint(7, 7)
@@ -186,4 +191,4 @@ class Overlay(QWidget):
         if self._grab:
             self._grab = None
             self.move_to(self.geometry())
-            self.moved.emit()
+            self.changed.emit()

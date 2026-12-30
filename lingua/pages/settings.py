@@ -1,0 +1,83 @@
+"""How subtitles and the app look, and the shortcuts."""
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor, QLinearGradient, QPainter
+from PyQt5.QtWidgets import QComboBox, QSlider, QVBoxLayout, QWidget
+
+from lingua import theme
+from lingua.engine import Subtitle
+from lingua.identity import EVERYTHING, app_picture
+from lingua.overlay import draw_card
+from lingua.settings import Source
+from lingua.widgets import Card, label
+
+
+class Preview(QWidget):
+    """A sample subtitle, so the sliders show what they do."""
+
+    def __init__(self, app):
+        super().__init__(minimumHeight=192)
+        self.look = app.settings.look
+        self._sample = Source(EVERYTHING, look=self.look)
+        self._picture = app_picture("", 48)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        scene = QLinearGradient(0, 0, 0, self.height())  # something to see the background setting against
+        scene.setColorAt(0, QColor("#7C93AD"))
+        scene.setColorAt(1, QColor("#4C5F4B"))
+        painter.setBrush(scene)
+        painter.drawRoundedRect(self.rect(), 10, 10)
+        draw_card(painter, self.rect().adjusted(10, 10, -10, -10), self._sample, EVERYTHING, self._picture,
+                  [Subtitle("", "Let's explore this castle.", "この城を探検しよう。", 0)])
+
+
+class SettingsPage(QWidget):
+    title, icon, ready = "Settings", "settings", True
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        look = app.settings.look
+        self.theme = QComboBox(accessibleName="Theme")
+        for name in theme.THEMES:
+            self.theme.addItem(name.capitalize(), name)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(app.settings.theme)))
+        self.theme.currentIndexChanged.connect(lambda: app.use_theme(self.theme.currentData()))
+        self.preview = Preview(app)
+        self.hint = label(kind="muted", wrap=True)
+        page = QVBoxLayout(self)
+        page.setSpacing(12)
+        page.addWidget(label("Settings", "title"))
+        page.addWidget(label("Subtitles", "section"))
+        page.addWidget(self.preview)
+        page.addWidget(self._row("Text size", self._slider("Text size", 14, 48, look.font_size, "font_size", 1)))
+        page.addWidget(self._row("Background", self._slider("Background", 0, 100, round(look.background_opacity * 100),
+                                                            "background_opacity", 100)))
+        page.addWidget(self._row("Stays for", self._slider("Seconds a subtitle stays", 2, 20, round(look.seconds), "seconds", 1)))
+        page.addWidget(label("App", "section"))
+        page.addWidget(self._row("Theme", self.theme))
+        page.addWidget(label("Shortcuts", "section"))
+        page.addWidget(self.hint)
+        page.addStretch()
+
+    def opened(self):
+        pass
+
+    def _row(self, name, control):
+        card = Card()
+        card.grid.addWidget(label(name), 0, 0)
+        card.grid.addWidget(control, 0, 1)
+        card.grid.setColumnStretch(0, 1)
+        card.grid.setColumnStretch(1, 2)
+        return card
+
+    def _slider(self, name, low, high, value, field, scale):
+        slider = QSlider(Qt.Horizontal, minimum=low, maximum=high, value=value, accessibleName=name)
+
+        def change(number):
+            self.app.change_look(field, number / scale if scale > 1 else number)
+            self.preview.update()
+        slider.valueChanged.connect(change)
+        return slider

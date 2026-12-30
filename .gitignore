@@ -5,3 +5,5 @@ __pycache__/
 .models/
 build/
 dist/
+.swarm/
+docs/swarm/

@@ -11,12 +11,19 @@ from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 import lingua
 from lingua import settings, theme
+from lingua.dictionary import Dictionary
+from lingua.discord import Discord
 from lingua.engine import Engine
+from lingua.history import History
 from lingua.hotkeys import Hotkeys
+from lingua.identity import Identities, app_name
+from lingua.layouts import Layouts
 from lingua.overlay import Overlay, to_place
 from lingua.paths import asset, data_dir
 from lingua.source_dialog import SourceDialog
+from lingua.voices import Voices
 from lingua.window import ControlCenter
+from lingua.word_popup import WordPopup
 from voxgo.runtime.priority import apply_game_friendly_process_priority
 
 
@@ -27,11 +34,19 @@ class App(QObject):
         self.colors = theme.apply(qt, self.settings.theme)
         self._save_soon = QTimer(self, singleShot=True, interval=500)
         self._save_soon.timeout.connect(self.save)
-        self.engine = Engine(self.settings.speech_model)
+        self.identities, self.dictionary = Identities(), Dictionary()
+        self.voices, self.history = Voices(self.settings), History(self.settings)
+        self.discord = Discord(self.settings)
+        self.engine = Engine(
+            self.settings.speech_model,
+            lambda source, start, end: self.discord.speaker(start, end) if source.speakers and is_discord(source) else None,
+            lambda source, text: self.dictionary.readings(text, source.learn) if source.look.show_reading else ())
         self.editing = False
         self.overlays = {}
         for source in self.settings.sources:
             self._add_overlay(source)
+        self.layouts, self.popup = Layouts(self), WordPopup(self)
+        self.identities.changed.connect(self._show_identity)
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
         self.engine.status.connect(self.window.show_status)
@@ -49,16 +64,19 @@ class App(QObject):
         self.tray.show()
 
         self.hotkeys = Hotkeys(qt)
-        self._set_hotkeys()
+        self.set_hotkeys()
         qt.aboutToQuit.connect(self._close)
 
     def _close(self):
-        self.engine.close()
+        for part in (self.engine, self.layouts, self.discord, self.voices, self.history):
+            part.close()
         if self._save_soon.isActive():
             self.save()
 
-    def _set_hotkeys(self):
-        wanted = {self.settings.edit_hotkey: self.toggle_editing, self.settings.hide_hotkey: self.toggle_visible}
+    def set_hotkeys(self):
+        """Call again after changing a shortcut."""
+        wanted = {self.settings.edit_hotkey: self.toggle_editing, self.settings.hide_hotkey: self.toggle_visible,
+                  **self.layouts.hotkeys()}
         try:
             self.window.show_hotkeys(self.hotkeys.set(wanted))
         except ValueError as exc:  # the settings file was edited by hand
@@ -70,6 +88,10 @@ class App(QObject):
         self.window.raise_()
         self.window.activateWindow()
 
+    def save_soon(self):
+        """For changes that come many times a second, such as dragging."""
+        self._save_soon.start()
+
     def save(self):
         try:
             settings.save(self.settings)
@@ -77,15 +99,34 @@ class App(QObject):
             QMessageBox.warning(self.window, "Lingua", f"Your settings could not be saved.\n{exc}")
 
     def _add_overlay(self, source):
-        overlay = self.overlays[source.id] = Overlay(source)
-        overlay.moved.connect(self.save)
+        overlay = self.overlays[source.id] = Overlay(source, self.identities)
+        overlay.changed.connect(self.save_soon)
+        overlay.asked.connect(lambda what: self._overlay_asked(source, what))
+        overlay.word_clicked.connect(self.popup.show_word)
         overlay.set_editing(self.editing)
 
     def _show_subtitle(self, subtitle):
         overlay = self.overlays.get(subtitle.source_id)
         if overlay:
             overlay.add(subtitle)
+            self.history.add(self.identities.name(overlay.source), overlay.source, subtitle)
             self.window.dashboard.latency = subtitle.delay
+
+    def _show_identity(self, source_id):
+        if source_id in self.overlays:
+            self.overlays[source_id].identify()
+            self.window.dashboard.rebuild()
+
+    def _overlay_asked(self, source, what):
+        session = self.engine.sessions.get(source.id)
+        if what == "hide":
+            self.set_visible([source], False)
+        elif what == "pause" and session:
+            self.engine.pause(source.id, not session.paused)
+        elif what == "restart":
+            self.window.dashboard.rebuild()
+            if session:
+                self.engine.start(source)
 
     def add_source(self):
         self._edit(None)
@@ -138,7 +179,7 @@ class App(QObject):
                     overlay.move_to(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
             placed.append(overlay.geometry())
             overlay.update()
-        self._save_soon.start()
+        self.save_soon()
 
     def remove_source(self, source):
         self.engine.stop(source.id)
@@ -164,6 +205,10 @@ class App(QObject):
             overlay.set_editing(self.editing)
         self.edit_action.setText("Done moving" if self.editing else "Move subtitles")
         self.window.dashboard.show_editing(self.editing)
+
+
+def is_discord(source):
+    return app_name(source.path).lower().startswith("discord")
 
 
 def _ask_running(name, message):

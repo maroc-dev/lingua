@@ -11,6 +11,7 @@ from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication
 
 from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
+from lingua.pages import dashboard
 from lingua.paths import asset
 from voxgo.audio.process_loopback import root_process
 
@@ -89,9 +90,9 @@ def test_source_names_and_icons():
 
 
 def test_every_icon_the_app_uses_exists():
-    code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (identity, theme, window, source_dialog))
+    code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (identity, theme, source_dialog, dashboard))
     names = {*identity.KINDS, *re.findall(r'line_icon\("([a-z0-9-]+)"', code), *re.findall(r'"icons/([a-z0-9-]+)\.svg"', code),
-             "monitor-speaker", "gamepad-2", "layout-dashboard", "languages", "settings"}
+             "monitor-speaker", "gamepad-2", *(page.icon for page in window.PAGES)}
     assert "plus" in names and "check" in names
     for name in names:
         assert asset(f"icons/{name}.svg").is_file(), name
@@ -118,7 +119,7 @@ def line(source, text="こんにちは"):
 def test_overlay_hides_when_empty_and_keeps_lines_while_editing(qt):
     source = settings.Source("Game")
     source.look.seconds = 0.05
-    box = overlay.Overlay(source)
+    box = overlay.Overlay(source, identity.Identities())
     assert not box.isVisible()
     box.add(line(source))
     assert box.isVisible()
@@ -134,7 +135,7 @@ def test_overlay_hides_when_empty_and_keeps_lines_while_editing(qt):
 
 def test_hidden_overlay_still_receives_subtitles(qt):
     source = settings.Source("Game", visible=False)
-    box = overlay.Overlay(source)
+    box = overlay.Overlay(source, identity.Identities())
     box.add(line(source))
     assert not box.isVisible()
     source.visible = True
@@ -144,7 +145,7 @@ def test_hidden_overlay_still_receives_subtitles(qt):
 
 def test_big_text_gets_a_bigger_box(qt):
     source = settings.Source("Game")
-    box = overlay.Overlay(source)
+    box = overlay.Overlay(source, identity.Identities())
     before = box.geometry()
     source.look.font_size = 48
     box.grow()
@@ -154,8 +155,9 @@ def test_big_text_gets_a_bigger_box(qt):
 def test_dashboard_shows_what_a_source_is_doing(qt):
     fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
                            colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
+                           identities=identity.Identities(),
                            add_source=lambda: None, toggle_editing=lambda: None)
-    key, board = fake.settings.sources[0].id, window.Dashboard(fake)
+    key, board = fake.settings.sources[0].id, dashboard.Dashboard(fake)
     assert not board.cards[key].start.isHidden()
     board.cards[key].show_state(engine.LISTENING)
     board.cards[key].show_level(-20)

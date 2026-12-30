@@ -17,6 +17,9 @@ class Look:
     lines: int = 1
     seconds: float = 6.0
     show_original: bool = True
+    show_reading: bool = False  # furigana or pinyin above the words
+    font_family: str = ""  # empty means the Windows font
+    align: str = "left"  # left, center or right
 
 
 @dataclass
@@ -37,6 +40,10 @@ class Source:
     learn: str = "ja"
     model: str = ""  # translation model, empty means the recommended one
     visible: bool = True
+    custom_name: str = ""
+    custom_icon: str = ""  # an image file
+    locked: bool = False  # stays put in edit mode
+    speakers: bool = True  # names from Discord, if connected
     look: Look = field(default_factory=Look)
     place: Place = field(default_factory=Place)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -50,6 +57,10 @@ class Settings:
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"
     look: Look = field(default_factory=Look)  # what new sources start with
+    save_history: bool = False
+    voice_rate: float = 1.0
+    voices: dict = field(default_factory=dict)  # language code: voice id
+    discord_client_id: str = ""
     sources: list = field(default_factory=list)
 
 
@@ -62,6 +73,8 @@ def _build(kind, data):
             result[item.name] = _build({"look": Look, "place": Place}[item.name], value if isinstance(value, dict) else {})
         elif item.type in (int, float) and isinstance(value, (int, float)) and not isinstance(value, bool):
             result[item.name] = item.type(value)
+        elif item.type is dict and isinstance(value, dict):
+            result[item.name] = {key: text for key, text in value.items() if isinstance(text, str)}
         elif item.type in (str, bool) and isinstance(value, item.type):
             result[item.name] = value
     return kind(**result)

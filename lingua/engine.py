@@ -2,7 +2,7 @@
 import queue
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import count
 
 from loguru import logger
@@ -32,6 +32,9 @@ class Subtitle:
     original: str
     translated: str
     delay: float  # seconds from the end of the speech to this subtitle
+    speaker: object = None  # a discord.Speaker
+    readings: tuple = ()  # ((piece of the translation, reading), ...)
+    at: float = field(default_factory=time.time)
 
 
 class SharedRecognizer(SpeechRecognizer):
@@ -104,7 +107,8 @@ class Session:
     def _heard(self, event):
         trace = self._traces.pop(event.trace_id, None)
         ended = getattr(trace, "voice_end_monotonic", 0) or time.monotonic()
-        self._engine.queue_translation(self, event.text, ended)
+        speaker = self._engine.who(self.source, ended - getattr(trace, "segment_total_seconds", 0), ended)
+        self._engine.queue_translation(self, event.text, ended, speaker)
 
     def _status(self, state, message=""):
         if self._stop.is_set():
@@ -155,8 +159,9 @@ class Engine(QObject):
     subtitle = pyqtSignal(object)
     status = pyqtSignal(str, str, str)  # source id, state, message
 
-    def __init__(self, speech_model="base"):
+    def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, text: ()):
         super().__init__()
+        self.who, self._read = who, read  # called from this engine's own threads
         self._stopping = []
         self.use_speech_model(speech_model)
         self.translator = Translator()
@@ -197,19 +202,20 @@ class Engine(QObject):
         for worker in self._stopping:
             worker.join(timeout=8)
 
-    def queue_translation(self, session, text, ended):
-        self._jobs.put((session, text, ended))
+    def queue_translation(self, session, text, ended, speaker=None):
+        self._jobs.put((session, text, ended, speaker))
 
     def _translate(self):
         while True:
-            session, text, ended = self._jobs.get()
+            session, text, ended, speaker = self._jobs.get()
             source = session.source
             if session.paused or self.sessions.get(source.id) is not session or time.monotonic() - ended > STALE_SECONDS:
                 continue
             try:
                 translated = self.translator.translate(text, source.listen, source.learn, source.model)
+                readings = self._read(source, translated)
             except Exception as exc:
                 logger.exception("translation failed")
                 self.status.emit(source.id, FAILED, str(exc))
                 continue
-            self.subtitle.emit(Subtitle(source.id, text, translated, time.monotonic() - ended))
+            self.subtitle.emit(Subtitle(source.id, text, translated, time.monotonic() - ended, speaker, readings))
