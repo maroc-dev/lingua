@@ -147,9 +147,9 @@ def main(setup, shots):
     finally:
         if player:
             player.kill()
-        log = DATA / "lingua.log"
-        if log.exists():
-            print(log.read_text(encoding="utf-8")[-6000:])
+        for log in (DATA / "lingua.log", DATA / "crash.log"):
+            if log.exists():
+                print(f"--- {log.name}\n{log.read_text(encoding='utf-8')[-6000:]}")
 
     step("uninstall while it is running")
     subprocess.run([EXE.parent / "unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES"], check=True, timeout=120)
