@@ -40,6 +40,14 @@ Name: "{autodesktop}\Lingua"; Filename: "{app}\Lingua.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Lingua.exe"; Description: "Start Lingua"; Flags: nowait postinstall skipifsilent
+; Lingua's own update runs silently and opens Lingua again.
+Filename: "{app}\Lingua.exe"; Flags: nowait; Check: Updating
+
+[Code]
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|no}') = 'yes';
+end;
 
 [UninstallRun]
 Filename: "{app}\Lingua.exe"; Parameters: "--quit"; RunOnceId: "Quit"

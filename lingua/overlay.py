@@ -306,14 +306,10 @@ class Overlay(QWidget):
 
     def identify(self, picture=True):
         """Take over a new name or picture."""
-        self._name = self.source.custom_name or self.identities.name(self.source)
+        self._name = self.identities.name(self.source)
         self.setWindowTitle(f"Lingua subtitles: {self._name}")
         if picture:
             self._picture = self.identities.picture(self.source, 48)
-            if self.source.custom_icon:
-                custom = QIcon(self.source.custom_icon).pixmap(48, 48)
-                if not custom.isNull():
-                    self._picture = custom
         self._layout_key = None
         if self._toolbar:
             self._toolbar.identify()
@@ -330,7 +326,22 @@ class Overlay(QWidget):
         rect, needed = self.geometry(), round(3.4 * self.source.look.font_size) + 2 * PAD + 14
         if rect.height() < needed:
             rect.setTop(rect.bottom() + 1 - needed)
+            self.make_room(rect)
+
+    def make_room(self, rect):
+        """A move the user did not ask for, kept on the screen it is on. While the source's screen is missing only the
+        window moves, so it still goes back to that screen when it returns."""
+        if self.source.place.screen in {"", *(screen.name() for screen in QGuiApplication.screens())}:
             self.move_to(rect)
+        else:
+            screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+            self.setGeometry(to_rect(to_place(rect, screen), [screen], screen))
+
+    def cancel(self):
+        """Ends a drag and closes quick settings, for when the place and look change underneath them."""
+        self._grab = None
+        if self._settings:
+            self._settings.close()
 
     def move_to(self, rect):
         screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
@@ -341,6 +352,10 @@ class Overlay(QWidget):
 
     def add(self, subtitle):
         self._lines.append((time.monotonic() + self.source.look.seconds, subtitle))
+        self.refresh()
+
+    def clear(self):
+        self._lines.clear()
         self.refresh()
 
     def set_editing(self, editing):
@@ -397,6 +412,7 @@ class Overlay(QWidget):
             self.grow()
         if field in ("custom_name", "custom_icon"):
             self.identify(picture=field == "custom_icon")
+            self.identities.changed.emit(self.source.id)  # the dashboard shows it too
         self.refresh()
         self.changed.emit()
 

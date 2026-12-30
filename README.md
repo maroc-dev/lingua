@@ -1,20 +1,36 @@
 # lingua
 A lightweight, open-source language immersion tool for Windows 11. Learn languages while gaming, chatting, or watching videos through real-time translated subtitles, customizable multi-source overlays, offline dictionaries, and local pronunciation. CPU-first, privacy-focused, and completely free.
 
-> Early version. Working today: translated subtitles for up to four apps, with movable overlays. Still to come: dictionaries, pronunciation, layout profiles and Discord names.
+> Early version, still being tested. Automatic Discord names have not been tried with a real account yet.
 
 ## Install
 1. Run `Lingua-Setup.exe`. It needs Windows 11 and no administrator rights. Windows may warn about an unknown publisher, because the installer is not signed: choose **More info**, then **Run anyway**.
 2. Choose the app to listen to, the language being spoken and the language you want to read.
-3. Pick a translation model. Each one shows its download size and the other languages it supports. After the download everything runs on your PC, without internet.
+3. Pick a translation model. Each one shows its download size and the other languages it supports. After the download, listening and translating happen on your PC, without internet.
 
-Text size, background and theme are under **Settings**. Under **Languages** you can switch speech recognition to a more accurate model and remove models you no longer need.
+Lingua looks for a new version once a day and shows an **Update** button when there is one. It never updates by itself.
 
-`Ctrl+Alt+E` lets you move and resize the subtitles. `Ctrl+Alt+H` hides or shows them. Clicks always go through to the app underneath.
+## Use
+- `Ctrl+Alt+E` lets you move, resize and change the subtitles, and click a word for its meaning and sound. Press it again to play on: clicks then go through to the app underneath.
+- `Ctrl+Alt+H` hides or shows the subtitles. Lingua keeps listening while they are hidden.
+- **Languages**: a more accurate speech model, and removing models you no longer need.
+- **Dictionaries**: download one per language. They work offline.
+- **Pronunciation**: reads words aloud with the voices installed in Windows.
+- **Layouts**: Gaming, Cinema, Communication and your own, with a shortcut or an app that switches to them.
+- **History**: earlier subtitles. They are forgotten when you quit, unless you turn on **Keep history on this PC**.
+- **Performance**: what Lingua costs. [Measurements of the overlays](docs/PERFORMANCE.md).
+- **Settings**: text size, background, theme, shortcuts and Discord names.
 
 Games must run in windowed or borderless mode. Exclusive full screen hides every overlay, and Lingua never hooks into a game.
 
 Uninstalling removes the language models and keeps your settings.
+
+## What goes over the internet
+Your audio, subtitles and history never leave your PC. Lingua only connects to:
+- Hugging Face and GitHub, when you download a model or a dictionary.
+- GitHub, once a day, to look for a new version, and when you press **Update**.
+- A video website such as YouTube, once, for its icon when a source plays it.
+- Discord, only if you connect it under **Settings**: for your permission and the pictures of the people who speak.
 
 ## Develop
 Python 3.12:

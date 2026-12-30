@@ -1,0 +1,364 @@
+import hashlib
+import http.client
+import io
+import json
+import sqlite3
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtGui import QGuiApplication
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QLabel
+
+from lingua import dictionary as dictionary_module, models, theme
+from lingua.dictionary import Dictionary, Entry
+from lingua.pages.dictionaries import Dictionaries
+from lingua.word_popup import WordPopup
+
+
+def archive(files):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, text in files.items():
+            zipped.writestr(name, text)
+    return data.getvalue()
+
+
+def japanese():
+    def term(word, kana, pos, meaning, senses=1):
+        return dict(kanji=[dict(text=word, common=True)],
+                    kana=[dict(text=kana, common=True, appliesToKanji=["*"])],
+                    sense=[dict(appliesToKanji=["*"], appliesToKana=["*"], partOfSpeech=pos.split(),
+                                gloss=[dict(lang="eng", text=meaning)])] * senses)
+
+    words = [
+        term("食べる", "たべる", "v1", "to eat"), term("暑い", "あつい", "adj-i", "hot"),
+        term("書く", "かく", "v5k", "to write"), term("読み方", "よみかた", "n", "how to read"),
+        term("お茶", "おちゃ", "n", "tea"), term("学校", "がっこう", "n", "school"),
+        term("行う", "おこなう", "v5u", "to do"), term("行く", "いく", "v5k-s", "to go", senses=3),
+        term("勉強", "べんきょう", "n vs", "study"), term("来る", "くる", "vk", "to come", senses=5),
+        term("持って来る", "もってくる", "vk", "to bring"), term("来", "らい", "n", "next"),
+        term("クレジット・カード", "クレジット・カード", "n", "credit card"), term("起きる", "おきる", "v1", "to get up"),
+        term("今日", "きょう", "n", "today"), term("今日は", "こんにちは", "int", "hello"),
+        term("お誕生日おめでとうございます", "おたんじょうびおめでとうございます", "exp", "happy birthday"),
+    ]
+    data = '{\n"words": [\n' + ",\n".join(map(json.dumps, words)) + "]\n}\n"
+    return archive({"jmdict-eng-3.6.2.json": data, "../untouched.txt": "ignore this archive path"})
+
+
+def wordnet():
+    files = {"index.sense": "dog%1:01:00:: 00000001 1 0\nput%1:04:00:: 00000014 1 0\nput%2:35:00:: 00000015 1 0\n",
+             "cntlist.rev": "put%2:35:00:: 1 80\n",
+             "data.noun":
+             "  1 Test credit\n00000001 01 n 01 dog 0 000 | a domestic animal\n"
+             "00000002 01 n 01 child 0 000 | a young person\n",
+             "data.verb": "00000003 01 v 01 walk 0 000 | travel by foot\n"
+             "00000004 01 v 01 go 0 000 | move along\n00000005 01 v 01 stop 0 000 | come to a halt\n",
+             "data.adj": "00000006 01 a 01 stopped 0 000 | blocked\n00000007 01 s 01 ashamed(p) 0 000 | feeling shame\n",
+             "noun.exc": "children child\n", "verb.exc": "went go\nstopped stop\nwas be\nate eat\n"}
+    files["data.noun"] += ("00000008 01 n 01 WA 0 000 | Washington\n00000009 01 n 01 Ate 0 000 | a goddess\n"
+                           "00000010 01 n 01 Bridges 0 000 | a labor leader\n00000011 01 n 01 bridge 0 000 | a span\n")
+    files["data.verb"] += "00000012 01 v 01 be 0 000 | have a quality\n00000013 01 v 01 eat 0 000 | take in food\n"
+    files["data.noun"] += "00000014 01 n 01 put 0 000 | an option to sell\n"
+    files["data.verb"] += "00000015 01 v 01 put 0 000 | put into a certain place\n"
+    files.update({"adj.exc": "", "data.adv": "", "adv.exc": ""})
+    return archive({f"oewn2024/{name}": contents for name, contents in files.items()})
+
+
+def yomitan(word, form, reading, meaning, pos="n", others=()):
+    def gloss(text):
+        return {"content": [{"data": {"content": "glosses"}, "content": [
+            {"content": [text, {"tag": "details", "content": "5 examples"}]},
+        ]}]}
+
+    rows = [[word, reading, pos, pos, 0, [gloss(meaning)], 0, ""],
+            [form, "", "non-lemma", "", 0, [[word, ["inflection"]]], 0, ""]]
+    for other, other_meaning in others:  # Wiktionary repeats one pronoun table under other pronouns
+        rows += [[other, "", pos, pos, 0, [gloss(other_meaning)], 0, ""],
+                 [form, "", "non-lemma", "", 0, [[other, ["inflection"]]], 0, ""]]
+    return archive({"term_bank_1.json": json.dumps(rows, indent=2)})
+
+
+@pytest.fixture
+def serve(monkeypatch, tmp_path):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+
+    def use(language, payload, received=None):
+        model = models.DICTIONARY[language]
+        file = replace(model.file, size=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        monkeypatch.setitem(models.DICTIONARY, language, replace(model, file=file))
+        monkeypatch.setattr(models.urllib.request, "urlopen", lambda *_args, **_kwargs:
+                            io.BytesIO(payload if received is None else received))
+        return models.dictionary_key(language)
+
+    return use
+
+
+def test_japanese_lookup_and_readings(serve, tmp_path):
+    key = serve("ja", japanese())
+    directory = models.download(key)
+    assert models.installed(key)
+    assert [path.name for path in directory.iterdir()] == ["dictionary.sqlite"]
+    assert not list(tmp_path.rglob("untouched.txt"))
+    dictionary = Dictionary()
+    assert dictionary.lookup("🍙食べました。", 3, "ja")[0] == Entry("食べる", "たべる", ("to eat",), 1, 6)
+    assert dictionary.lookup("暑かった", 4, "ja")[0].word == "暑い"
+    assert dictionary.lookup("書いている", 1, "ja")[0].word == "書く"
+    assert dictionary.lookup("学校", 1, "ja")[0].word == "学校"
+    assert [entry.word for entry in dictionary.lookup("公園に行った。", 3, "ja")] == ["行く", "行う"]
+    assert dictionary.lookup("勉強しています", 0, "ja") == [Entry("勉強", "べんきょう", ("study",), 0, 7)]
+    assert dictionary.readings("行った", "ja") == (("行", "い"), ("った", ""))
+    assert dictionary.lookup("学校。", 3, "ja") == []
+    assert dictionary.lookup("学校", -1, "ja") == []
+    assert dictionary.readings("食べる", "ja") == (("食", "た"), ("べる", ""))
+    assert dictionary.lookup("カードを", 1, "ja") == []
+    assert dictionary.lookup("クレジット・カードで", 7, "ja")[0].word == "クレジット・カード"
+    long = "おたんじょうびおめでとうございます！"
+    assert [dictionary.lookup(long, i, "ja")[0].end for i in (0, 16)] == [17, 17]
+    assert dictionary.readings("読み方", "ja") == (("読", "よ"), ("み", ""), ("方", "かた"))
+    expected = (("🍙", ""), ("お", ""), ("茶", "ちゃ"), ("食", "た"), ("べました", ""), ("。", ""))
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(lambda _: dictionary.readings("🍙お茶食べました。", "ja"), range(12))) == [expected] * 12
+    models.remove(key)
+    assert dictionary.readings("読み方", "ja") == ()
+
+
+def test_kuru_readings_follow_the_form(serve):
+    models.download(serve("ja", japanese()))
+    dictionary = Dictionary()
+    assert dictionary.readings("学校に来た", "ja")[-2:] == (("来", "き"), ("た", ""))
+    assert dictionary.readings("来ない", "ja") == (("来", "こ"), ("ない", ""))
+    assert dictionary.readings("来ます", "ja")[0] == ("来", "き")
+    assert dictionary.readings("来る", "ja") == (("来", "く"), ("る", ""))
+    assert dictionary.readings("起きなさい", "ja") == (("起", "お"), ("きなさい", ""))
+    assert dictionary.readings("今日は", "ja") == (("今日", "きょう"), ("は", ""))
+    assert dictionary.readings("持って来た", "ja") == (("持", "も"), ("って", ""), ("来", "き"), ("た", ""))
+    first = dictionary.lookup("うちに来ました", 3, "ja")[0]
+    assert (first.word, first.reading, first.end) == ("来る", "くる", 7)
+
+
+def test_chinese_longest_and_tones(serve):
+    key = serve("zh", (
+        "一 一 [yi1] /one/\n你好 你好 [ni3 hao3] /hello/\n學習 学习 [xue2 xi2] /to study/\n"
+        "女 女 [nu:3] /woman/\n走 走 [zou3] /to walk/\n六 六 [liu4] /six/\n習 习 [xi2] /to practice/\n"
+    ).encode())
+    models.download(key)
+    dictionary = Dictionary()
+    assert dictionary.lookup("『你好！』", 2, "zh")[0] == Entry("你好", "nǐ hǎo", ("hello",), 1, 3)
+    assert dictionary.lookup("学习", 1, "zh")[0].word == "学习"
+    assert dictionary.lookup("學習", 1, "zh")[0].word == "學習"
+    assert dictionary.readings("女走六🙂!", "zh") == (("女", "nǚ"), ("走", "zǒu"), ("六", "liù"), ("🙂!", ""))
+
+
+def test_chinese_ranking_names_and_literals(serve):
+    long = "一二三四五六七八九十百千万亿兆京垓"
+    key = serve("zh", (
+        "還 还 [Huan2] /surname Huan/\n還 还 [hai2] /still/yet/\n還 还 [huan2] /to pay back/to return/\n"
+        "說 说 [shui4] /to persuade/\n說 说 [shuo1] /to speak/to say/\n説 说 [shuo1] /variant of 說|说[shuo1]/\n"
+        "嗎 吗 [ma2] /(coll.) what?/\n嗎 吗 [ma5] /(question particle)/\n行 行 [hang2] /row/line/trade/\n"
+        "行 行 [xing2] /to walk/\n雙11 双11 [Shuang1 11] /Singles' Day/\n大V 大V [da4 V] /influencer/\n"
+        "VCR VCR [V C R] /video recorder/\n馬克·吐溫 马克·吐温 [Ma3 ke4 · Tu3 wen1] /Mark Twain/\n"
+        f"{long} {long} [{' '.join(['yi1'] * 17)}] /made-up long word/\n"
+        "到了 到了 [dao4 liao3] /finally/\n到 到 [dao4] /to arrive/\n了 了 [liao3] /to finish/to know/\n"
+        "了 了 [le5] /(completed action marker)/\n著 着 [zhe5] /variant of 著|着[zhe5]/\n着 着 [zhe5] /(aspect particle)/\n"
+    ).encode())
+    models.download(key)
+    dictionary = Dictionary()
+    assert [entry.reading for entry in dictionary.lookup("我还没吃饭", 1, "zh")] == ["hái", "huán", "Huán"]
+    assert dictionary.lookup("说", 0, "zh")[0].reading == "shuō"
+    assert dictionary.readings("说吗行", "zh") == (("说", "shuō"), ("吗", "ma"), ("行", "xíng"))
+    assert dictionary.readings("到了", "zh") == (("到", "dào"), ("了", "le"))
+    assert dictionary.lookup("看着", 1, "zh")[0].meanings == ("(aspect particle)",)
+    assert dictionary.lookup("双11", 2, "zh")[0].reading == "Shuāng 11"
+    assert dictionary.lookup("大V", 0, "zh")[0].reading == "dà V"
+    assert dictionary.lookup("VCR", 1, "zh")[0].reading == "V C R"
+    assert dictionary.lookup("我读马克·吐温。", 3, "zh")[0].word == "马克·吐温"
+    assert dictionary.readings(long + "。", "zh") == ((long, " ".join(["yī"] * 17)), ("。", ""))
+
+
+def test_english_boundaries_and_inflection(serve):
+    models.download(serve("en", wordnet()))
+    dictionary = Dictionary()
+    assert dictionary.lookup("Two 'dogs' walked.", 6, "en")[0] == Entry("dog", "", ("a domestic animal",), 5, 9)
+    assert dictionary.lookup("walked", 6, "en")[0].word == "walk"
+    assert dictionary.lookup("children", 0, "en")[0].word == "child"
+    assert dictionary.lookup("went", 0, "en")[0].word == "go"
+    assert [entry.word for entry in dictionary.lookup("stopped", 0, "en")] == ["stop", "stopped"]
+    assert [dictionary.lookup(f"It {word}.", 3, "en")[0].word for word in ("was", "ate", "bridges")] == \
+        ["be", "eat", "bridge"]
+    assert dictionary.lookup("Harry Bridges said", 6, "en")[0].word == "Bridges"
+    assert dictionary.lookup("I was ashamed", 7, "en")[0] == Entry("ashamed", "", ("feeling shame",), 6, 13)
+    assert dictionary.lookup("put", 0, "en")[0].meanings == ("put into a certain place", "an option to sell")
+    assert dictionary.lookup("hotdog", 4, "en") == []
+    assert dictionary.lookup("' OR '1'='1", 3, "en") == []
+
+
+@pytest.mark.parametrize("language,word,form,reading,meaning", [
+    ("ru", "кошка", "кошку", "ко́шка", "cat"),
+    ("ko", "고양이", "고양이가", "", "cat"),
+])
+def test_wiktionary_inflected_forms(serve, language, word, form, reading, meaning):
+    models.download(serve(language, yomitan(word, form, reading, meaning)))
+    assert Dictionary().lookup(form, 2, language)[0] == Entry(word, reading, (meaning,), 0, len(form))
+    assert Dictionary().lookup(word + "x", 2, language) == []
+
+
+def test_pronouns_keep_their_own_lemma(serve):
+    models.download(serve("ru", yomitan("я", "меня", "", "I", "pron", [("вы", "you")])))
+    assert [entry.word for entry in Dictionary().lookup("У меня", 3, "ru")] == ["я"]
+    models.download(serve("ko", yomitan("너", "너는", "", "you", "pron")))
+    assert Dictionary().lookup("너를 기다렸어", 0, "ko")[0].word == "너"
+    rows = [["우리", "", "n", "n", 0, ["cage"], 0, ""], ["우리", "", "pron", "pron", 0, ["we, us"], 0, ""],
+            ["학생", "", "n", "n", 0, ["student"], 0, ""]]
+    models.download(serve("ko", archive({"term_bank_1.json": json.dumps(rows, indent=2)})))
+    assert [entry.meanings for entry in Dictionary().lookup("우리를", 0, "ko")] == [("we, us",), ("cage",)]
+    assert Dictionary().lookup("학생입니다", 0, "ko")[0].word == "학생"
+
+
+def test_damaged_rows_never_raise(serve):
+    target = models.download(serve("ja", japanese()))
+    with closing(sqlite3.connect(target / "dictionary.sqlite")) as db:
+        db.execute("UPDATE entries SET meanings = 'null' WHERE form = '学校'")
+        db.execute("UPDATE entries SET meanings = '!' WHERE form = 'がっこう'")
+        db.execute("UPDATE entries SET reading = NULL WHERE form = 'お茶'")
+        db.commit()
+    dictionary = Dictionary()
+    assert dictionary.lookup("学校", 0, "ja") == [] == dictionary.lookup("がっこう", 0, "ja")
+    assert dictionary.readings("学校でお茶", "ja") == (("学校でお茶", ""),)
+    assert dictionary.lookup("書く", 0, "ja")[0].word == "書く"
+
+
+def test_missing_dictionary_builds_nothing(serve, monkeypatch):
+    serve("ja", japanese())
+    monkeypatch.setattr(dictionary_module, "_forms", None)
+    assert Dictionary().lookup("食べる" * 2000, 3000, "ja") == [] and Dictionary().readings("食べる", "ja") == ()
+
+
+def test_broken_transfer_and_early_cancel(serve, monkeypatch):
+    key = serve("ja", japanese())
+
+    class Broken(io.BytesIO):
+        def read(self, *_):
+            raise http.client.IncompleteRead(b"x", 7)
+
+    monkeypatch.setattr(models.urllib.request, "urlopen", lambda *_args, **_kwargs: Broken())
+    with pytest.raises(OSError, match="download stopped. Check your internet connection"):
+        models.download(key)
+    requests = []
+    monkeypatch.setattr(models.urllib.request, "urlopen", lambda *args, **_kwargs: requests.append(args))
+    with pytest.raises(models.Cancelled):
+        models.download(key, cancelled=lambda: True)
+    assert requests == []
+
+
+def test_cancelled_conversion_closes_the_source(serve, monkeypatch):
+    key = serve("zh", "你好 你好 [ni3 hao3] /hello/\n".encode() * 3000)
+    original, closed, checks = dictionary_module._cedict, [], iter(range(1_000_000))
+
+    def rows(path):
+        try:
+            yield from original(path)
+        finally:
+            closed.append(path.name)
+
+    monkeypatch.setattr(dictionary_module, "_cedict", rows)
+    cleanups, rmtree = [], models.shutil.rmtree
+    monkeypatch.setattr(models.shutil, "rmtree", lambda *args, **kwargs: (cleanups.append(list(closed)),
+                                                                           rmtree(*args, **kwargs)))
+    with pytest.raises(models.Cancelled):
+        models.download(key, cancelled=lambda: next(checks) > 3)
+    assert cleanups[-1] == ["cedict.txt"]  # closed before the staging folder is deleted
+
+
+def test_failed_install_and_retry(serve, tmp_path, monkeypatch):
+    path = tmp_path / "models"
+    key = serve("ja", japanese(), b"bad")
+    with pytest.raises(OSError, match="did not download correctly"):
+        models.download(key)
+    key = serve("ja", b"pinned but malformed")
+    with pytest.raises(OSError, match="Could not prepare"):
+        models.download(key)
+    key = serve("ja", japanese())
+    with pytest.raises(models.Cancelled):
+        models.download(key, cancelled=lambda: True)
+    assert not list(path.iterdir())
+    with monkeypatch.context() as patch:
+        def full_disk(*args, **kwargs):
+            raise sqlite3.OperationalError("database or disk is full")
+
+        patch.setattr("lingua.dictionary.sqlite3.connect", full_disk)
+        with pytest.raises(OSError, match="free disk space"):
+            models.download(key)
+    assert not list(path.iterdir())
+    target = models.download(key)
+    (target / "dictionary.sqlite").write_bytes(b"damaged")
+    assert not models.installed(key)
+    assert Dictionary().lookup("食べる", 0, "ja") == []
+    assert models.download(key) == target
+    assert models.installed(key)
+
+
+def test_dictionary_page_and_popup(serve):
+    qt = QApplication.instance() or QApplication(["test"])
+    key = serve("ja", japanese())
+    spoken = []
+    app = SimpleNamespace(dictionary=Dictionary(), voices=SimpleNamespace(
+        available=lambda lang: lang == "ja", say=lambda sentence, lang: spoken.append((sentence, lang))))
+    app.popup = popup = WordPopup(app)
+    page = Dictionaries(app)
+    assert any('"https://www.edrdg.org/wiki/' in label.text() for label in page.findChildren(QLabel))
+    assert page.ready and set(page.rows) == set(models.LANGUAGES)
+    bounds = QGuiApplication.primaryScreen().availableGeometry()
+    point = QPoint(bounds.right() - 1, bounds.bottom() - 1)
+    popup.show_word("学校", 0, "ja", point)
+    assert popup.download.text() == "Download Japanese dictionary"
+    popup.download.click()
+    assert "Downloading" in popup.status.text()
+    for _ in range(200):
+        qt.processEvents()
+        if not popup.downloads.active:
+            break
+        QTest.qWait(5)
+    assert models.installed(key)
+    assert popup.word.text() == "学校"
+    assert popup.meanings.toPlainText() == "school"
+    assert "Downloaded" in page.rows["ja"][0].text()
+    assert bounds.contains(popup.window.frameGeometry())
+    popup.hear_word.click()
+    popup.hear_sentence.click()
+    assert spoken == [("学校", "ja"), ("学校", "ja")]
+    QTest.keyClick(popup.window, Qt.Key_Escape)
+    assert not popup.window.isVisible()
+    popup.show_word("🍙", 0, "ja", bounds.center())
+    assert popup.status.text() == "No entry for this word."
+    popup.window.close()
+    page.close()
+
+
+def test_popup_stays_on_screen_after_next_match():
+    _qt = QApplication.instance() or QApplication(["test"])
+    theme.apply(_qt, "dark")
+    long = tuple(f"meaning number {i} that is quite long and wraps over several lines of the card" for i in range(5))
+    entries = {"저는": [Entry("저는", "", ("I",), 0, 2), Entry("저", "", long, 0, 1), Entry("x", "", long[:2], 0, 1)],
+               "是": [Entry("是", "shì", long, 0, 1)]}
+    app = SimpleNamespace(dictionary=SimpleNamespace(lookup=lambda sentence, *_: entries[sentence]),
+                          voices=SimpleNamespace(available=lambda _: False))
+    popup = WordPopup(app)
+    bounds = QGuiApplication.primaryScreen().availableGeometry()
+    point = QPoint(bounds.right() - 1, bounds.bottom() - 1)
+    popup.show_word("저는", 0, "ko", point)
+    for _ in range(4):
+        popup.next.click()
+        QTest.qWait(50)
+        popup.window.sizeHint()  # measuring in between is what left a stale height behind
+    QTest.keyClick(popup.window, Qt.Key_Escape)
+    popup.show_word("是", 0, "zh", point)
+    QTest.qWait(50)
+    bottom = popup.close.mapToGlobal(popup.close.rect().bottomRight())
+    assert bounds.contains(popup.window.frameGeometry()) and bounds.contains(bottom)
+    popup.window.close()

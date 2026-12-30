@@ -1,12 +1,21 @@
 """Everything the user can change, saved as one JSON file."""
+import itertools
 import json
+import math
 import os
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 
+from lingua.hotkeys import parse
+from lingua.models import LANGUAGES
 from lingua.paths import data_dir
 
 MAX_SOURCES = 4
+LONGEST_NAME = 40
+# what the sliders and number boxes offer, so a hand-edited file cannot ask for more
+RANGES = {"font_size": (14, 48), "background_opacity": (0, 1), "lines": (1, 4), "seconds": (2, 20),
+          "voice_rate": (0.5, 1.5), "x": (0, 1), "y": (0, 1), "width": (0, 1), "height": (0, 1)}
+unreadable = None  # the error, when settings.json is there but could not be read or set aside
 
 
 @dataclass
@@ -50,6 +59,16 @@ class Source:
 
 
 @dataclass
+class Profile:
+    """A named arrangement of the subtitles."""
+    name: str
+    kind: str = "custom"  # whose defaults Reset brings back
+    shortcut: str = ""
+    apps: list = field(default_factory=list)  # program paths that bring this profile to the front
+    sources: dict = field(default_factory=dict)  # source id: {"place": Place, "look": Look, "visible": bool}
+
+
+@dataclass
 class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "base"
@@ -62,6 +81,19 @@ class Settings:
     voices: dict = field(default_factory=dict)  # language code: voice id
     discord_client_id: str = ""
     sources: list = field(default_factory=list)
+    layouts: list = field(default_factory=list)  # Profile
+    active_layout: str = "Custom"
+
+
+def _text(value):
+    """Text that can be written back as UTF-8. A lone surrogate from a hand-edited file cannot."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeError:
+        return False
+    return True
 
 
 def _build(kind, data):
@@ -71,13 +103,70 @@ def _build(kind, data):
         value = data.get(item.name)
         if item.name in ("look", "place"):
             result[item.name] = _build({"look": Look, "place": Place}[item.name], value if isinstance(value, dict) else {})
-        elif item.type in (int, float) and isinstance(value, (int, float)) and not isinstance(value, bool):
-            result[item.name] = item.type(value)
+        elif (item.type in (int, float) and isinstance(value, (int, float)) and not isinstance(value, bool)
+              and not (isinstance(value, float) and not math.isfinite(value))):
+            low, high = RANGES[item.name]
+            result[item.name] = item.type(min(max(value, low), high))  # clamped first, so a huge int never overflows
         elif item.type is dict and isinstance(value, dict):
-            result[item.name] = {key: text for key, text in value.items() if isinstance(text, str)}
-        elif item.type in (str, bool) and isinstance(value, item.type):
+            result[item.name] = {key: text for key, text in value.items() if _text(key) and _text(text)}
+        elif item.type is bool and isinstance(value, bool) or item.type is str and _text(value):
             result[item.name] = value
     return kind(**result)
+
+
+def _shortcut(text, default=""):
+    try:
+        parse(text)
+        return text
+    except (ValueError, AttributeError):
+        return default
+
+
+def _source(data):
+    source = _build(Source, data)
+    if "path" in data and source.path != data["path"]:
+        raise ValueError("a damaged app path must not turn into everything playing on this PC")
+    source.listen = source.listen if source.listen in LANGUAGES else Source.listen
+    source.learn = source.learn if source.learn in LANGUAGES else Source.learn
+    return source
+
+
+def _profile(data):
+    name, sources = data.get("name"), data.get("sources")
+    if not _text(name) or not 1 <= len(name.strip()) <= LONGEST_NAME:
+        raise ValueError("no usable name")
+    return Profile(
+        name.strip(), data["kind"] if _text(data.get("kind")) else "custom", _shortcut(data.get("shortcut")),
+        [path for path in _listed(data.get("apps")) if _text(path) and path],
+        {key: {"place": _build(Place, item.get("place") if isinstance(item.get("place"), dict) else {}),
+               "look": _build(Look, item.get("look") if isinstance(item.get("look"), dict) else {}),
+               "visible": item.get("visible") is not False}
+         for key, item in (sources.items() if isinstance(sources, dict) else ()) if _text(key) and isinstance(item, dict)})
+
+
+def _listed(value):
+    return value if isinstance(value, list) else []
+
+
+def _each(items, build):
+    """One damaged record is dropped alone."""
+    for item in _listed(items):
+        try:
+            yield build(item)
+        except (ValueError, TypeError, OverflowError, UnicodeError, AttributeError):
+            pass
+
+
+def _pair(result):
+    """Move and Hide never share keys. A valid one the user set stays, the other takes its own default, or the other
+    default when that one is taken."""
+    taken = []
+    for name in sorted(("edit_hotkey", "hide_hotkey"), key=lambda name: not _shortcut(getattr(result, name))):
+        text = next(text for text in (getattr(result, name), getattr(Settings, name), Settings.edit_hotkey,
+                                      Settings.hide_hotkey) if _shortcut(text) and parse(text) not in taken)
+        setattr(result, name, text)
+        taken.append(parse(text))
+    return taken
 
 
 def settings_file():
@@ -85,20 +174,43 @@ def settings_file():
 
 
 def load() -> Settings:
-    path = settings_file()
+    """Never stops the start: anything wrong is dropped alone, and a damaged file is set aside under a name of its own."""
+    global unreadable
+    unreadable, path = None, settings_file()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        result = _build(Settings, data)
-        result.sources = [_build(Source, item) for item in data.get("sources", [])[:MAX_SOURCES]]
+        result, ids = _build(Settings, data), set()
+        taken = _pair(result)
+        for source in _each(data.get("sources"), _source):
+            if len(result.sources) < MAX_SOURCES:
+                source.id = source.id if source.id and source.id not in ids else uuid.uuid4().hex
+                ids.add(source.id)
+                result.sources.append(source)
+        for profile in _each(data.get("layouts"), _profile):
+            if profile.name.casefold() not in {other.name.casefold() for other in result.layouts}:
+                if profile.shortcut and parse(profile.shortcut) in taken:
+                    profile.shortcut = ""  # a duplicate would show as working and do nothing
+                elif profile.shortcut:
+                    taken.append(parse(profile.shortcut))
+                result.layouts.append(profile)
         return result
     except FileNotFoundError:
         return Settings()
-    except (ValueError, TypeError, AttributeError, KeyError):
-        os.replace(path, path.with_suffix(".broken.json"))  # keep it for repair, never delete it
-        return Settings()
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        try:
+            backups = (path.with_suffix(".broken.json" if n == 1 else f".broken{n}.json") for n in itertools.count(1))
+            os.replace(path, next(backup for backup in backups if not backup.exists()))  # kept for repair, never deleted
+        except OSError as exc:
+            unreadable = exc
+    except OSError as exc:
+        unreadable = exc
+    return Settings()
 
 
 def save(settings: Settings):
+    if unreadable:  # writing now would replace settings the user may still get back
+        raise OSError(f"Lingua could not read its settings file and leaves it as it is ({unreadable}). "
+                      "Restart Lingua once the file can be opened.")
     path = settings_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     draft = path.with_suffix(".tmp")

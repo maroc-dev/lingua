@@ -1,8 +1,8 @@
 """The main window: a sidebar and its pages."""
 from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout,
-                             QWidget)
+from PyQt5.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
+                             QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from lingua import theme
 from lingua.pages.dashboard import Dashboard
@@ -50,6 +50,12 @@ class ControlCenter(QWidget):
             self._nav.addButton(button, index)
             side.addWidget(button)
         side.addStretch()
+        self.update_button = QPushButton(clicked=self._update)
+        self.update_button.hide()  # until there is a newer Lingua
+        side.addWidget(self.update_button)
+        app.updates.found.connect(self._update_found)
+        app.updates.progress.connect(lambda percent: self.update_button.setText(f"Downloading {percent}%"))
+        app.updates.failed.connect(self._update_failed)
         self.dashboard = self.pages[Dashboard]
         self._nav.idClicked.connect(self.open_page)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -63,6 +69,26 @@ class ControlCenter(QWidget):
     def open_page(self, index):
         list(self.pages.values())[index].opened()
         self._pages.setCurrentIndex(index)
+
+    def _update_found(self, version, notes):
+        self._new = version, notes
+        self.update_button.setText(f"Update to {version}")
+        self.update_button.show()
+
+    def _update(self):
+        version, notes = self._new
+        box = QMessageBox(QMessageBox.Question, "Lingua", f"Install Lingua {version}?", QMessageBox.Yes | QMessageBox.No, self)
+        box.setInformativeText("Lingua closes for a moment and then opens again.")
+        box.setDetailedText(notes)  # always shown as plain text
+        if box.exec_() == QMessageBox.Yes:
+            self.update_button.setEnabled(False)
+            self.update_button.setText("Downloading 0%")
+            self.app.updates.install()
+
+    def _update_failed(self, message):
+        self.update_button.setEnabled(True)
+        self._update_found(*self._new)
+        self.app.tray.showMessage("Lingua", message, QSystemTrayIcon.Warning)  # a window would interrupt a game
 
     def _tick(self):
         """Only runs while the window is on screen, so it costs nothing during a game."""
@@ -94,11 +120,9 @@ class ControlCenter(QWidget):
             card.show_state(state, message)
 
     def show_hotkeys(self, taken):
-        settings = self.app.settings
-        text = f"{settings.edit_hotkey} moves and resizes the subtitles.\n{settings.hide_hotkey} hides or shows them."
-        if taken:
-            text += f"\nNot working, because another program uses them: {', '.join(taken)}."
-        self.pages[SettingsPage].hint.setText(text)
+        hint = self.pages[SettingsPage].hint
+        hint.setText(f"Not working, because another program uses them: {', '.join(taken)}.")
+        hint.setVisible(bool(taken))
 
     def closeEvent(self, event):
         event.accept()  # only this window closes, subtitles keep running

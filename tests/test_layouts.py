@@ -1,0 +1,497 @@
+import ctypes
+import json
+import sys
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication
+
+from lingua import app, hotkeys, layouts, settings
+from lingua.pages.layouts import LayoutsPage
+from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
+
+
+@pytest.fixture(autouse=True)
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture(scope="session")
+def qt():
+    return QApplication.instance() or QApplication(["test"])
+
+
+@pytest.fixture
+def lingua(qt):
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Game", "C:/game.exe"),
+                                                         settings.Source("Chat", "C:/chat.exe")]))
+    result = app.App(qt)
+    yield result
+    result.window.close()
+    result.tray.hide()
+    for overlay in result.overlays.values():
+        overlay.deleteLater()
+    result.window.deleteLater()  # or every later style sheet change walks all old cards
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+class Screen:
+    def __init__(self, name, *area):
+        self.name, self.availableGeometry = lambda: name, lambda: QRect(*area)
+
+
+def test_profiles_live_in_the_settings_file(data):
+    saved = settings.Settings(sources=[settings.Source("Game")], active_layout="Film", layouts=[
+        settings.Profile("Film", "cinema", "Ctrl+Alt+1", ["C:/game.exe"])])
+    saved.layouts[0].sources = layouts.defaults("cinema", saved.sources)
+    settings.save(saved)
+    assert settings.load() == saved and not (data / "layouts.json").exists()
+
+
+def test_wrong_values_in_the_file_are_dropped(data):
+    (data / "settings.json").write_text(json.dumps({"active_layout": "Nope", "layouts": [
+        {"name": "Film", "kind": "cinema", "shortcut": "Q", "apps": ["C:/a.exe", 3],
+         "sources": {"x": {"place": {"x": "left"}, "look": {"font_size": 30}, "visible": "no"}, "y": 1}},
+        {"name": "film"}, {"name": ""}, {"name": "x" * 41}, 7]}))
+    film, = settings.load().layouts
+    assert film.name == "Film" and (film.shortcut, film.apps, list(film.sources)) == ("", ["C:/a.exe"], ["x"])
+    assert film.sources["x"]["place"] == settings.Place() and film.sources["x"]["look"].font_size == 30
+    assert film.sources["x"]["visible"] is True
+
+
+def test_built_in_profiles_differ_sensibly():
+    look = settings.Look()
+    sources = [settings.Source("One"), settings.Source("Two")]
+    gaming, cinema, talk = (layouts.defaults(kind, sources) for kind in ("gaming", "cinema", "communication"))
+    first = sources[0].id
+    assert gaming[first]["look"].font_size < look.font_size < cinema[first]["look"].font_size
+    assert not cinema[first]["look"].show_original and cinema[first]["look"].align == "center"
+    assert talk[first]["place"].x > 0.5 and talk[first]["look"].lines == 2 and talk[first]["look"].seconds > look.seconds
+    assert gaming[first]["place"].y > 0.8
+    assert talk[sources[1].id]["place"].y < talk[first]["place"].y  # stacked
+
+
+def test_overlays_find_a_free_place_when_their_screen_is_gone_and_return_with_it():
+    main, side = Screen("A", 0, 0, 1920, 1040), Screen("B", 1920, 0, 1920, 1040)
+    here, there, also_there = (settings.Place("A", 0.33, 0.87, 0.34, 0.11), settings.Place("B", 0.33, 0.87, 0.34, 0.11),
+                               settings.Place("B", 0.33, 0.80, 0.34, 0.11))
+    before = layouts.fit([here, there, also_there], [main, side], main)
+    after = layouts.fit([here, there, also_there], [main], main)
+    alone = [layouts.fit([place], [main], main)[0] for place in (here, there, also_there)]
+    assert sum(rect != first for rect, first in zip(after, alone)) == 1  # the fewest move
+    assert all(main.availableGeometry().contains(rect) for rect in after)
+    assert not after[1].intersects(after[0]) and not after[2].intersects(after[0])
+    assert after[1].intersects(after[2])  # they overlapped before, so that is how the user wants them
+    assert there == settings.Place("B", 0.33, 0.87, 0.34, 0.11)
+    assert layouts.fit([here, there, also_there], [main, side], main) == before
+
+
+def test_switching_applies_at_once_and_keeps_overlays_and_capture(lingua, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(lingua.engine, "stop", stopped.append)
+    game, chat = lingua.settings.sources
+    boxes = dict(lingua.overlays)
+    lingua.overlays[game.id].move_to(QRect(5, 5, 400, 150))
+    custom_place = game.place
+    lingua.layouts.switch("Cinema")
+    assert lingua.overlays == boxes and not stopped
+    assert not game.look.show_original and game.place != custom_place
+    assert settings.load().sources[0].look.show_original is False
+    lingua.layouts.switch("Custom")
+    assert game.place == custom_place and game.look.show_original
+    assert settings.load().active_layout == "Custom"
+
+
+def test_a_custom_profile_leaves_sources_it_does_not_know(lingua):
+    game, chat = lingua.settings.sources
+    lingua.layouts.create("Mine")
+    del lingua.layouts.get("Mine").sources[chat.id]
+    lingua.layouts.switch("Gaming")
+    chat_place = chat.place
+    lingua.layouts.switch("Mine")
+    assert chat.place == chat_place
+
+
+def test_last_used_profile_returns_at_start(lingua, qt):
+    lingua.layouts.switch("Communication")
+    lingua.layouts.close()
+    again = app.App(qt)
+    assert again.layouts.active == "Communication"
+    assert again.settings.sources[0].look.lines == 2
+    again.window.close()
+    again.tray.hide()
+
+
+def test_names_create_rename_duplicate_delete_and_reset(lingua):
+    layouts_ = lingua.layouts
+    assert layouts_.check_name("") and layouts_.check_name("x" * 41) and layouts_.check_name("gaming")
+    assert not layouts_.check_name("Gaming", "Gaming") and not layouts_.check_name(" Film ")
+    layouts_.create("Film")
+    layouts_.rename("Film", "Movie")
+    layouts_.duplicate("Movie")
+    layouts_.duplicate("Movie")
+    assert [p.name for p in layouts_.profiles][-3:] == ["Movie", "Movie copy 2", "Movie copy"]
+    layouts_.switch("Movie")
+    layouts_.delete("Movie")
+    assert layouts_.active != "Movie" and "Movie" not in [p.name for p in layouts_.profiles]
+    for profile in list(layouts_.profiles[1:]):
+        layouts_.delete(profile.name)
+    with pytest.raises(ValueError):
+        layouts_.delete(layouts_.profiles[0].name)
+    game = lingua.settings.sources[0]
+    layouts_.switch(layouts_.profiles[0].name)
+    game.look.font_size = 40
+    layouts_.reset("Gaming")
+    assert game.look.font_size == 18
+
+
+def test_front_app_applies_its_profile_once(lingua):
+    layouts_ = lingua.layouts
+    layouts_.add_app("Gaming", "C:/Games/Hades.exe")
+    layouts_.add_app("Cinema", "C:/vlc.exe")
+    layouts_.foreground("C:/Games/Hades.exe")
+    assert layouts_.active == "Gaming"
+    layouts_.switch("Communication")  # manual
+    layouts_.foreground("C:/explorer.exe")
+    layouts_.foreground("C:/Games/Hades.exe")
+    assert layouts_.active == "Communication"
+    layouts_.foreground("C:/vlc.exe")
+    assert layouts_.active == "Cinema"
+    layouts_.add_app("Custom", "C:/vlc.exe")
+    assert layouts_.get("Cinema").apps == []
+
+
+def test_shortcuts_are_checked_and_the_old_one_stays_when_another_program_has_it(lingua, monkeypatch):
+    monkeypatch.setattr(lingua.hotkeys, "set", lambda wanted: setattr(lingua.hotkeys, "taken", [
+        text for text in wanted if text == "Ctrl+Alt+K"]))
+    stored = []
+
+    def store(text):
+        stored.append(text)
+        lingua.layouts.set_shortcut("Gaming", text)
+    assert "already uses" in change_shortcut(lingua, "", "Ctrl+Alt+H", store)
+    assert "Ctrl" in change_shortcut(lingua, "", "Shift+A", store)
+    assert not change_shortcut(lingua, "", "Ctrl+Alt+1", store)
+    assert "Another program" in change_shortcut(lingua, "Ctrl+Alt+1", "Ctrl+Alt+K", store)
+    assert stored == ["Ctrl+Alt+1", "Ctrl+Alt+K", "Ctrl+Alt+1"]
+    assert "already uses" in change_shortcut(lingua, "Ctrl+Alt+E", "Ctrl+Alt+1", stored.append)
+    assert "Ctrl+Alt+1" in lingua.layouts.hotkeys()
+
+
+def test_a_shortcut_row_takes_the_pressed_keys(lingua, monkeypatch):
+    monkeypatch.setattr(lingua.hotkeys, "set", lambda wanted: setattr(lingua.hotkeys, "taken", []))
+    assert key_text(Qt.Key_E, Qt.ControlModifier | Qt.AltModifier) == "Ctrl+Alt+E"
+    assert key_text(Qt.Key_Control, Qt.ControlModifier) == ""
+    row = ShortcutRow(lingua, "Move subtitles", lingua.settings.edit_hotkey,
+                      lambda text: setattr(lingua.settings, "edit_hotkey", text))
+    row.button.click()
+    QTest.keyClick(row.button, Qt.Key_Escape)
+    assert row.button.text() == "Ctrl+Alt+E"
+    row.button.click()
+    QTest.keyClick(row.button, Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)
+    assert lingua.settings.edit_hotkey == row.button.text() == "Ctrl+Shift+M" and row.message.isHidden()
+    row.button.click()
+    QTest.keyClick(row.button, Qt.Key_H, Qt.ControlModifier | Qt.AltModifier)
+    assert lingua.settings.edit_hotkey == "Ctrl+Shift+M" and "already uses" in row.message.text()
+
+
+def test_page_shows_a_card_for_every_profile(lingua):
+    page = LayoutsPage(lingua)
+    assert list(page.cards) == ["Gaming", "Cinema", "Communication", "Custom"]
+    assert page.cards["Custom"].state.text() == "Active"
+    page.cards["Cinema"].state.click()
+    assert lingua.layouts.active == "Cinema" and page.cards["Cinema"].state.text() == "Active"
+    page.cards["Cinema"]._fill_menu()
+    assert all(action.text() for action in page.cards["Cinema"]._menu.actions() if not action.isSeparator())
+
+
+def test_shift_and_a_letter_is_not_a_shortcut():
+    with pytest.raises(ValueError):
+        hotkeys.parse("Shift+A")
+    assert hotkeys.parse("Shift+F9") == (4, 0x78)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the foreground event is Windows only")
+def test_the_foreground_hook_exists_only_while_a_profile_has_an_app(lingua):
+    assert lingua.layouts._hook is None
+    lingua.layouts.add_app("Gaming", sys.executable)
+    assert lingua.layouts._hook
+    lingua.layouts.remove_app("Gaming", sys.executable)
+    assert lingua.layouts._hook is None
+
+
+def test_a_failed_save_keeps_the_older_file_whole_and_says_so_in_the_tray(lingua, monkeypatch):
+    told = []
+    monkeypatch.setattr(lingua.tray, "showMessage", lambda *message: told.append(message))
+    write = settings.save
+    monkeypatch.setattr(settings, "save", lambda _: (_ for _ in ()).throw(PermissionError("denied")))
+    lingua.layouts.switch("Cinema")
+    game = lingua.settings.sources[0]
+    assert told and lingua.layouts.active == "Cinema" and not game.look.show_original  # the screen stays right
+    on_disk = settings.load()
+    assert on_disk.active_layout == "Custom" and on_disk.sources[0].look.show_original
+    monkeypatch.setattr(settings, "save", write)
+    lingua.overlays[game.id].move_to(QRect(5, 5, 400, 150))  # a drag, saved later by the overlay
+    lingua.save()
+    on_disk = settings.load()
+    assert on_disk.active_layout == "Cinema" and not on_disk.sources[0].look.show_original
+    assert next(p for p in on_disk.layouts if p.name == "Cinema").sources[game.id]["place"] == game.place
+    assert next(p for p in on_disk.layouts if p.name == "Custom").sources[game.id]["look"].show_original
+
+
+def test_a_drag_begun_in_one_profile_does_not_land_in_the_next(lingua):
+    from PyQt5.QtCore import QEvent, QPoint, QPointF
+    from PyQt5.QtGui import QMouseEvent
+    lingua.toggle_editing()
+    box = lingua.overlays[lingua.settings.sources[0].id]
+
+    def mouse(kind, point):
+        getattr(box, kind)(QMouseEvent({"mousePressEvent": QEvent.MouseButtonPress, "mouseMoveEvent": QEvent.MouseMove,
+                                        "mouseReleaseEvent": QEvent.MouseButtonRelease}[kind], QPointF(20, 20),
+                                       QPointF(box.geometry().topLeft() + QPoint(20, 20) + point), Qt.LeftButton,
+                                       Qt.LeftButton, Qt.NoModifier))
+    mouse("mousePressEvent", QPoint())
+    mouse("mouseMoveEvent", QPoint(120, 40))
+    lingua.layouts.switch("Cinema")
+    cinema = replace(box.source.place)
+    mouse("mouseReleaseEvent", QPoint(120, 40))
+    assert box.source.place == cinema
+
+
+def test_a_built_in_profile_gives_a_new_source_a_free_place_and_keeps_it_hidden(lingua):
+    game, chat = lingua.settings.sources
+    lingua.layouts.switch("Gaming")
+    lingua.layouts.switch("Custom")
+    lingua.remove_source(game)
+    new = settings.Source("New", visible=False, place=settings.Place("", 0.1, 0.1, 0.3, 0.1))
+    lingua.settings.sources.append(new)
+    lingua._add_overlay(new)
+    lingua.layouts.switch("Gaming")
+    assert not new.visible and new.place != chat.place
+    assert not lingua.overlays[new.id].geometry().intersects(lingua.overlays[chat.id].geometry())
+
+
+def test_overlays_that_did_not_overlap_still_do_not_after_scaling():
+    sources = [settings.Source("One"), settings.Source("Two")]
+    places = [item["place"] for item in layouts.defaults("gaming", sources).values()]
+    small = Screen("A", 0, 0, 1280, 680)
+    one, two = layouts.fit(places, [small], small)
+    assert not one.intersects(two) and small.availableGeometry().contains(two)
+    main = Screen("A", 0, 0, 1920, 1040)
+    tall, away = settings.Place("A", 0.0, 0.05, 0.3, 0.9), settings.Place("B", 0.0, 0.4, 0.3, 0.2)
+    kept, moved = layouts.fit([tall, away], [main], main)
+    assert kept == layouts.fit([tall], [main], main)[0] and not moved.intersects(kept) and moved.left() > kept.right()
+    assert away == settings.Place("B", 0.0, 0.4, 0.3, 0.2)
+
+
+def test_growing_on_a_missing_screen_keeps_the_way_back(lingua):
+    game = lingua.settings.sources[0]
+    game.place = settings.Place("Gone", 0.2, 0.5, 0.3, 0.05)
+    lingua.layouts.arrange()
+    lingua.change_look("font_size", 48)
+    assert game.place == settings.Place("Gone", 0.2, 0.5, 0.3, 0.05)
+
+
+def test_a_switch_closes_quick_settings_and_the_settings_page_shows_the_new_look(lingua):
+    from lingua.pages.settings import SettingsPage
+    box = lingua.overlays[lingua.settings.sources[0].id]
+    lingua.toggle_editing()
+    box.toggle_quick_settings()
+    page = lingua.window.pages[SettingsPage]
+    page.sliders["font_size"][0].setValue(45)
+    lingua.layouts.switch("Gaming")
+    assert box._settings is None
+    assert page.sliders["font_size"][0].value() == 18 == page.preview.sample.look.font_size
+    assert [source.look.font_size for source in lingua.settings.sources] == [18, 18]
+    lingua.settings.sources[0].look.font_size = 30
+    page.opened()  # the sources differ, so it shows what new sources start with
+    assert page.sliders["font_size"][0].value() == 45 and lingua.settings.sources[0].look.font_size == 30
+
+
+def test_reset_brings_back_the_profiles_own_look(lingua):
+    lingua.layouts.switch("Cinema")
+    lingua.change_look("background_opacity", 0.25)
+    lingua.layouts.reset("Cinema")
+    assert lingua.settings.sources[0].look.background_opacity == settings.Look().background_opacity
+    lingua.layouts.switch("Gaming")
+    lingua.change_look("background_opacity", 0.33)
+    lingua.layouts.reset("Gaming")
+    assert lingua.settings.sources[0].look.background_opacity == 0.7
+
+
+def test_an_app_given_to_another_profile_brings_that_one(lingua):
+    layouts_ = lingua.layouts
+    layouts_.add_app("Cinema", "C:/vlc.exe")
+    layouts_.foreground("C:/vlc.exe")
+    layouts_.remove_app("Cinema", "C:/vlc.exe")
+    layouts_.add_app("Gaming", "C:/vlc.exe")
+    layouts_.foreground("C:/vlc.exe")
+    assert layouts_.active == "Gaming"
+
+
+def test_the_apps_own_shortcuts_win_over_a_layouts(lingua, monkeypatch):
+    registered = []
+    monkeypatch.setattr(lingua.hotkeys, "set", lambda wanted: (registered.append(wanted),
+                                                               setattr(lingua.hotkeys, "taken", [])))
+    lingua.layouts.get("Gaming").shortcut = "ctrl+alt+h"
+    lingua.layouts.get("Cinema").shortcut = "Ctrl+Alt+1"
+    lingua.layouts.get("Custom").shortcut = "Alt+Ctrl+1"
+    lingua.set_hotkeys()
+    assert list(registered[-1]) == ["Ctrl+Alt+E", "Ctrl+Alt+H", "Ctrl+Alt+1"]
+    assert registered[-1]["Ctrl+Alt+H"] == lingua.toggle_visible
+
+
+def test_duplicate_of_a_long_name_finds_a_free_name(lingua):
+    name = "x" * 40
+    lingua.layouts.profiles.extend(settings.Profile(text) for text in [name, "x" * 35 + " copy", *(
+        "x" * (40 - len(f" copy {number}")) + f" copy {number}" for number in range(2, 120))])
+    lingua.layouts.duplicate(name)
+    assert lingua.layouts.profiles[5].name == "x" * 31 + " copy 120"
+
+
+def test_the_hook_callback_stays_until_windows_removed_the_hook(lingua, monkeypatch):
+    removed = []
+    user = SimpleNamespace(UnhookWinEvent=lambda hook: removed.pop() if removed else 0)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user), raising=False)
+    callback = lingua.layouts._callback = object()
+    lingua.layouts._hook = 7
+    lingua.layouts.close()
+    assert (lingua.layouts._hook, lingua.layouts._callback) == (7, callback)
+    removed.append(1)
+    lingua.layouts.close()
+    assert lingua.layouts._hook is lingua.layouts._callback is None
+
+
+def test_pressing_the_same_shortcut_again_turns_the_shortcuts_back_on(lingua, monkeypatch):
+    registered = []
+    monkeypatch.setattr(lingua.hotkeys, "set", lambda wanted: (registered.append(dict(wanted)),
+                                                               setattr(lingua.hotkeys, "taken", [])))
+    row = ShortcutRow(lingua, "Move subtitles", lingua.settings.edit_hotkey,
+                      lambda text: setattr(lingua.settings, "edit_hotkey", text))
+    row.button.click()
+    QTest.keyClick(row.button, Qt.Key_E, Qt.ControlModifier | Qt.AltModifier)
+    assert registered[-1] and "Ctrl+Alt+E" in registered[-1]
+    empty = ShortcutRow(lingua, "Gaming", "", lambda text: None, clearable=True)
+    empty.button.click()
+    QTest.keyClick(empty.button, Qt.Key_Delete)
+    assert registered[-1]
+
+
+def test_a_missing_active_profile_is_applied_before_anything_is_remembered(data, qt):
+    game = settings.Source("Game", "C:/game.exe", look=settings.Look(font_size=42))
+    settings.save(settings.Settings(ready=True, sources=[game], active_layout="Gone", layouts=[settings.Profile(
+        "Gaming", "gaming", sources={game.id: {"place": settings.Place(), "look": settings.Look(font_size=18),
+                                               "visible": False}})]))
+    lingua = app.App(qt)
+    lingua.tray.hide()
+    assert lingua.layouts.active == "Gaming" and lingua.settings.sources[0].look.font_size == 18
+    lingua.save()
+    stored = settings.load().layouts[0].sources[game.id]
+    assert (stored["look"].font_size, stored["visible"]) == (18, False)
+    lingua.window.close()
+
+
+def test_a_built_in_profile_gives_every_new_source_its_look_and_a_free_place(lingua, monkeypatch):
+    small = Screen("A", 0, 0, 1280, 680)
+    monkeypatch.setattr(layouts, "QGuiApplication", SimpleNamespace(screens=lambda: [small], primaryScreen=lambda: small))
+    game, chat = lingua.settings.sources
+    chat.place = settings.Place("", 0.32, 0.88, 0.36, 0.10)  # where Gaming puts its first one
+    lingua.layouts.switch("Gaming")
+    one, two = (lingua.overlays[source.id].geometry() for source in (game, chat))
+    assert game.look.font_size == chat.look.font_size == 18
+    assert not one.intersects(two) and small.availableGeometry().contains(two)
+
+
+def test_a_source_added_while_gaming_is_active_gets_gaming(qt, monkeypatch):
+    settings.save(settings.Settings(ready=True))
+    lingua = app.App(qt)
+    lingua.tray.hide()
+    monkeypatch.setattr(lingua.engine, "start", lambda source: None)
+    monkeypatch.setattr(app, "SourceDialog", lambda *_: SimpleNamespace(exec_=lambda: True,
+                                                                         source=settings.Source("Game", "C:/x.exe")))
+    lingua.layouts.switch("Gaming")
+    lingua.add_source()
+    lingua.layouts.switch("Cinema")
+    lingua.layouts.switch("Gaming")
+    assert lingua.settings.sources[0].look.font_size == 18
+    lingua.window.close()
+
+
+def test_a_hidden_source_stays_hidden_in_the_profiles_made_at_the_first_start(qt):
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Hidden", "C:/x.exe", visible=False)]))
+    lingua = app.App(qt)
+    lingua.tray.hide()
+    lingua.layouts.switch("Gaming")
+    assert not lingua.settings.sources[0].visible and lingua.settings.sources[0].look.font_size == 18
+    lingua.window.close()
+
+
+def test_screen_recovery_moves_the_fewest_overlays():
+    main = Screen("A", 0, 0, 1920, 1040)
+    for places in ([settings.Place("A", .4, .4, .2, .2), settings.Place("B", .25, .25, .5, .5)],
+                   [settings.Place("A", .4, .35, .2, .30), settings.Place("B", .2, .2, .33, .31),
+                    settings.Place("B", .2, .52, .33, .31)]):
+        rects = layouts.fit(places, [main], main)
+        alone = [layouts.fit([place], [main], main)[0] for place in places]
+        assert sum(rect != first for rect, first in zip(rects, alone)) == 1
+        assert not any(rects[0].intersects(other) for other in rects[1:])
+
+
+def test_growing_on_a_missing_screen_stays_on_the_screen_it_is_on(lingua):
+    game = lingua.settings.sources[0]
+    game.place = settings.Place("Gone", 0.3, 0.0, 0.35, 0.12)
+    lingua.layouts.arrange()
+    lingua.change_look("font_size", 48)
+    area = QApplication.primaryScreen().availableGeometry()
+    assert area.contains(lingua.overlays[game.id].geometry()) and game.place.y == 0.0
+
+
+def test_a_shortcut_is_written_once_windows_took_it(lingua, monkeypatch):
+    from lingua.shortcut_rows import ShortcutRows
+    monkeypatch.setattr(lingua.hotkeys, "set", lambda wanted: setattr(lingua.hotkeys, "taken", [
+        text for text in wanted if text == "Ctrl+K"]))
+    writes = []
+    monkeypatch.setattr(lingua, "save", lambda: writes.append(lingua.settings.hide_hotkey))
+    hide = ShortcutRows(lingua).findChildren(ShortcutRow)[1]
+    assert "Another program" in change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+K", hide._store) and not writes
+    assert not change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+Alt+J", hide._store) and writes == ["Ctrl+Alt+J"]
+
+
+def test_saved_shortcuts_that_collide_are_cleared_or_get_a_default(data):
+    (data / "settings.json").write_text(json.dumps({"edit_hotkey": "Alt+Ctrl+H", "hide_hotkey": "bad", "layouts": [
+        {"name": "One", "shortcut": "ctrl+alt+e"}, {"name": "Two", "shortcut": "Ctrl+Alt+1"},
+        {"name": "Three", "shortcut": "Alt+Ctrl+1"}]}))
+    loaded = settings.load()
+    assert (loaded.edit_hotkey, loaded.hide_hotkey) == ("Alt+Ctrl+H", "Ctrl+Alt+E")
+    assert [profile.shortcut for profile in loaded.layouts] == ["", "Ctrl+Alt+1", ""]
+    (data / "settings.json").write_text(json.dumps({"edit_hotkey": "Ctrl+Alt+H", "hide_hotkey": "Ctrl+Alt+H"}))
+    assert (settings.load().edit_hotkey, settings.load().hide_hotkey) == ("Ctrl+Alt+H", "Ctrl+Alt+E")
+
+
+def test_reset_closes_quick_settings(lingua):
+    lingua.layouts.switch("Cinema")
+    box = lingua.overlays[lingua.settings.sources[0].id]
+    lingua.toggle_editing()
+    box.toggle_quick_settings()
+    lingua.layouts.reset("Cinema")
+    assert box._settings is None
+
+
+def test_removing_and_adding_back_an_app_brings_its_profile_again(lingua):
+    layouts_ = lingua.layouts
+    layouts_.add_app("Gaming", "C:/old.exe")
+    layouts_.foreground("C:/old.exe")
+    layouts_.switch("Cinema")
+    layouts_.remove_app("Gaming", "C:/old.exe")
+    layouts_.add_app("Gaming", "C:/old.exe")
+    layouts_.foreground("C:/old.exe")
+    assert layouts_.active == "Gaming"
+    layouts_.switch("Cinema")
+    layouts_.add_app("Gaming", "C:/other.exe")
+    layouts_.remove_app("Gaming", "C:/other.exe")
+    layouts_.foreground("C:/old.exe")
+    assert layouts_.active == "Cinema"  # an unchanged association keeps the manual switch

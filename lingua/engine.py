@@ -80,6 +80,7 @@ class Session:
         self.source, self._engine = source, engine
         self.config = speech_config(source, engine.speech_model)
         self.paused = False
+        self.started = time.time()
         self.level = -120.0
         self._stop = threading.Event()
         self._ids = count(1)
@@ -158,9 +159,11 @@ class Session:
 class Engine(QObject):
     subtitle = pyqtSignal(object)
     status = pyqtSignal(str, str, str)  # source id, state, message
+    _translated = pyqtSignal(object, object)  # session, subtitle, from the translator thread
 
     def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, text: ()):
         super().__init__()
+        self._translated.connect(self._deliver)
         self.who, self._read = who, read  # called from this engine's own threads
         self._stopping = []
         self.use_speech_model(speech_model)
@@ -218,4 +221,9 @@ class Engine(QObject):
                 logger.exception("translation failed")
                 self.status.emit(source.id, FAILED, str(exc))
                 continue
-            self.subtitle.emit(Subtitle(source.id, text, translated, time.monotonic() - ended, speaker, readings))
+            self._translated.emit(session, Subtitle(source.id, text, translated, time.monotonic() - ended, speaker, readings))
+
+    def _deliver(self, session, subtitle):
+        """Sources start and stop on this thread too, so words from the app before can never show under the new one."""
+        if self.sessions.get(subtitle.source_id) is session:
+            self.subtitle.emit(subtitle)

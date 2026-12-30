@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,62 @@ def test_wrong_values_are_ignored_and_a_broken_file_is_kept(data):
     file.write_text("{half a fi")
     assert settings.load() == settings.Settings()
     assert (data / "settings.broken.json").read_text() == "{half a fi"
+
+
+def test_settings_load_never_stops_the_start(data, monkeypatch):
+    file = data / "settings.json"
+    file.write_text('{"hide_hotkey": "Hyper+Q", "voice_rate": 1e999, "sources": [7, {"path": "C:/x.exe"}, {"name": "Game", "look": '
+                    '{"font_size": 500, "seconds": -3, "background_opacity": 1e999}}], "layouts": [{"name": 5}, '
+                    '{"name": "Film", "sources": {"x": {"look": {"lines": 99}}}}]}')
+    loaded = settings.load()
+    assert loaded.hide_hotkey == "Ctrl+Alt+H" and loaded.voice_rate == 1.0
+    look = loaded.sources[0].look
+    assert [source.name for source in loaded.sources] == ["Game"] and (look.font_size, look.seconds) == (48, 2)
+    assert look.background_opacity == settings.Look().background_opacity
+    assert [profile.name for profile in loaded.layouts] == ["Film"] and loaded.layouts[0].sources["x"]["look"].lines == 4
+    for text in ("{one", "{two"):
+        file.write_text(text)
+        assert settings.load() == settings.Settings()
+    assert (data / "settings.broken.json").read_text() == "{one" and (data / "settings.broken2.json").read_text() == "{two"
+    file.write_text('{"ready": true}')
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", lambda *_, **__: (_ for _ in ()).throw(PermissionError("denied")))
+        assert settings.load() == settings.Settings() and settings.unreadable
+        with pytest.raises(OSError):
+            settings.save(settings.Settings())
+    assert file.read_text() == '{"ready": true}' and settings.load().ready
+
+
+def test_one_damaged_source_or_profile_is_dropped_alone(data):
+    good = {"name": "Good", "path": "C:/good.exe", "id": "good"}
+    (data / "settings.json").write_text(json.dumps({"layouts": 123, "sources": [
+        good, {"name": "Path", "path": 5}, {"name": "Broken", "path": "bad\ud800.exe"}, {"name": "All"},
+        {"name": "Big", "look": {"font_size": 10 ** 350}, "place": {"x": -10 ** 400}},
+        {"name": "Words", "listen": "xx", "learn": 3, "custom_name": "Name\ud800"}, {**good, "name": "Twin"}]}))
+    loaded = settings.load()
+    names = {source.name: source for source in loaded.sources}
+    assert list(names) == ["Good", "All", "Big", "Words"] and loaded.layouts == []  # four at most
+    assert names["All"].path == "" and names["Big"].look.font_size == 48 and names["Big"].place.x == 0
+    assert (names["Words"].listen, names["Words"].learn, names["Words"].custom_name) == ("en", "ja", "")
+    (data / "settings.json").write_text(json.dumps({"sources": [good, {**good, "name": "Twin"}],
+                                                    "layouts": [{"name": "Bad\ud800"}, {"name": "Fine"}]}))
+    loaded = settings.load()
+    assert [source.id for source in loaded.sources][0] == "good" and len({s.id for s in loaded.sources}) == 2
+    assert [profile.name for profile in loaded.layouts] == ["Fine"]
+    settings.save(loaded)
+
+
+def test_damaged_records_never_reach_the_running_app(data, qt):
+    (data / "settings.json").write_text(json.dumps({"ready": True, "sources": [
+        {"name": "Game", "id": "game"}, {"name": "Chat", "id": "game"}, {"name": "Words", "listen": "xx"}]}))
+    lingua = app.App(qt)
+    lingua.tray.hide()
+    assert len(lingua.overlays) == 3
+    lingua.remove_source(lingua.settings.sources[1])
+    lingua.toggle_visible()
+    lingua.save()
+    assert [source.name for source in settings.load().sources] == ["Game", "Words"]
+    lingua.window.close()
 
 
 def test_hotkey_text():
@@ -189,6 +246,25 @@ def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):
         qt.processEvents()
         time.sleep(0.01)
     assert shown == ["OK"]
+
+
+def test_words_from_the_previous_app_never_show_under_the_new_one(qt, monkeypatch):
+    lingua, source, shown, done = engine.Engine(), settings.Source("Game"), [], threading.Event()
+    monkeypatch.setattr(lingua.translator, "translate", lambda text, *_: text)
+    lingua._read = lambda *_: done.set() or ()
+    lingua.subtitle.connect(lambda subtitle: shown.append(subtitle.translated))
+    before, after = (SimpleNamespace(source=source, paused=False) for _ in range(2))
+    lingua.sessions[source.id] = before
+    lingua.queue_translation(before, "from the game", time.monotonic())
+    assert done.wait(5)
+    time.sleep(0.05)  # translated, but this thread has not seen it yet
+    lingua.sessions[source.id] = after
+    lingua.queue_translation(after, "from the browser", time.monotonic())
+    until = time.monotonic() + 5
+    while not shown and time.monotonic() < until:
+        qt.processEvents()
+        time.sleep(0.01)
+    assert shown == ["from the browser"]
 
 
 def test_setup_form(qt, monkeypatch):

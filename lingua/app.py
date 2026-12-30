@@ -7,20 +7,21 @@ from loguru import logger
 from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtGui import QGuiApplication, QIcon
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
-from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import lingua
 from lingua import settings, theme
 from lingua.dictionary import Dictionary
 from lingua.discord import Discord
-from lingua.engine import PAUSED, Engine
+from lingua.engine import PAUSED, STOPPED, Engine
 from lingua.history import History
-from lingua.hotkeys import Hotkeys
+from lingua.hotkeys import Hotkeys, parse
 from lingua.identity import Identities, app_name
 from lingua.layouts import Layouts
 from lingua.overlay import Overlay, to_place
 from lingua.paths import asset, data_dir
 from lingua.source_dialog import SourceDialog
+from lingua.update import Update
 from lingua.voices import Voices
 from lingua.window import ControlCenter
 from lingua.word_popup import WordPopup
@@ -47,6 +48,8 @@ class App(QObject):
             self._add_overlay(source)
         self.layouts = Layouts(self)
         self.identities.changed.connect(self._show_identity)
+        self.updates = Update(self)
+        self.updates.quit.connect(qt.quit)
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
         self.engine.status.connect(self._show_status)
@@ -62,26 +65,31 @@ class App(QObject):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda why: self.open() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+        self.voices.failed.connect(lambda message: self.tray.showMessage("Lingua", message, QSystemTrayIcon.Warning))
+        if settings.unreadable:
+            self.tray.showMessage("Your settings could not be read", "Lingua starts fresh and keeps the old file as it "
+                                  f"is. Restart Lingua once it can be opened. {settings.unreadable}", QSystemTrayIcon.Warning)
 
         self.hotkeys = Hotkeys(qt)
         self.set_hotkeys()
         qt.aboutToQuit.connect(self._close)
 
     def _close(self):
-        for part in (self.engine, self.layouts, self.discord, self.voices, self.history):
+        for part in (self.voices, self.engine, self.layouts, self.identities, self.discord, self.history):
             part.close()
         if self._save_soon.isActive():
             self.save()
 
     def set_hotkeys(self):
-        """Call again after changing a shortcut."""
-        wanted = {self.settings.edit_hotkey: self.toggle_editing, self.settings.hide_hotkey: self.toggle_visible,
-                  **self.layouts.hotkeys()}
-        try:
-            self.window.show_hotkeys(self.hotkeys.set(wanted))
-        except ValueError as exc:  # the settings file was edited by hand
-            logger.warning("shortcut not usable: {}", exc)
-            self.window.show_hotkeys(list(wanted))
+        """Call again after changing a shortcut. The app's own two come first, so a layout cannot take them."""
+        wanted, keys = {}, set()
+        for text, action in ((self.settings.edit_hotkey, self.toggle_editing),
+                             (self.settings.hide_hotkey, self.toggle_visible), *self.layouts.hotkeys().items()):
+            if parse(text) not in keys:  # settings.load and change_shortcut only let usable ones through
+                keys.add(parse(text))
+                wanted[text] = action
+        self.hotkeys.set(wanted)
+        self.window.show_hotkeys(self.hotkeys.taken)
 
     def open(self):
         self.window.showNormal()
@@ -93,10 +101,14 @@ class App(QObject):
         self._save_soon.start()
 
     def save(self):
+        """One write for everything, the layouts included. If it fails the file keeps its older, whole state."""
+        self.layouts.remember()
         try:
             settings.save(self.settings)
-        except OSError as exc:
-            QMessageBox.warning(self.window, "Lingua", f"Your settings could not be saved.\n{exc}")
+        except OSError as exc:  # a tray message, since a window would take a game out of full screen
+            logger.warning("settings not saved: {}", exc)
+            self.tray.showMessage("Your settings could not be saved",
+                                  f"Check that Lingua can write to its folder. {exc}", QSystemTrayIcon.Warning)
 
     def _add_overlay(self, source):
         overlay = self.overlays[source.id] = Overlay(source, self.identities)
@@ -108,12 +120,18 @@ class App(QObject):
     def _show_subtitle(self, subtitle):
         overlay = self.overlays.get(subtitle.source_id)
         if overlay:
+            source, session = overlay.source, self.engine.sessions.get(subtitle.source_id)
+            if session and not session.paused:
+                self.identities.check(source)  # first, so an outdated website is gone before the words show
             overlay.add(subtitle)
-            self.history.add(self.identities.name(overlay.source), overlay.source, subtitle)
+            # Not the website: it is only confirmed after the subtitle, and could be the previous one.
+            self.history.add(source.custom_name or app_name(source.path), source, subtitle)
             self.window.dashboard.latency = subtitle.delay
 
     def _show_status(self, source_id, state, message):
         self.window.show_status(source_id, state, message)
+        if state == STOPPED:
+            self.identities.forget(source_id)
         if source_id in self.overlays:
             self.overlays[source_id].set_paused(state == PAUSED)
 
@@ -152,9 +170,10 @@ class App(QObject):
                 source.place = to_place(last.geometry().translated(0, -last.height() - 8), screen)
             self.settings.sources.append(source)
             self._add_overlay(source)
+            self.layouts.added(source)
         self.save()
         self.overlays[source.id].identify()
-        self.overlays[source.id].refresh()
+        self.overlays[source.id].clear()  # what is there came from the previous app or language
         self.window.dashboard.rebuild()
         self.engine.start(source)
 
@@ -184,13 +203,14 @@ class App(QObject):
             overlay.grow()
             for lower in placed:  # bigger text makes taller boxes, so push the ones above further up
                 if overlay.geometry().intersects(lower) and not overlay.source.locked:
-                    overlay.move_to(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
+                    overlay.make_room(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
             placed.append(overlay.geometry())
             overlay.update()
         self.save_soon()
 
     def remove_source(self, source):
         self.engine.stop(source.id)
+        self.identities.forget(source.id)
         self.overlays.pop(source.id).deleteLater()
         self.settings.sources.remove(source)
         self.save()
@@ -247,7 +267,9 @@ def main(arguments):
     if _ask_running(name, b"quit" if quitting else b"open") or quitting:
         return 0
 
-    logger.add(data_dir() / "lingua.log", level="INFO", rotation="1 MB", retention=2)
+    # diagnose would write the values of variables, subtitles among them, below every error
+    logger.configure(handlers=[dict(sink=sink, level="INFO", diagnose=False, **more) for sink, more in (
+        (sys.stderr, {}), (data_dir() / "lingua.log", dict(rotation="1 MB", retention=2))) if sink])
     faulthandler.enable(open(data_dir() / "crash.log", "a"))  # a crash in a library leaves no other trace
     # Without this, PyQt closes the whole app on any error in a button handler.
     sys.excepthook = lambda *error: logger.opt(exception=error).error("unexpected error")
@@ -265,6 +287,7 @@ def main(arguments):
     server.newConnection.connect(called)
 
     app.open()
+    app.updates.check()
     if not app.settings.ready:
         app.add_source()
     return qt.exec_()

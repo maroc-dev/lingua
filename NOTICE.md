@@ -18,6 +18,16 @@ removed, and recording everything except Lingua itself was added.
 
 The exact repositories and versions are in `lingua/models.py`.
 
+**Dictionaries.** Not included. Lingua downloads the ones you choose and turns them into a search file on your PC, keeping
+the words, readings and meanings:
+
+| Dictionary | By | Licence |
+|---|---|---|
+| English | [Open English WordNet](https://github.com/globalwordnet/english-wordnet) 2024, from Princeton WordNet | CC BY 4.0 and WordNet License |
+| Japanese | [JMdict](https://www.edrdg.org/edrdg/licence.html) by the Electronic Dictionary Research and Development Group, through [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | CC BY-SA 4.0 |
+| Chinese | [CC-CEDICT](https://www.mdbg.net/chinese/dictionary?page=cc-cedict) contributors and MDBG | CC BY-SA 4.0 |
+| Korean, Russian | [Wiktionary](https://en.wiktionary.org) contributors, through [Kaikki](https://kaikki.org) and [wiktionary-to-yomitan](https://github.com/yomidevs/wiktionary-to-yomitan) | CC BY-SA 4.0 and GFDL |
+
 **Icons.** `lingua/assets/icons` is from [Lucide](https://lucide.dev) 1.96.0, ISC License, Copyright (c) 2026 Lucide Icons and
 Contributors. Some are derived from Feather, MIT License, Copyright (c) 2013-present Cole Bemis.
 

@@ -4,6 +4,7 @@ Every file is pinned to a revision, a size and a SHA-256, so a changed or damage
 download is rejected instead of loaded.
 """
 import hashlib
+import http.client
 import os
 import shutil
 import tempfile
@@ -135,6 +136,66 @@ SPEECH = {
     )),
 }
 
+@dataclass(frozen=True)
+class DictionaryModel:
+    title: str
+    source: str
+    source_url: str
+    license: str
+    license_url: str
+    url: str
+    file: File
+
+    @property
+    def size(self):
+        return self.file.size
+
+
+_JMDICT = "https://github.com/scriptin/jmdict-simplified/releases"
+_WORDNET = "https://github.com/globalwordnet/english-wordnet"
+_WIKTIONARY = "https://github.com/yomidevs/wiktionary-to-yomitan/releases"
+_WIKTIONARY_TAG = "v2025-04-08-10-54-36-00-00"
+
+DICTIONARY = {
+    "en": DictionaryModel(
+        "English dictionary",
+        "Open English WordNet and Princeton WordNet", f"{_WORDNET}/releases/tag/2024-edition",
+        "CC BY 4.0 and WordNet License", f"{_WORDNET}/blob/2024-edition/WNDB_License.txt",
+        f"{_WORDNET}/releases/download/2024-edition/english-wordnet-2024.zip",
+        File("wordnet.zip", 11457906, "12ce54dd051b9420353f6c4ea74b34c736e23c8233d6d0bbd75407526f1fc732"),
+    ),
+    "zh": DictionaryModel(
+        "Chinese dictionary",
+        "CC-CEDICT contributors and MDBG", "https://www.mdbg.net/chinese/dictionary?page=cc-cedict",
+        "CC BY-SA 4.0", "https://github.com/rhcarvalho/cedict#license",
+        "https://raw.githubusercontent.com/rhcarvalho/cedict/dd1a5b9f82a9df107b79888c9f30a9933ec696f1/"
+        "cedict_1_0_ts_utf-8_mdbg.txt",
+        File("cedict.txt", 9901523, "5c3a87bda29f9bfe7e8a271739df578e4f130b029b2ba1da9560ec74087466b8"),
+    ),
+    "ja": DictionaryModel(
+        "Japanese dictionary",
+        "JMdict by EDRDG, via jmdict-simplified",
+        "https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project",
+        "CC BY-SA 4.0", "https://www.edrdg.org/edrdg/licence.html",
+        f"{_JMDICT}/download/3.6.2%2B20261228215504/jmdict-eng-3.6.2%2B20261228215504.json.zip",
+        File("jmdict.zip", 11605241, "774e75019d483ae92bd1eb8b1065c33b862566bb12c7bc336fec05560dd3f4e4"),
+    ),
+    "ko": DictionaryModel(
+        "Korean dictionary",
+        "English Wiktionary, via Kaikki and Kaikki-to-Yomitan", f"{_WIKTIONARY}/tag/{_WIKTIONARY_TAG}",
+        "CC BY-SA 4.0 and GFDL", "https://kaikki.org/dictionary/#copyright-and-license",
+        f"{_WIKTIONARY}/download/{_WIKTIONARY_TAG}/kty-ko-en.zip",
+        File("wiktionary.zip", 7953946, "6a075a3c62bef8715767c5b625236b025757d2d2d64652071435b1528f88fa1c"),
+    ),
+    "ru": DictionaryModel(
+        "Russian dictionary",
+        "English Wiktionary, via Kaikki and Kaikki-to-Yomitan", f"{_WIKTIONARY}/tag/{_WIKTIONARY_TAG}",
+        "CC BY-SA 4.0 and GFDL", "https://kaikki.org/dictionary/#copyright-and-license",
+        f"{_WIKTIONARY}/download/{_WIKTIONARY_TAG}/kty-ru-en.zip",
+        File("wiktionary.zip", 25124046, "100621dd56834806da2fe40282e6a0a478732a3b486ad9e2fc2aa444ad85ab29"),
+    ),
+}
+
 _lock = threading.Lock()
 
 
@@ -163,6 +224,8 @@ def describe(key, source="", target=""):
     model = _model(key)
     if key in SPEECH:
         return model.title + (" (recommended)" if key == "base" else ""), size_text(model.size), f"{model.note}."
+    if isinstance(model, DictionaryModel):
+        return model.title, size_text(model.size), model.source
     others = other_languages(key, source, target)
     covers = f"Also supports {', '.join(others)}." if others else f"{LANGUAGES[source]} to {LANGUAGES[target]} only."
     best = " (recommended)" if key == options(source, target)[0] else ""
@@ -170,7 +233,13 @@ def describe(key, source="", target=""):
 
 
 def _model(key):
+    if key.startswith("dictionary-"):
+        return DICTIONARY[key.removeprefix("dictionary-")]
     return SPEECH.get(key) or TRANSLATION[key]
+
+
+def dictionary_key(language):
+    return f"dictionary-{language}"
 
 
 def size(key):
@@ -182,9 +251,14 @@ def folder(key) -> Path:
 
 
 def installed(key):
-    """Sizes only. The hashes were checked before the folder was put in place."""
+    """Check the installed shape. The download hashes were checked before publication."""
+    model = _model(key)
+    if isinstance(model, DictionaryModel):
+        from lingua.dictionary import usable
+
+        return usable(folder(key), model.file.sha256)
     return all((folder(key) / f.name).is_file() and (folder(key) / f.name).stat().st_size == f.size
-               for f in _model(key).files)
+               for f in model.files)
 
 
 def remove(key):
@@ -205,25 +279,45 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
             shutil.rmtree(old, ignore_errors=True)
         staging, done = Path(tempfile.mkdtemp(prefix=".download-", dir=target.parent)), 0
         try:
-            for item in model.files:
-                url = f"https://huggingface.co/{model.repository}/resolve/{model.revision}/{item.name}"
+            is_dictionary = isinstance(model, DictionaryModel)
+            for item in (model.file,) if is_dictionary else model.files:
+                url = (model.url if is_dictionary else
+                       f"https://huggingface.co/{model.repository}/resolve/{model.revision}/{item.name}")
                 request = urllib.request.Request(url, headers={"User-Agent": "Lingua"})
                 digest, got = hashlib.sha256(), 0
-                with urllib.request.urlopen(request, timeout=30) as response, open(staging / item.name, "wb") as out:
-                    while chunk := response.read(1 << 20):
-                        if cancelled():
-                            raise Cancelled
-                        got += len(chunk)
-                        if got > item.size:
-                            break
-                        digest.update(chunk)
-                        out.write(chunk)
-                        progress(done + got, model.size)
+                if cancelled():
+                    raise Cancelled
+                try:
+                    with urllib.request.urlopen(request, timeout=30) as response, \
+                            open(staging / item.name, "wb") as out:
+                        while chunk := response.read(1 << 20):
+                            if cancelled():
+                                raise Cancelled
+                            got += len(chunk)
+                            if got > item.size:
+                                break
+                            digest.update(chunk)
+                            out.write(chunk)
+                            progress(min(done + got, model.size - 1) if is_dictionary else done + got, model.size)
+                except (OSError, http.client.HTTPException) as exc:
+                    raise OSError(f"The {model.title} download stopped. Check your internet connection and free disk "
+                                  "space, then try again.") from exc
                 if got != item.size or digest.hexdigest() != item.sha256:
                     raise OSError(f"{model.title} did not download correctly. Please try again.")
                 done += got
+            if is_dictionary:
+                from lingua.dictionary import convert
+
+                if cancelled():
+                    raise Cancelled
+                convert(staging, key.removeprefix("dictionary-"), model, cancelled)
+                (staging / model.file.name).unlink()
+                if cancelled():
+                    raise Cancelled
             shutil.rmtree(target, ignore_errors=True)  # only ever an incomplete copy, see installed()
             os.replace(staging, target)
+            if is_dictionary:
+                progress(model.size, model.size)
             return target
         finally:
             shutil.rmtree(staging, ignore_errors=True)

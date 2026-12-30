@@ -23,22 +23,23 @@ def parse(text):
         code = 0x6F + int(key[1:])
     else:
         raise ValueError(f"Unknown key: {key}")
-    if not flags and code < 0x70:
-        raise ValueError("Use Ctrl, Alt, Shift or Win together with a letter or number")
+    if flags in (0, MODIFIERS["shift"]) and code < 0x70:  # it would take that letter from every program
+        raise ValueError("Use Ctrl, Alt or Win together with a letter or number")
     return flags, code
 
 
 class Hotkeys(QAbstractNativeEventFilter):
     def __init__(self, app):
         super().__init__()
-        self._actions = {}
+        self._actions, self.taken = {}, []
         if sys.platform == "win32":
             app.installNativeEventFilter(self)
 
     def set(self, wanted):
-        """wanted: {shortcut text: function}. Returns the shortcuts another program already uses."""
+        """wanted: {shortcut text: function}. Shortcuts another program already uses end up in taken."""
         if sys.platform != "win32":
-            return list(wanted)
+            self.taken = list(wanted)
+            return
         user, taken = ctypes.windll.user32, []
         for number in self._actions:
             user.UnregisterHotKey(None, number)
@@ -49,7 +50,7 @@ class Hotkeys(QAbstractNativeEventFilter):
                 self._actions[number] = action
             else:
                 taken.append(text)
-        return taken
+        self.taken = taken
 
     def nativeEventFilter(self, kind, message):
         if kind == b"windows_generic_MSG" or kind == b"windows_dispatcher_MSG":

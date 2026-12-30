@@ -143,6 +143,15 @@ def main(setup, shots):
         step("a second start only opens the window")
         subprocess.run([EXE], check=True, timeout=30)
         assert len(running()) == 1
+
+        step("update while it is running, the way Lingua's own update does")
+        before = running()[0].pid
+        installer = subprocess.Popen([setup, "/SILENT", "/NORESTART", "/UPDATE=yes"])
+        subprocess.run([EXE, "--quit"], check=True, timeout=30)
+        wait("Lingua opens again", lambda: installer.poll() is not None and running() and running()[0].pid != before, 180)
+        assert installer.returncode == 0, f"the update failed with {installer.returncode}"
+        find("Lingua").child_window(title_re="Start.*", control_type="Button", found_index=0).wait("exists", timeout=60)
+        picture("7-updated")
     except BaseException:
         picture("failure")
         raise

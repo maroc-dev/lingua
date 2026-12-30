@@ -24,6 +24,9 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           LINGUA_SOUND_TESTS: "1"
+      - name: Measure what overlays cost
+        if: contains(github.event.head_commit.message, '[measure]')
+        run: python tools/measure_overlays.py
       - run: pyinstaller --noconfirm installer/lingua.spec
       - name: Build the installer
         run: |

@@ -9,6 +9,7 @@ from lingua.engine import Subtitle
 from lingua.identity import EVERYTHING, app_picture
 from lingua.overlay import draw_card
 from lingua.settings import Source
+from lingua.shortcut_rows import ShortcutRows
 from lingua.widgets import Card, label
 
 
@@ -17,8 +18,7 @@ class Preview(QWidget):
 
     def __init__(self, app):
         super().__init__(minimumHeight=192)
-        self.look = app.settings.look
-        self._sample = Source(EVERYTHING, look=self.look)
+        self.sample = Source(EVERYTHING, look=app.settings.look)
         self._picture = app_picture("", 48)
 
     def paintEvent(self, event):
@@ -30,7 +30,7 @@ class Preview(QWidget):
         scene.setColorAt(1, QColor("#4C5F4B"))
         painter.setBrush(scene)
         painter.drawRoundedRect(self.rect(), 10, 10)
-        draw_card(painter, self.rect().adjusted(10, 10, -10, -10), self._sample, EVERYTHING, self._picture,
+        draw_card(painter, self.rect().adjusted(10, 10, -10, -10), self.sample, EVERYTHING, self._picture,
                   [Subtitle("", "Let's explore this castle.", "この城を探検しよう。", 0)])
 
 
@@ -46,7 +46,7 @@ class SettingsPage(QWidget):
             self.theme.addItem(name.capitalize(), name)
         self.theme.setCurrentIndex(max(0, self.theme.findData(app.settings.theme)))
         self.theme.currentIndexChanged.connect(lambda: app.use_theme(self.theme.currentData()))
-        self.preview = Preview(app)
+        self.preview, self.sliders = Preview(app), {}
         self.hint = label(kind="muted", wrap=True)
         page = QVBoxLayout(self)
         page.setSpacing(12)
@@ -60,13 +60,24 @@ class SettingsPage(QWidget):
         page.addWidget(label("App", "section"))
         page.addWidget(self._row("Theme", self.theme))
         page.addWidget(label("Shortcuts", "section"))
+        page.addWidget(ShortcutRows(app))
         page.addWidget(self.hint)
         page.addWidget(label("Discord", "section"))
         page.addWidget(DiscordCard(app))
         page.addStretch()
+        app.layouts.changed.connect(self.opened)
 
     def opened(self):
-        pass
+        """Show the looks the sources have now, which a layout switch changes. When they differ, the one new sources
+        start with."""
+        looks = [source.look for source in self.app.settings.sources]
+        look = looks[0] if looks and all(other == looks[0] for other in looks) else self.app.settings.look
+        for field, (slider, scale) in self.sliders.items():
+            slider.blockSignals(True)  # only show them, the sources keep their own
+            slider.setValue(round(getattr(look, field) * scale))
+            slider.blockSignals(False)
+        self.preview.sample.look = look
+        self.preview.update()
 
     def _row(self, name, control):
         card = Card()
@@ -83,4 +94,5 @@ class SettingsPage(QWidget):
             self.app.change_look(field, number / scale if scale > 1 else number)
             self.preview.update()
         slider.valueChanged.connect(change)
+        self.sliders[field] = slider, scale
         return slider

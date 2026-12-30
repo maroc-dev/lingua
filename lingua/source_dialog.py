@@ -29,7 +29,7 @@ class SourceDialog(QDialog):
                 seen.add(item["path"])
                 self.app.addItem(QIcon(app_picture(item["path"], 32)), app_name(item["path"]), item["path"])
         if shown.path not in seen:  # the app being changed is not running right now
-            self.app.addItem(QIcon(app_picture(shown.path, 32)), shown.name, shown.path)
+            self.app.addItem(QIcon(app_picture(shown.path, 32)), app_name(shown.path), shown.path)
         self.app.setCurrentIndex(self.app.findData(shown.path))
 
         self.listen, self.learn = QComboBox(accessibleName="Spoken language"), QComboBox(accessibleName="Subtitle language")
