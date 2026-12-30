@@ -15,9 +15,10 @@ a.binaries = [item for item in a.binaries if "opengl32sw" not in item[0].lower()
 if sys.platform == "win32":
     # Qt brings Microsoft's C++ runtime from 2020 and loads it first. The speech engine needs a newer one and crashes
     # on Qt's, so put the build machine's current files in the same places.
+    runtime = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll"}
     system = Path(os.environ["SystemRoot"]) / "System32"
     a.binaries = [(target, str(system / Path(target).name), kind)
-                  if Path(target).name.lower().startswith(("msvcp140", "vcruntime140", "concrt140")) else (target, source, kind)
+                  if Path(target).name.lower() in runtime else (target, source, kind)
                   for target, source, kind in a.binaries]
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Lingua", console=False,
           icon=str(root / "lingua" / "assets" / "lingua.ico"))
