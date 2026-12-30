@@ -118,17 +118,17 @@ def line(source, text="こんにちは"):
 
 def test_overlay_hides_when_empty_and_keeps_lines_while_editing(qt):
     source = settings.Source("Game")
-    source.look.seconds = 0.05
+    source.look.seconds = 0.5  # opening a window can take 0.1 s on Windows
     box = overlay.Overlay(source, identity.Identities())
     assert not box.isVisible()
     box.add(line(source))
     assert box.isVisible()
     box.set_editing(True)
-    time.sleep(0.1)
+    time.sleep(0.6)
     qt.processEvents()
     assert box._lines and box.isVisible()
     box.set_editing(False)
-    time.sleep(0.1)
+    time.sleep(0.6)
     qt.processEvents()
     assert not box._lines and not box.isVisible()
 
