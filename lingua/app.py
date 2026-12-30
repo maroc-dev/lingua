@@ -195,7 +195,7 @@ def main(arguments):
         return 0
 
     logger.add(data_dir() / "lingua.log", level="INFO", rotation="1 MB", retention=2)
-    faulthandler.enable(open(data_dir() / "crash.log", "w"))  # a crash in a library leaves no other trace
+    faulthandler.enable(open(data_dir() / "crash.log", "a"))  # a crash in a library leaves no other trace
     # Without this, PyQt closes the whole app on any error in a button handler.
     sys.excepthook = lambda *error: logger.opt(exception=error).error("unexpected error")
     apply_game_friendly_process_priority()

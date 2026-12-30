@@ -8,6 +8,8 @@ A lightweight, open-source language immersion tool for Windows 11. Learn languag
 2. Choose the app to listen to, the language being spoken and the language you want to read.
 3. Pick a translation model. Each one shows its download size and the other languages it supports. After the download everything runs on your PC, without internet.
 
+Text size, background and theme are under **Settings**. Under **Languages** you can switch speech recognition to a more accurate model and remove models you no longer need.
+
 `Ctrl+Alt+E` lets you move and resize the subtitles. `Ctrl+Alt+H` hides or shows them. Clicks always go through to the app underneath.
 
 Games must run in windowed or borderless mode. Exclusive full screen hides every overlay, and Lingua never hooks into a game.
