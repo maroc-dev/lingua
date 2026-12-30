@@ -129,6 +129,8 @@ def main(setup, shots):
             time.sleep(1)
             picture(f"{number}-{name.lower()}")
 
+        window.child_window(title="Dashboard", found_index=0).click_input()
+
         step("hide and show")
         keyboard.send_keys("^%h")
         wait("the subtitles hide", lambda: not overlay(), 5)
