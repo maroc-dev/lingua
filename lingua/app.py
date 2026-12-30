@@ -120,7 +120,9 @@ class App(QObject):
     def _overlay_asked(self, source, what):
         session = self.engine.sessions.get(source.id)
         if what == "hide":
-            self.set_visible([source], False)
+            self.set_visible([source], not source.visible)
+        elif what == "change":
+            self.edit_source(source)
         elif what == "pause" and session:
             self.engine.pause(source.id, not session.paused)
         elif what == "restart":

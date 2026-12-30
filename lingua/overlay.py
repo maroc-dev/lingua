@@ -93,7 +93,7 @@ def draw_card(painter, area, source, name, picture, lines, editing=False):
 
 class Overlay(QWidget):
     changed = pyqtSignal()  # place, look or name: save it
-    asked = pyqtSignal(str)  # "pause", "hide" or "restart" (another language was chosen)
+    asked = pyqtSignal(str)  # "pause" and "hide" toggle, "restart" after another language, "change" opens the form
     word_clicked = pyqtSignal(str, int, str, QPoint)  # sentence, character in it, language, point on the screen
 
     def __init__(self, source, identities):
