@@ -1,0 +1,228 @@
+"""The downloadable models: what each one covers, how big it is, and a verified download.
+
+Every file is pinned to a revision, a size and a SHA-256, so a changed or damaged
+download is rejected instead of loaded.
+"""
+import hashlib
+import os
+import shutil
+import tempfile
+import threading
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+from lingua.paths import models_dir
+
+LANGUAGES = {"en": "English", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "ru": "Russian"}
+ALL_PAIRS = frozenset((a, b) for a in LANGUAGES for b in LANGUAGES if a != b)
+
+
+@dataclass(frozen=True)
+class File:
+    name: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class Model:
+    title: str
+    note: str
+    pairs: frozenset  # translation directions; empty for speech models
+    repository: str
+    revision: str
+    license: str
+    files: tuple
+
+    @property
+    def size(self):
+        return sum(f.size for f in self.files)
+
+
+def _pair(text):
+    return frozenset({tuple(text.split("-"))})
+
+
+# Order matters: the first model that covers a direction is the recommended one.
+TRANSLATION = {
+    "opus-en-zh": Model("OPUS-MT", "Fast", _pair("en-zh"),
+        "gaudi/opus-mt-en-zh-ctranslate2", "dcd22168f08b99dd34c62bc2195e31dc2f04e90b", "Apache-2.0", (
+        File("config.json", 215, "ce02c0c0d02f285d2ff34c80b0867ccb5c4a3b250a275e6d1d2884f5499a6e46"),
+        File("model.bin", 155502615, "f24c2bb82368f7de0196882de1d8b644d2aa54ae2439c3142f263de8a64ea2a9"),
+        File("shared_vocabulary.json", 1303887, "37314a6abb25ed8f8497498aeeb31fcea98de892bf00ff7c2e8c966b26fe0b82"),
+        File("source.spm", 806435, "5775ddc9e3ff2fae91554da56468ad35ff56edaba870fea74447bc7234bfdaa8"),
+        File("target.spm", 804600, "81dc94efa84e4025ef38d25d5d07429fe41e3eb29d44003f1db6fe98487b0052"),
+    )),
+    "opus-zh-en": Model("OPUS-MT", "Fast", _pair("zh-en"),
+        "gaudi/opus-mt-zh-en-ctranslate2", "05d8fc158397bae0c65b8d46c858b6c18e094c12", "Apache-2.0", (
+        File("config.json", 215, "ce02c0c0d02f285d2ff34c80b0867ccb5c4a3b250a275e6d1d2884f5499a6e46"),
+        File("model.bin", 155502615, "a188bc45bce24635a1eb0cc42ad0b43afdad806b86af9beb3065bba11f3b212c"),
+        File("shared_vocabulary.json", 1303998, "acbf13516c56af2bb78ebdb770c2e4648fd8232ddd17af75298119cbfa7ee33d"),
+        File("source.spm", 804677, "e27a3a1b539f4959ec72ea60e453f49156289f95d4e6000b29332efc45616203"),
+        File("target.spm", 806530, "6a881f4717cd7265f53fea54fd3dc689c767c05338fac7a4590f3088cb2d7855"),
+    )),
+    "fugumt-en-ja": Model("FuguMT", "Fast", _pair("en-ja"),
+        "jkawamoto/fugumt-en-ja-ct2", "5bdad25200fcf251bbf019a6ee613002df52869b", "CC-BY-SA-4.0", (
+        File("config.json", 223, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
+        File("model.bin", 121644654, "4c05943b9c91597e52600e4dbd8ece8388ee804da97a782bd1ea91aef93e2104"),
+        File("shared_vocabulary.json", 578183, "a884fccf9738a2989fbd873757970ab46c4ab9a642d0e0c52ca589bfc6a6e164"),
+        File("source.spm", 768297, "92fcbf6449e47457866ec98891dab09ef625e57d9637fe3fdbbe44fc1a365b6d"),
+        File("target.spm", 768297, "92fcbf6449e47457866ec98891dab09ef625e57d9637fe3fdbbe44fc1a365b6d"),
+    )),
+    "fugumt-ja-en": Model("FuguMT", "Fast", _pair("ja-en"),
+        "pankotaro/fugumt-ja-en-ct2-int8", "791ad4b3304250f06c1da4fb92258dfaf1483df4", "CC-BY-SA-4.0", (
+        File("config.json", 233, "72901fbd8abd89fb5cf4a388f26fc681f5c4c58a1e1a88b30b879f107270e7ee"),
+        File("model.bin", 61622739, "d024a5c05ee549c08032b8c7aec5950b3e6da28514d153f56ceb705e49199e56"),
+        File("shared_vocabulary.json", 680245, "8ec24c01d9ef082bc8d1d888b42aee197b1d48589ee43b22d8884fc86a2d8bc9"),
+        File("source.spm", 796876, "2b75a55d81ba5be08d5cc971eecbb03d8efaf66382f2a4f9f0a5fe2fca2b6741"),
+        File("target.spm", 796876, "2b75a55d81ba5be08d5cc971eecbb03d8efaf66382f2a4f9f0a5fe2fca2b6741"),
+    )),
+    "opus-ko-en": Model("OPUS-MT", "Fast", _pair("ko-en"),
+        "ooeoeo/opus-mt-ko-en-ct2-float16", "e4f095af7ac15d3540bf07aa820559eec376f44d", "Apache-2.0", (
+        File("config.json", 223, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
+        File("model.bin", 155502615, "51fbb28b5dcb5788178e2d105d8985d8e7ef915068678381077f19871dfa69f2"),
+        File("shared_vocabulary.json", 1405962, "598510ee69f4cbdaeed42f5a583f0a1260b175199a277ef79b2504ffac1565de"),
+        File("source.spm", 841805, "c9496f7c2be9aecb84c751ae9f35a875915dde8e3892f652a5c76811ab2a0f49"),
+        File("target.spm", 813126, "f1531ac8576fe64267dfca0dc33950a6e9a2d3fd9e05346558ad7ea5ee0e65bf"),
+    )),
+    "opus-en-ru": Model("OPUS-MT", "Fast", _pair("en-ru"),
+        "ooeoeo/opus-mt-en-ru-ct2-float16", "4b044627da66689ee0e3d28f092c5a56f46af902", "Apache-2.0", (
+        File("config.json", 223, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
+        File("model.bin", 152955057, "8a395f62f51d01f9fb78f6bd317267111e114462caf4144c255ca9624a4d135b"),
+        File("shared_vocabulary.json", 2300269, "bf1812383ed402163a2ed1b553e175e7db96a54ed68b6c15566018fdf945ed99"),
+        File("source.spm", 802781, "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d"),
+        File("target.spm", 1080169, "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c"),
+    )),
+    "opus-ru-en": Model("OPUS-MT", "Fast", _pair("ru-en"),
+        "ooeoeo/opus-mt-ru-en-ct2-float16", "ca72906869055efb29fffe846fdc6be82d5c07f1", "CC-BY-4.0", (
+        File("config.json", 223, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
+        File("model.bin", 152955057, "40e9ac681e5acba38d376d0c38e546e1a55c56714cdb0111f07a8842dad3680f"),
+        File("shared_vocabulary.json", 2300269, "bf1812383ed402163a2ed1b553e175e7db96a54ed68b6c15566018fdf945ed99"),
+        File("source.spm", 1080169, "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c"),
+        File("target.spm", 802781, "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d"),
+    )),
+    "m2m100": Model("M2M100", "Slower, one model for every language", ALL_PAIRS,
+        "jncraton/m2m100_418M-ct2-int8", "7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0", "MIT", (
+        File("config.json", 189, "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"),
+        File("model.bin", 490667713, "d6703dd9f920ff896e45c3d97b490761bed5944937b90bbe6a7245f5652542d4"),
+        File("sentencepiece.bpe.model", 2423393, "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"),
+        File("shared_vocabulary.json", 2796509, "7eb5d0ff184c6095c7c10f9911c0aea492250abd12854f9c3d787c64b1c6397e"),
+    )),
+    "m2m100-large": Model("M2M100 Large", "Slowest, usually reads more naturally", ALL_PAIRS,
+        "jncraton/m2m100_1.2B-ct2-int8", "e50078df6be13a88592b70ea42f4d74c2082e448", "MIT", (
+        File("config.json", 189, "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"),
+        File("model.bin", 1249655149, "c97df052a558895317312470e1ff7cb8eae5416f7ae16214a2983c6853dd3ce5"),
+        File("sentencepiece.bpe.model", 2423393, "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"),
+        File("shared_vocabulary.json", 2796509, "7eb5d0ff184c6095c7c10f9911c0aea492250abd12854f9c3d787c64b1c6397e"),
+    )),
+}
+
+SPEECH = {
+    "base": Model("Whisper Base", "Fast enough for four apps at once", frozenset(),
+        "Systran/faster-whisper-base", "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66", "MIT", (
+        File("config.json", 2309, "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a"),
+        File("model.bin", 145217532, "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"),
+        File("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
+        File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
+    )),
+    "small": Model("Whisper Small", "More accurate, best with one app", frozenset(),
+        "Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120", "MIT", (
+        File("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
+        File("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
+        File("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
+        File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
+    )),
+}
+
+_lock = threading.Lock()
+
+
+class Cancelled(Exception):
+    pass
+
+
+def options(source, target):
+    """Translation models for one direction, recommended first."""
+    return [key for key, model in TRANSLATION.items() if (source, target) in model.pairs]
+
+
+def other_languages(key, source, target):
+    """What else this download is good for, as shown next to its size."""
+    model = TRANSLATION[key]
+    return [name for code, name in LANGUAGES.items()
+            if code not in (source, target) and (source, code) in model.pairs]
+
+
+def size_text(size):
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
+def describe(key, source, target):
+    """Name and size on one line, what it is good for on the next."""
+    model = TRANSLATION.get(key) or SPEECH[key]
+    note, best = f"{model.note}.", key == "base"
+    if key in TRANSLATION:
+        others = other_languages(key, source, target)
+        note += (f"\nAlso supports {', '.join(others)}." if others
+                 else f" {LANGUAGES[source]} to {LANGUAGES[target]} only.")
+        best = key == options(source, target)[0]
+    return f"{model.title}, {size_text(model.size)}{' (recommended)' if best else ''}\n{note}"
+
+
+def _model(key):
+    return SPEECH.get(key) or TRANSLATION[key]
+
+
+def size(key):
+    return _model(key).size
+
+
+def folder(key) -> Path:
+    return models_dir() / key
+
+
+def installed(key):
+    """Sizes only. The hashes were checked before the folder was put in place."""
+    return all((folder(key) / f.name).is_file() and (folder(key) / f.name).stat().st_size == f.size
+               for f in _model(key).files)
+
+
+def remove(key):
+    _model(key)  # refuse anything that is not in the catalogue
+    shutil.rmtree(folder(key), ignore_errors=True)
+
+
+def download(key, progress=lambda done, total: None, cancelled=lambda: False) -> Path:
+    """Blocking. The finished folder appears in one rename, so a partial download never counts."""
+    model, target = _model(key), folder(key)
+    with _lock:
+        if installed(key):
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(target.parent).free < model.size + 200_000_000:
+            raise OSError(f"Not enough free disk space: {model.title} needs {size_text(model.size)}.")
+        staging, done = Path(tempfile.mkdtemp(prefix=".download-", dir=target.parent)), 0
+        try:
+            for item in model.files:
+                url = f"https://huggingface.co/{model.repository}/resolve/{model.revision}/{item.name}"
+                request = urllib.request.Request(url, headers={"User-Agent": "Lingua"})
+                digest, got = hashlib.sha256(), 0
+                with urllib.request.urlopen(request, timeout=30) as response, open(staging / item.name, "wb") as out:
+                    while chunk := response.read(1 << 20):
+                        if cancelled():
+                            raise Cancelled
+                        got += len(chunk)
+                        if got > item.size:
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                        progress(done + got, model.size)
+                if got != item.size or digest.hexdigest() != item.sha256:
+                    raise OSError(f"{model.title} did not download correctly. Please try again.")
+                done += got
+            shutil.rmtree(target, ignore_errors=True)  # only ever an incomplete copy, see installed()
+            os.replace(staging, target)
+            return target
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
