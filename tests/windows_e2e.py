@@ -119,8 +119,8 @@ def main(setup, shots):
         picture("4-editing")
         after = rect(handle)
         assert after[0] < before[0] and after[1] < before[1], f"dragging did nothing: {before} {after}"
-        saved = json.loads((DATA / "settings.json").read_text(encoding="utf-8"))["sources"][0]["place"]
-        assert saved["y"] < 0.75, saved
+        wait("the new place is saved", lambda: json.loads(
+            (DATA / "settings.json").read_text(encoding="utf-8"))["sources"][0]["place"]["y"] < 0.75, 5)
         keyboard.send_keys("^%e")
         wait("clicks pass through again", lambda: overlay() and not takes_clicks(overlay()), 30)
 
