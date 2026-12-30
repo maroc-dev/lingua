@@ -28,8 +28,12 @@ def player():
 
 def loudest(pid, exclude, seconds=5):
     cancel, ready, heard = threading.Event(), threading.Event(), []
-    threading.Timer(seconds, cancel.set).start()
-    process_loopback.stream_process(pid, cancel, ready.set, heard.append, exclude=exclude)
+    # On its own thread like in the app, because Qt already claimed this one.
+    worker = threading.Thread(target=process_loopback.stream_process, args=(pid, cancel, ready.set, heard.append, exclude))
+    worker.start()
+    worker.join(seconds)
+    cancel.set()
+    worker.join(10)
     assert ready.is_set() and heard
     return int(np.abs(np.frombuffer(b"".join(heard), dtype=np.int16).astype(int)).max())
 

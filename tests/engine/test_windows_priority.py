@@ -29,5 +29,5 @@ class WindowsPriorityTests(unittest.TestCase):
                 assert kernel.GetThreadPriority(kernel.GetCurrentThread()) == expected
         """)
         result = subprocess.run([sys.executable, "-B", "-c", program], capture_output=True,
-                                cwd=Path(__file__).resolve().parents[1], timeout=20)
+                                cwd=Path(__file__).resolve().parents[2], timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
