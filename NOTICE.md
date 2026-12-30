@@ -13,7 +13,7 @@ removed, and recording everything except Lingua itself was added.
 |---|---|---|
 | Whisper Base, Whisper Small | OpenAI, converted by Systran | MIT |
 | FuguMT | [staka](https://huggingface.co/staka) | CC BY-SA 4.0 |
-| OPUS-MT | Helsinki-NLP, University of Helsinki | Apache 2.0, Russian to English CC BY 4.0 |
+| OPUS-MT | Helsinki-NLP, University of Helsinki. Portuguese and German converted to CTranslate2 int8 by sankity | Apache 2.0, Russian to English and English to German CC BY 4.0 |
 | M2M100, M2M100 Large | Meta AI | MIT |
 
 The exact repositories and versions are in `lingua/models.py`.
@@ -26,7 +26,7 @@ the words, readings and meanings:
 | English | [Open English WordNet](https://github.com/globalwordnet/english-wordnet) 2024, from Princeton WordNet | CC BY 4.0 and WordNet License |
 | Japanese | [JMdict](https://www.edrdg.org/edrdg/licence.html) by the Electronic Dictionary Research and Development Group, through [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | CC BY-SA 4.0 |
 | Chinese | [CC-CEDICT](https://www.mdbg.net/chinese/dictionary?page=cc-cedict) contributors and MDBG | CC BY-SA 4.0 |
-| Korean, Russian | [Wiktionary](https://en.wiktionary.org) contributors, through [Kaikki](https://kaikki.org) and [wiktionary-to-yomitan](https://github.com/yomidevs/wiktionary-to-yomitan) | CC BY-SA 4.0 and GFDL |
+| Korean, Russian, Portuguese, German | [Wiktionary](https://en.wiktionary.org) contributors, through [Kaikki](https://kaikki.org) and [wiktionary-to-yomitan](https://github.com/yomidevs/wiktionary-to-yomitan) | CC BY-SA 4.0 and GFDL |
 
 **Icons.** `lingua/assets/icons` is from [Lucide](https://lucide.dev) 1.96.0, ISC License, Copyright (c) 2026 Lucide Icons and
 Contributors. Some are derived from Feather, MIT License, Copyright (c) 2013-present Cole Bemis.

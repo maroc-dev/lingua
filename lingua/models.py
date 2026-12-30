@@ -15,7 +15,8 @@ from pathlib import Path
 
 from lingua.paths import models_dir
 
-LANGUAGES = {"en": "English", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "ru": "Russian"}
+LANGUAGES = {"en": "English", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "ru": "Russian",
+             "pt": "Portuguese", "de": "German"}
 ALL_PAIRS = frozenset((a, b) for a in LANGUAGES for b in LANGUAGES if a != b)
 
 
@@ -103,6 +104,38 @@ TRANSLATION = {
         File("source.spm", 1080169, "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c"),
         File("target.spm", 802781, "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d"),
     )),
+    "opus-en-pt": Model("OPUS-MT", "Fast", _pair("en-pt"),
+        "sankity/opus-mt-en-pt-ct2-int8", "4613df9cba0c1c8e84d8713ffead9b7465fe3d58", "Apache-2.0", (
+        File("config.json", 287, "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"),
+        File("model.bin", 79567635, "3a9e867591ef1b801028dd0692e29cd94a689b32738b5556be2e741e2d700211"),
+        File("shared_vocabulary.json", 1143456, "b8878cc17df957b360ad7c7970ac34479cafb1e9bf03b3bb0c9f7de82ec674f5"),
+        File("source.spm", 779155, "b1f89e7b05828846baf19109a61029a36838f1c4f3defc218e6aee0ee2787864"),
+        File("target.spm", 799001, "5e54632fe5ce5ef4108a827daccc121b7cd4ea589fbb4bd856b8dd06086166b2"),
+    )),
+    "opus-pt-en": Model("OPUS-MT", "Fast", _pair("pt-en"),
+        "sankity/opus-mt-pt-en-ct2-int8", "e01a16fec3005ffe783b4753669608aa2e9c68ac", "Apache-2.0", (
+        File("config.json", 287, "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"),
+        File("model.bin", 79567635, "a272e9946142e12dc7eb52050977bd480b19e47381f6024eee995f3df05b0412"),
+        File("shared_vocabulary.json", 1146400, "c48177ccac49fd66ede777976c372d5c0cbae351c5b6676c5ae7957f59e9d646"),
+        File("source.spm", 800087, "baeab21ec00d0b490382b82499ef0348235c5a8e75de28aec8290adf62b007c4"),
+        File("target.spm", 779494, "121d4e0a20cda2052945d790d335f421f7bea7fa6b0ff7fbc9112eed5f12036f"),
+    )),
+    "opus-en-de": Model("OPUS-MT", "Fast", _pair("en-de"),
+        "sankity/opus-mt-en-de-ct2-int8", "624affa065979893e8bbc2e6dab0356e00e727e4", "CC-BY-4.0", (
+        File("config.json", 287, "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"),
+        File("model.bin", 75979635, "3cad348e65aa400a0fce83b2b89a876030092e108ebc5a824ac1def6c76957b2"),
+        File("shared_vocabulary.json", 993828, "fa4c8d666c582ad39892a2ae5d4ded1b0ddde4b49dc784a7fcbd73940f9fa13e"),
+        File("source.spm", 768489, "678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce"),
+        File("target.spm", 796845, "bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b"),
+    )),
+    "opus-de-en": Model("OPUS-MT", "Fast", _pair("de-en"),
+        "sankity/opus-mt-de-en-ct2-int8", "158b1aaa26f306fdc1764ec2e57ed979be29f89e", "Apache-2.0", (
+        File("config.json", 287, "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"),
+        File("model.bin", 75979635, "399ce16d36b721cd166fe973b31c1f1195b92af200665eccd9a7fc62263e02ec"),
+        File("shared_vocabulary.json", 993828, "fa4c8d666c582ad39892a2ae5d4ded1b0ddde4b49dc784a7fcbd73940f9fa13e"),
+        File("source.spm", 796845, "bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b"),
+        File("target.spm", 768489, "678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce"),
+    )),
     "m2m100": Model("M2M100", "Slower, one model for every language", ALL_PAIRS,
         "jncraton/m2m100_418M-ct2-int8", "7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0", "MIT", (
         File("config.json", 189, "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"),
@@ -127,7 +160,7 @@ SPEECH = {
         File("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
         File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
     )),
-    "small": Model("Whisper Small", "More accurate, best with one app", frozenset(),
+    "small": Model("Whisper Small", "More accurate, above all in German and Russian. Best with one app", frozenset(),
         "Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120", "MIT", (
         File("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
         File("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
@@ -193,6 +226,20 @@ DICTIONARY = {
         "CC BY-SA 4.0 and GFDL", "https://kaikki.org/dictionary/#copyright-and-license",
         f"{_WIKTIONARY}/download/{_WIKTIONARY_TAG}/kty-ru-en.zip",
         File("wiktionary.zip", 25124046, "100621dd56834806da2fe40282e6a0a478732a3b486ad9e2fc2aa444ad85ab29"),
+    ),
+    "pt": DictionaryModel(
+        "Portuguese dictionary",
+        "English Wiktionary, via Kaikki and Kaikki-to-Yomitan", f"{_WIKTIONARY}/tag/{_WIKTIONARY_TAG}",
+        "CC BY-SA 4.0 and GFDL", "https://kaikki.org/dictionary/#copyright-and-license",
+        f"{_WIKTIONARY}/download/{_WIKTIONARY_TAG}/kty-pt-en.zip",
+        File("wiktionary.zip", 12413246, "b9da0c8ec706eab4cc8a2ad3e753bbfb9ae93a803f1b28f547556c67e51574ad"),
+    ),
+    "de": DictionaryModel(
+        "German dictionary",
+        "English Wiktionary, via Kaikki and Kaikki-to-Yomitan", f"{_WIKTIONARY}/tag/{_WIKTIONARY_TAG}",
+        "CC BY-SA 4.0 and GFDL", "https://kaikki.org/dictionary/#copyright-and-license",
+        f"{_WIKTIONARY}/download/{_WIKTIONARY_TAG}/kty-de-en.zip",
+        File("wiktionary.zip", 24290617, "787c7062e7f58223cbbf18510d8f83e4f8c11b2321ff10db030fb39d6badae16"),
     ),
 }
 

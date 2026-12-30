@@ -11,7 +11,7 @@ import pytest
 from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication
 
-from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, window
+from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, translate, window
 from lingua.pages import dashboard
 from lingua.paths import asset
 from voxgo.audio.process_loopback import root_process
@@ -33,11 +33,39 @@ def test_every_language_pair_has_a_translation_model():
         assert models.options(*pair)
 
 
+def test_portuguese_and_german_use_the_small_models_first():
+    for pair in ("en-pt", "pt-en", "en-de", "de-en"):
+        assert models.options(*pair.split("-")) == [f"opus-{pair}", "m2m100", "m2m100-large"]
+        assert models.size(f"opus-{pair}") < 90e6
+    assert models.options("pt", "de") == ["m2m100", "m2m100-large"]
+
+
+@pytest.mark.parametrize("pair, text, sent", [
+    ("en-pt", "Can you hear me? I am here.", [[">>pt_br<<", "Can you hear me?", "</s>"], [">>pt_br<<", "I am here.", "</s>"]]),
+    ("en-de", "I met Mr. Smith there. He left!", [["I met Mr. Smith there.", "</s>"], ["He left!", "</s>"]]),
+    ("de-en", " Los ", [["Los", "</s>"]]),
+    ("pt-en", "", [["", "</s>"]]),
+    ("de-pt", "Na? Los!", [["__de__", "Na? Los!", "</s>"]])])
+def test_every_sentence_is_translated_and_the_language_word_stays_hidden(monkeypatch, pair, text, sent):
+    seen = []
+
+    def translate_batch(batch, target_prefix, **_):
+        seen.extend(batch)
+        return [SimpleNamespace(hypotheses=[(target_prefix[0] if target_prefix else []) + [part[-2]]]) for part in batch]
+    pieces = SimpleNamespace(encode=lambda part, out_type: [part], decode=" ".join)
+    source, target = pair.split("-")
+    translator = translate.Translator()
+    monkeypatch.setattr(translator, "_engine", lambda key: (
+        SimpleNamespace(translate_batch=translate_batch), pieces, pieces, key.startswith("m2m")))
+    assert translator.translate(text, source, target) == text.strip()
+    assert seen == sent
+
+
 def test_picker_shows_size_and_other_languages():
     assert models.describe("fugumt-en-ja", "en", "ja") == (
         "FuguMT (recommended)", "124 MB", "Fast.\nEnglish to Japanese only.")
     title, size, note = models.describe("m2m100", "en", "ja")
-    assert (title, size) == ("M2M100", "496 MB") and note.endswith("\nAlso supports Chinese, Korean, Russian.")
+    assert (title, size) == ("M2M100", "496 MB") and note.endswith("\nAlso supports Chinese, Korean, Russian, Portuguese, German.")
 
 
 @pytest.mark.parametrize("sent, works", [(b"good", True), (b"evil", False), (b"go", False), (b"good+more", False)])
@@ -55,7 +83,8 @@ def test_download_is_only_kept_when_it_matches(monkeypatch, data, sent, works):
 
 
 def test_settings_survive_a_restart():
-    saved = settings.Settings(ready=True, sources=[settings.Source("Game", "C:/game.exe", learn="ko")])
+    saved = settings.Settings(ready=True, sources=[
+        settings.Source("Game", "C:/game.exe", learn="ko"), settings.Source("Chat", listen="pt", learn="de")])
     saved.sources[0].place.x = 0.1
     settings.save(saved)
     assert settings.load() == saved

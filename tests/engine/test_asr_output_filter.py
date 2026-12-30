@@ -52,6 +52,17 @@ class ASROutputFilterTest(unittest.TestCase):
 
         self.assertIn("global_asr_repeated_noise", reason)
 
+    def test_short_portuguese_and_german_words_are_kept(self):
+        for language, words in {"pt": ("É.", "Um.", "Não!", "Já"), "de": ("Er?", "Ja.", "Nö", "Öl")}.items():
+            for word in words:
+                self.assertEqual(should_drop_transcription_result(_result(word), language), "", word)
+        self.assertTrue(should_drop_transcription_result(_result("Um."), "en"))
+
+    def test_invented_subtitle_credits_are_filtered(self):
+        for text in ("Legendas pela comunidade Amara.org", "Untertitel der Amara.org-Community",
+                     "Untertitelung des ZDF, 2020", "Редактор субтитров А. Семкин"):
+            self.assertTrue(should_drop_transcription_result(_result(text)), text)
+
     def test_real_short_sentence_is_kept(self):
         reason = should_drop_transcription_result(_result("I don't know.", avg_logprob=-0.47, no_speech_prob=0.14))
 

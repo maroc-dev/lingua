@@ -9,7 +9,9 @@ import math
 import re
 
 
-_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
+# With accents, or "não" counts as the two words "n" and "o".
+_LETTER = "[A-Za-z0-9À-ÖØ-öø-ÿ]"
+_WORD_RE = re.compile(rf"{_LETTER}+(?:['’]{_LETTER}+)*")
 _MAX_NGRAM_WORDS = 12
 _MIN_ABNORMAL_WORD_COUNT = 24
 _MIN_MULTIWORD_REPEAT_SPAN = 20

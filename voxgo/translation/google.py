@@ -13,7 +13,7 @@ from voxgo.languages import translation_direction_error
 
 
 GOOGLE_TRANSLATE_ENDPOINT = "https://translation.googleapis.com/language/translate/v2"
-GOOGLE_LANGUAGE_CODES = {"en": "en", "zh": "zh-CN", "ja": "ja", "ko": "ko", "ru": "ru"}
+GOOGLE_LANGUAGE_CODES = {"en": "en", "zh": "zh-CN", "ja": "ja", "ko": "ko", "ru": "ru", "pt": "pt", "de": "de"}
 
 
 class GoogleCloudProvider(TranslatorProvider):

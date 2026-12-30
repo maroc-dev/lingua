@@ -240,3 +240,14 @@ def test_layout_cache_and_overflow(box, qt):
     box.resize(330, 180)
     qt.processEvents()
     assert box._card() is not layout
+
+
+def test_long_german_words_and_accents_stay_inside_the_card(box):
+    text = "Die Donaudampfschifffahrtsgesellschaftskapitänsmütze heißt „schön“. Não há «informação»."
+    box.add(caption(box, text, "Rechtsschutzversicherungsgesellschaften"))
+    card = box._card()
+    assert card.text and "".join(block.layout.text() for block in card.text).count("ß") == 1
+    for block in card.text:
+        lines = [block.layout.lineAt(i) for i in range(block.layout.lineCount())]
+        assert all(line.naturalTextWidth() <= card.width for line in lines)
+        assert sum(line.textLength() for line in lines) == len(block.layout.text())

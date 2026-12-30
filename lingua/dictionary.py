@@ -14,6 +14,7 @@ _DB = "dictionary.sqlite"
 _VERSION = 2
 # ・ and · join the parts of names and loanwords such as クレジット・カード and 马克·吐温.
 _WORD = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f]|['’‑・·･-](?=[^\W_]))*")
+_PART = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f])*")
 _HAN = re.compile(r"[々〇\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 _MAX_CJK = 16
 _TONE = ("", "\u0304", "\u0301", "\u030c", "\u0300", "")
@@ -24,11 +25,64 @@ _ZH_READINGS = {
     "没": "méi", "那": "nà", "么": "me", "多少": "duō shao", "到了": "dào le",
 }
 # Wiktionary lists one declension table under every personal pronoun, so these forms keep only their own lemma.
-_RU_PRONOUNS = {form: lemma for lemma, forms in (
-    ("я", "меня мне мной мною"), ("ты", "тебя тебе тобой тобою"), ("мы", "нас нам нами"), ("вы", "вас вам вами"),
-    ("он", "его ему него нему ним"), ("она", "ее ей ней нее ею нею"), ("они", "их им них ими ними"),
-    ("себя", "себе собой собою"),
-) for form in forms.split()}
+_PRONOUNS = {language: {form: lemma for lemma, forms in table for form in forms.split()} for language, table in {
+    "ru": (
+        ("я", "меня мне мной мною"), ("ты", "тебя тебе тобой тобою"), ("мы", "нас нам нами"), ("вы", "вас вам вами"),
+        ("он", "его ему него нему ним"), ("она", "ее ей ней нее ею нею"), ("они", "их им них ими ними"),
+        ("себя", "себе собой собою"),
+    ),
+    "de": (
+        ("der", "der die das den dem des deren"), ("ein", "ein eine einen einem einer eines"),
+        ("dieser", "diese dieses diesen diesem dies"), ("welcher", "welche welches welchen welchem"),
+        ("all", "alle allen allem aller"), ("sein", "seine seinen seinem seiner seines"),
+        ("ihr", "ihre ihren ihrem ihrer ihres"), ("mein", "mein meine meinen meinem meiner meines"),
+        ("dein", "dein deine deinen deinem deiner deines"), ("kein", "keine keinen keinem keines"),
+        # These have an entry of their own that says what they mean, such as "dative of er; him".
+        *((form, form) for form in "ich mich mir du dich dir er ihn ihm es sie ihr ihnen wir uns euch sein "
+                                          "unser euer dessen denen".split()),
+    ),
+    "pt": (
+        ("o", "o a os as"), ("um", "um uma uns umas"), ("nós", "nos"),
+        *((form, form) for form in "no na nas lo la los las me te se lhe mim ti si".split()),
+    ),
+}.items()}
+# The usual meaning of frequent words where _weight prefers another one.
+_FIRST = {language: {form: (word, pos) for word, pos, forms in table for form in forms.split()} for language, table in {
+    "de": (
+        ("bitte", "adv", "bitte"), ("danke", "intj", "danke"), ("endlich", "adv", "endlich"), ("gern", "adv", "gerne"),
+        ("heiß", "adj", "heiss"), ("Junge", "n", "jungs"), ("kosten", "v", "kostet"), ("Kraft", "n", "kraft"),
+        ("mehr", "adv", "mehr"), ("morgen", "adv", "morgen"), ("nächster", "adj", "nächste nächsten nächster nächstes"),
+        ("nein", "intj", "nein"),
+        ("passen", "v", "pass"), ("passieren", "v", "passiert"), ("schicken", "v", "schick"),
+        ("trotzdem", "adv", "trotzdem"), ("wie", "adv", "wie"), ("Zeit", "n", "zeit"),
+    ),
+    "pt": (
+        ("caso", "n", "caso"), ("cavaleiro", "n", "cavaleiro"), ("comida", "n", "comida"),
+        ("conseguir", "v", "consigo"), ("cuidado", "intj", "cuidado"), ("dar", "v", "deu"),
+        ("ei", "intj", "ei"), ("entender", "v", "entendeu"),
+        ("feitiço", "n", "feitiço"), ("filha", "n", "filha filhas"), ("gostar", "v", "gosto"),
+        ("irmã", "n", "irmã irmãs"),
+        ("lindo", "adj", "linda"), ("mago", "n", "mago"), ("menos", "adv", "menos"), ("morar", "v", "mora"),
+        ("morto", "adj", "morto morta mortos mortas"), ("olhar", "v", "olha"), ("pegar", "v", "pega"),
+        ("pensar", "v", "penso"), ("precisar", "v", "preciso"), ("pular", "v", "pula"), ("quanto", "det", "quanto"),
+        ("ser", "v", "foi fui foram fosse for"), ("trazer", "v", "traz trago"), ("último", "adj", "última"),
+    ),
+}.items()}
+# Languages whose entries and inflected forms are ranked while converting, see _weight.
+_RANKED = ("pt", "de")
+_CLOSED = ("pron", "article", "det", "contraction", "prep", "conj", "particle")
+_UNUSUAL = {"rare", "obs", "arch", "dated"}
+_MINOR = ("name", "character", "symbol", "prefix", "suffix", "interfix", "infix", "punct")
+_POINTER = re.compile(
+    r"(\([^)]*\) )?[^:;“]*\b(spelling|form|case|singular|plural|participle|gerund|indicative|imperative|subjunctive|"
+    r"preterite|genitive|dative|accusative|acronym|initialism|abbreviation|synonym|clipping|misspelling) of [^:;“]*"
+    r"(; \".*\")?|used instead of a gendered .*|pre-reform spelling .*", re.I)
+# Wiktionary writes this after some headwords, as in "nós m pl or f pl by sense".
+_NOTE = re.compile(r" [mf] (pl )?or .* by sense$")
+_VERB_FORM = re.compile("person|participle|preterite|past|indicative|subjunctive|imperative")
+_CASE_FORM = re.compile("accusative|strong|weak|mixed")
+_RARE_FORM = re.compile("subjunctive|imperative|pluperfect|personal infinitive|diminutive|augmentative|"
+                        "comparative|superlative", re.I)
 
 
 @dataclass(frozen=True)
@@ -128,7 +182,7 @@ def _wordnet(archive, db):
             order[offset, sense[0], word] = int(number), tags.get(key, 0)
     for filename, pos in (("noun", "n"), ("verb", "v"), ("adj", "a"), ("adv", "r")):
         with archive.open(base + filename + ".exc") as source:
-            db.executemany("INSERT OR IGNORE INTO aliases VALUES (?, ?, ?)", (
+            db.executemany("INSERT OR IGNORE INTO aliases VALUES (?, ?, ?, 0)", (
                 (_normalize(parts[0].replace("_", " "), "en"), _normalize(word.replace("_", " "), "en"), pos)
                 for line in source if (parts := line.decode().split()) for word in parts[1:]
             ))
@@ -156,7 +210,32 @@ def _gloss_text(node):
         for child in node:
             yield from _gloss_text(child)
     elif node.get("tag") != "details" and node.get("data", {}).get("content") not in ("tags", "extra-info"):
-        yield from _gloss_text(node.get("content", ""))
+        if node.get("tag") == "ul":  # the narrower senses of the meaning before it
+            yield ": " + "; ".join("".join(_gloss_text(child)) for child in node["content"])
+        else:
+            yield from _gloss_text(node.get("content", ""))
+
+
+def _weight(source, tags, pos, meanings):
+    # shortcut: Wiktionary has no word frequency. Common words have more senses and examples, so those count.
+    # Add a frequency list if subtitles show common words ranked low.
+    weight = source.count('"li"') + source.count('"example-sentence"')
+    if _UNUSUAL & set(tags.split()):
+        weight //= 2
+    elif pos in _CLOSED:
+        weight += 10
+    return weight - 1000 * (pos in _MINOR or all(map(_POINTER.fullmatch, meanings)))
+
+
+def _bank(source):
+    """The rows of one indented JSON bank. Loading a whole one would take 700 MB of memory."""
+    source.readline()
+    rest = b""
+    while chunk := source.read(1 << 20):
+        *rows, rest = (rest + chunk).split(b"\n  ],\n")
+        for row in rows:
+            yield json.loads(row + b"]")
+    yield from json.loads(b"[" + rest)
 
 
 def _yomitan(archive, db, language):
@@ -164,30 +243,38 @@ def _yomitan(archive, db, language):
                    key=lambda name: int(name[10:-5]))
     for name in banks:
         with archive.open(name) as source:
-            lines = []
-            for line in source:
-                if line.strip() == b"[" and not lines and line.startswith(b"  ["):
-                    lines.append(line)
-                elif lines:
-                    lines.append(line)
-                    if line in (b"  ],\n", b"  ]\n"):
-                        word, reading, tags, pos, score, glosses, *_ = json.loads(b"".join(lines).strip().rstrip(b","))
-                        lines.clear()
-                        meanings = []
-                        for gloss in glosses:
-                            if isinstance(gloss, str):
-                                meanings.append(gloss)
-                            elif isinstance(gloss, dict):
-                                for node in gloss.get("content", []):
-                                    if node.get("data", {}).get("content") == "glosses":
-                                        meanings.extend("".join(_gloss_text(li)).strip() for li in node["content"])
-                            elif "non-lemma" in tags and gloss and isinstance(gloss[0], str):
-                                form, lemma = _normalize(word, language), _normalize(gloss[0], language)
-                                pronoun = _RU_PRONOUNS.get(form) if language == "ru" else None
-                                if pronoun in (None, lemma):
-                                    db.execute("INSERT OR IGNORE INTO aliases VALUES (?, ?, ?)",
-                                               (form, lemma, "pron" if pronoun else ""))
-                        yield word, reading, meanings, -score, pos
+            for word, reading, tags, pos, score, glosses, *_ in _bank(source):
+                word = _NOTE.sub("", word)
+                meanings = []
+                for gloss in glosses:
+                    if isinstance(gloss, str):
+                        meanings.append(gloss)
+                    elif isinstance(gloss, dict):
+                        for node in gloss.get("content", []):
+                            if node.get("data", {}).get("content") == "glosses":
+                                meanings.extend("".join(_gloss_text(li)).strip() for li in node["content"])
+                    elif "non-lemma" in tags and gloss and isinstance(gloss[0], str):
+                        form, lemma = _normalize(word, language), _normalize(_NOTE.sub("", gloss[0]), language)
+                        pronoun = _PRONOUNS.get(language, {}).get(form)
+                        # A clicked word never has a space, so forms such as "habe gesagt" are left out.
+                        if pronoun in (None, lemma) and (language not in _RANKED or " " not in form):
+                            details = " ".join(gloss[1])
+                            # How many percent of the weight of its base word an inflected form keeps.
+                            share = (500 if pronoun else 0 if "alternative" in details
+                                     else 5 if _RARE_FORM.search(details) else 20)
+                            if language not in _RANKED:
+                                kind = "pron" if pronoun else ""
+                            elif pronoun:
+                                kind = "det" if pronoun in ("sein", "ihr") else "pron" if form == "deren" else ""
+                            else:  # "ist" is only the verb sein, and "schönes" is never the verb schönen
+                                kind = ("v" if _VERB_FORM.search(details) else
+                                        "not v" if _CASE_FORM.search(details) else "")
+                            db.execute("INSERT INTO aliases VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE "
+                                       "SET share = max(share, excluded.share)",
+                                       (form, lemma, kind, share))
+                if language in _RANKED and meanings:
+                    score = _weight(json.dumps(glosses), tags, pos, meanings)
+                yield word, reading, meanings, -score, pos
 
 
 def convert(folder, language, model, cancelled):
@@ -202,7 +289,8 @@ def convert(folder, language, model, cancelled):
                 CREATE TEMP TABLE raw (form TEXT, word TEXT, reading TEXT, meanings TEXT, rank INTEGER, pos TEXT);
                 CREATE TABLE entries (form TEXT, word TEXT, reading TEXT, meanings TEXT, rank INTEGER, pos TEXT);
                 CREATE TABLE metadata (key TEXT, value TEXT);
-                CREATE TABLE aliases (form TEXT, word TEXT, pos TEXT, PRIMARY KEY(form, word, pos)) WITHOUT ROWID;
+                CREATE TABLE aliases (form TEXT, word TEXT, pos TEXT, share INTEGER, PRIMARY KEY(form, word, pos))
+                    WITHOUT ROWID;
             """)
             db.executemany("INSERT INTO metadata VALUES (?, ?)", (
                 ("sha256", model.file.sha256), ("source", model.source_url), ("license", model.license),
@@ -230,7 +318,17 @@ def convert(folder, language, model, cancelled):
                             if word and any(meanings)
                         ))
             # Rows stored in key order keep a cold lookup to a few disk reads.
-            db.execute("INSERT INTO entries SELECT * FROM raw ORDER BY form, rank")
+            if language in _RANKED:
+                # The weights order the headwords. Within one, Wiktionary puts the usual part of speech first, so only
+                # an entry with less than a third of the best weight loses its place.
+                db.execute("""
+                    INSERT INTO entries SELECT form, word, reading, meanings, 100 * iif(rank * 3 <= best, best, rank)
+                    + min(row_number() OVER (PARTITION BY word ORDER BY id), 99) AS rank, pos
+                    FROM (SELECT *, rowid AS id, min(rank) OVER (PARTITION BY word) AS best FROM raw)
+                    ORDER BY form, rank
+                """)
+            else:
+                db.execute("INSERT INTO entries SELECT * FROM raw ORDER BY form, rank")
             db.execute("DROP TABLE raw")
             db.execute("CREATE INDEX lookup_form ON entries(form)")
             # The few headwords longer than _MAX_CJK are found by their first _MAX_CJK characters.
@@ -344,6 +442,16 @@ def _forms(word, language):
                 yield word[:-len(suffix)], "n"
 
 
+def _pt_before_pronoun(word, pronoun):
+    """The verb before a pronoun that cost it its last letter: fazê-lo is fazer, fá-lo is faz, vamo-nos is vamos."""
+    word = _normalize(word, "pt")
+    endings = {"l": (("á", "ar"), ("á", "az"), ("ê", "er"), ("ô", "or"), ("ô", "ôr"), ("i", "ir"), ("í", "ir")),
+               "n": (("mo", "mos"),)}
+    for ending, whole in endings.get(pronoun[:1].lower(), ()):
+        if word.endswith(ending):
+            yield word.removesuffix(ending) + whole, "v"
+
+
 def _fetch(db, candidates, language):
     keys = list(dict.fromkeys(key for forms in candidates for key, _ in forms))
     found = {}
@@ -351,11 +459,16 @@ def _fetch(db, candidates, language):
         chunk = keys[start:start + 400]
         params = ",".join(f"?{i}" for i in range(1, len(chunk) + 1))
         query = f"SELECT form, word, reading, meanings, pos, rank FROM entries WHERE form IN ({params})"
-        if language in ("en", "ru", "ko"):
+        if language not in ("ja", "zh"):
+            # Dictionaries converted before pt and de came have no share column.
+            # An inflected form comes before an exact entry only if its base word is far more common:
+            # Portuguese "era" is "was" before it is an era, but "parte" is a part before it is "leaves".
+            rank = "e.rank" + (" * a.share / 100" if language in _RANKED else " + 1" if language == "en" else " + 1000")
             query += f"""
                 UNION ALL
-                SELECT a.form, e.word, e.reading, e.meanings, e.pos, e.rank + {1 if language == "en" else 1000}
-                FROM aliases AS a JOIN entries AS e ON e.form = a.word AND (a.pos = '' OR a.pos = e.pos)
+                SELECT a.form, e.word, e.reading, e.meanings, e.pos, {rank}
+                FROM aliases AS a JOIN entries AS e ON e.form = a.word AND (a.pos IN ('', e.pos)
+                                                                      OR a.pos = 'not v' AND e.pos != 'v')
                 WHERE a.form IN ({params}) AND a.form != a.word
             """
         for form, *entry in db.execute(query + " ORDER BY rank", chunk):
@@ -369,6 +482,38 @@ def _fetch(db, candidates, language):
                 entry[2] = tuple(meanings)
                 found.setdefault(form, []).append(entry)
     return found
+
+
+def _misfit(entry, sentence, entries):
+    """If the capitals or the ß of the clicked word say that it is another word: Sie and sie, Maße and Masse."""
+    word, surface = entry.word, sentence[entry.start:entry.end]
+    if word == surface:
+        return False
+    if word.casefold() == surface.casefold() and word.lower() != surface.lower() and not any(
+            other.word.lower() == surface.lower() and _POINTER.fullmatch(other.meanings[0]) for other in entries):
+        return True  # unless the clicked word is the old or the Swiss spelling, such as daß or Strasse
+    if (surface if len(surface) > 1 else sentence).replace("ß", "").isupper():
+        return False  # everything is in capitals, so they say nothing
+    if word[1:] != word[1:].lower():
+        return True
+    # The first word of a sentence has a capital whatever it is.
+    starts = not re.search(r"[^\W_][^.!?…:]*$", sentence[:entry.start])
+    return word[:1].isupper() != surface[:1].isupper() and not (starts and surface[:1].isupper())
+
+
+def _compound(db, sentence, start, end):
+    """The longest known last word of a German compound whose first part is known too, as (span, forms, found)."""
+    kinds = ("n",) if sentence[start].isupper() else ("adj", "v")
+    tails = {cut: [(_normalize(sentence[cut:end], "de"), kind) for kind in kinds] for cut in range(start + 3, end - 2)
+             if cut > start + 3 or end - cut > 5}  # Endgegner is End and Gegner, but Discord is not Dis and Cord
+    found = _fetch(db, tails.values(), "de")
+    for cut, tail in tails.items():
+        if _matches(found, tail, "de"):
+            head = _normalize(sentence[start:cut], "de")
+            stems = (head, head + "en", head + "e", *(head.removesuffix(link) for link in ("s", "es", "n", "en", "er")))
+            heads = [(stem, kind) for stem in stems if len(stem) > 2 for kind in ("n", "adj", "v", "adv", "prep")]
+            if _matches(_fetch(db, [heads], "de"), heads, "de"):
+                return (cut, end), tail, found
 
 
 def _long_spans(db, text, starts, stop, language):
@@ -388,11 +533,11 @@ def _long_spans(db, text, starts, stop, language):
 
 def _matches(found, forms, language):
     rows = [
-        (rank, word, reading, meanings)
+        (rank - 10**6 * (_FIRST.get(language, {}).get(key) == (word, pos)), word, reading, meanings)
         for key, required in forms for word, reading, meanings, pos, rank in found.get(key, ())
         if not required or required in (tags := pos.split()) or any(tag.startswith(required + "-") for tag in tags)
     ]
-    if language in ("ja", "ko", "en"):  # an inflected form of a common verb beats a rare exact match
+    if language not in ("zh", "ru"):  # an inflected form of a common verb beats a rare exact match
         rows.sort(key=lambda row: row[0])
     return [row[1:] for row in rows]
 
@@ -455,6 +600,18 @@ class Dictionary:
                     spans = [token.span()]
                 candidates = [tuple(_forms(sentence[start:end], language)) for start, end in spans]
                 found = _fetch(db, candidates, language)
+                if language in _RANKED and not _matches(found, candidates[0], language):
+                    parts = _PART.finditer(sentence, *token.span())
+                    part = next((m for m in parts if m.start() <= index < m.end()), None)
+                    if part and part.span() != token.span():  # fazê-lo, Team-Mitglied
+                        spans = [part.span()]
+                        candidates = [tuple(_forms(part[0], language))]
+                        if language == "pt":
+                            candidates[0] += tuple(_pt_before_pronoun(part[0], sentence[part.end() + 1:token.end()]))
+                        found = _fetch(db, candidates, language)
+                    if language == "de" and part and not _matches(found, candidates[0], language) and \
+                            (compound := _compound(db, sentence, *part.span())):
+                        spans, candidates, found = [compound[0]], [compound[1]], compound[2]
         except (OSError, sqlite3.Error):
             return []
         result = {}
@@ -467,6 +624,8 @@ class Dictionary:
                    for (word, reading, _), (start, end, meanings) in result.items()]
         if language == "en":  # "was" is not WA and "ate" is not the goddess Ate, unless written so
             entries.sort(key=lambda e: e.word != e.word.lower() and e.word != sentence[e.start:e.end])
+        if language in _RANKED:
+            entries = sorted(entries, key=lambda e: _misfit(e, sentence, entries))
         return entries
 
     def readings(self, text, language) -> tuple:

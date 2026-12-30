@@ -9,7 +9,8 @@ from PyQt5.QtCore import QObject, pyqtSignal
 
 # Language packs add OneCore voices; the classic SAPI list only has the older desktop ones.
 ONECORE, CLASSIC = r"SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens", r"SOFTWARE\Microsoft\Speech\Voices\Tokens"
-LANGUAGE_IDS = {0x09: "en", 0x04: "zh", 0x11: "ja", 0x12: "ko", 0x19: "ru"}  # primary language of a Windows LCID
+LANGUAGE_IDS = {0x09: "en", 0x04: "zh", 0x11: "ja", 0x12: "ko", 0x19: "ru",
+                0x16: "pt", 0x07: "de"}  # primary language of a Windows LCID
 LONGEST = 500
 STEP = 50  # ms between checks for a newer request while a voice speaks
 FAILED = "Lingua could not read that aloud. Choose another voice on the Pronunciation page or add one in Windows."

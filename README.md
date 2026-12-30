@@ -3,6 +3,8 @@ A lightweight, open-source language immersion tool for Windows 11. Learn languag
 
 > Early version, still being tested. Automatic Discord names have not been tried with a real account yet.
 
+Languages: English, Chinese, Japanese, Korean, Russian, Portuguese and German, from any of them to any other.
+
 ## Install
 1. Run `Lingua-Setup.exe`. It needs Windows 11 and no administrator rights. Windows may warn about an unknown publisher, because the installer is not signed: choose **More info**, then **Run anyway**.
 2. Choose the app to listen to, the language being spoken and the language you want to read.

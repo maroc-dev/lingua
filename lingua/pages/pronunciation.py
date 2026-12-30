@@ -13,6 +13,8 @@ SAMPLES = {
     "ja": "すみません、駅までの行き方を教えてもらえますか？",
     "ko": "실례지만, 역까지 어떻게 가는지 알려 주시겠어요?",
     "ru": "Извините, не подскажете, как пройти к вокзалу?",
+    "pt": "Com licença, você sabe como eu chego à estação?",
+    "de": "Entschuldigung, können Sie mir sagen, wie ich zum Bahnhof komme?",
 }
 
 

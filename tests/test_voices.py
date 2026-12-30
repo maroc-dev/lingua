@@ -10,6 +10,7 @@ from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtWidgets import QApplication, QComboBox, QPushButton, QSlider
 
 from lingua import settings, voices
+from lingua.models import LANGUAGES
 from lingua.pages import pronunciation
 
 VOICES = [("token-ja", "Haruka", {"ja"}), ("token-ja2", "Ayumi", {"ja"}), ("token-en", "Zira", {"en"})]
@@ -158,6 +159,13 @@ def test_only_voices_microsoft_ships(monkeypatch):
                       "Nameless": {"Name": "Ivy", "Language": "409"}})
     assert names(found) == [("Haruka", ["ja"]), ("Zira", ["en"])]
     assert found[1][0] == "HKEY_LOCAL_MACHINE\\" + voices.CLASSIC + "\\Zira"
+
+
+def test_portuguese_and_german_voices_from_any_region(monkeypatch):
+    lcids = {"Maria": "416", "Helia": "816", "Hedda": "407", "Michael": "C07"}
+    found = registry(monkeypatch, {name: {"Name": name, "Language": lcid} for name, lcid in lcids.items()}, {})
+    assert names(found) == [("Maria", ["pt"]), ("Helia", ["pt"]), ("Hedda", ["de"]), ("Michael", ["de"])]
+    assert set(voices.LANGUAGE_IDS.values()) == set(pronunciation.SAMPLES) == set(LANGUAGES)
 
 
 @linux
@@ -319,7 +327,7 @@ def test_page_with_voices(qt, monkeypatch):
 def test_page_without_voices(qt, monkeypatch):
     view, *_ = page(qt, monkeypatch, [])
     assert not view.findChildren(QComboBox)
-    assert len([button for button in view.findChildren(QPushButton) if button.text() == "Open Speech settings"]) == 5
+    assert len([button for button in view.findChildren(QPushButton) if button.text() == "Open Speech settings"]) == len(LANGUAGES)
 
 
 @windows

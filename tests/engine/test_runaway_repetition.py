@@ -19,6 +19,11 @@ class RunawayRepetitionTest(unittest.TestCase):
         self.assertGreaterEqual(analysis.repeated_ngram_words, 2)
         self.assertTrue(is_runaway_repetition(text))
 
+    def test_words_with_accents_count_once(self):
+        self.assertEqual(analyze_repetition("não não não").word_count, 3)
+        self.assertFalse(is_runaway_repetition("Não, " * 12, 6))
+        self.assertTrue(is_runaway_repetition("o que é " * 30))
+
     def test_detects_repeated_phrase_with_punctuation(self):
         text = " ".join(["I heard two sets of footsteps, but"] * 25)
         self.assertTrue(is_runaway_repetition(text))

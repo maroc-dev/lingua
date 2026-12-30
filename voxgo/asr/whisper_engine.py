@@ -84,6 +84,10 @@ ASR_HALLUCINATION_PATTERNS = (
     "thanks for watching",
     "感谢观看",
     "谢谢观看",
+    "amara.org",
+    "untertitelung des zdf",
+    "untertitel im auftrag des zdf",
+    "редактор субтитров",
 )
 SHORT_ASR_FILLER_PATTERNS = {
     "uh",
@@ -100,6 +104,8 @@ SHORT_ASR_FILLER_PATTERNS = {
     "哦",
     "额",
 }
+# Real one-word answers that look like English fillers or noise.
+SHORT_WORDS = {"pt": {"é", "um"}, "de": {"er", "um"}}
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 LATIN_RE = re.compile(r"[a-zA-Z]")
 REPEAT_NORMALIZE_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -1488,13 +1494,15 @@ def _normalize_filter_language(value: str) -> str:
     return normalize_language_code(value)
 
 
-def _is_short_anomalous_transcript(text: str) -> bool:
+def _is_short_anomalous_transcript(text: str, language: str = "") -> bool:
     stripped = (text or "").strip()
     compact = normalize_transcript_for_repeat(stripped)
     if not compact:
         return True
 
     lowered = compact.casefold()
+    if lowered in SHORT_WORDS.get(language, ()):
+        return False
     if lowered in SHORT_ASR_FILLER_PATTERNS:
         return True
 
@@ -1566,7 +1574,7 @@ def should_drop_transcription_result(
         return f"global_asr_low_logprob_short avg_logprob={avg_logprob:.2f}"
     if is_likely_asr_hallucination(text):
         return "疑似 ASR 幻觉文本"
-    if _is_short_anomalous_transcript(text):
+    if _is_short_anomalous_transcript(text, _normalize_filter_language(expected_language)):
         return "疑似短异常文本"
 
     compact = normalize_transcript_for_repeat(text)

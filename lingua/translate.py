@@ -1,4 +1,5 @@
 """Offline translation shared by every source."""
+import re
 import threading
 from collections import OrderedDict
 
@@ -6,6 +7,11 @@ import ctranslate2
 import sentencepiece
 
 from lingua import models
+
+# Marian models pick their output language from a word in front of the text. Portuguese is Brazilian.
+TARGET_WORDS = {"opus-en-zh": ">>cmn_Hans<<", "opus-en-pt": ">>pt_br<<"}
+# Four letters before a full stop, so "Mr. Smith" and "z. B." stay in one piece.
+SENTENCE_END = re.compile(r"(?<=[?!])\s+|(?<=\w{4}\.)\s+")
 
 
 class Translator:
@@ -39,11 +45,10 @@ class Translator:
         key = key if key in models.options(source, target) else models.options(source, target)[0]
         with self._lock:
             engine, encode, decode, shared = self._engine(key)
-            tokens, prefix = encode.encode(text, out_type=str)[:250] + ["</s>"], None
-            if shared:
-                tokens, prefix = [f"__{source}__"] + tokens, [[f"__{target}__"]]
-            elif key == "opus-en-zh":
-                tokens = [">>cmn_Hans<<"] + tokens
-            best = engine.translate_batch([tokens], target_prefix=prefix, beam_size=2,
-                                          max_decoding_length=256)[0].hypotheses[0]
-        return decode.decode(best[1:] if shared else best).strip()
+            first = [f"__{source}__"] if shared else [TARGET_WORDS[key]] if key in TARGET_WORDS else []
+            # The OPUS models learned from single sentences and often leave one out when they get two.
+            sentences = SENTENCE_END.split(text.strip()) if key.startswith("opus-") else [text]
+            results = engine.translate_batch(
+                [first + encode.encode(sentence, out_type=str)[:250] + ["</s>"] for sentence in sentences],
+                target_prefix=[[f"__{target}__"]] if shared else None, beam_size=2, max_decoding_length=256)
+        return " ".join(decode.decode(result.hypotheses[0][1 if shared else 0:]).strip() for result in results).strip()

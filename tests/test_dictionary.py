@@ -220,6 +220,118 @@ def test_pronouns_keep_their_own_lemma(serve):
     assert Dictionary().lookup("학생입니다", 0, "ko")[0].word == "학생"
 
 
+def wiktionary(entries, forms):
+    """Entries are (word, pos, meanings, examples), forms are (form, word, grammar)."""
+    rows = [[word, "", pos, pos, 0, [{"content": [{"data": {"content": "glosses"}, "content": [
+        {"tag": "li", "content": [text, *[{"tag": "details", "content": {"data": {"content": "example-sentence"}}}
+                                          for _ in range(examples)]]} for text in meanings]}]}], 0, ""]
+            for word, pos, meanings, examples in entries]
+    rows += [[form, "", "non-lemma", "", 0, [[word, [grammar]]], 0, ""] for form, word, grammar in forms]
+    return archive({"term_bank_1.json": json.dumps(rows, indent=2, ensure_ascii=False)})
+
+
+def first(sentence, clicked, language):
+    entries = Dictionary().lookup(sentence, sentence.index(clicked), language)
+    return (entries[0].word, entries[0].meanings[0], sentence[entries[0].start:entries[0].end]) if entries else None
+
+
+def test_german_forms_capitals_and_compounds(serve):
+    models.download(serve("de", wiktionary([
+        ("Haus", "n", ["house"], 1), ("gehen", "v", ["to go", "to leave"], 5), ("der", "article", ["the"], 0),
+        ("dem", "article", ["dative of der: the"], 0), ("ihm", "pron", ["dative of er; him"], 0),
+        ("er", "pron", ["he"], 3), ("sein", "v", ["to be", "to exist"], 9), ("sein", "det", ["his"], 0),
+        ("sie", "pron", ["she"], 5),
+        ("Sie", "pron", ["you (polite)"], 1), ("Maß", "n", ["size"], 0), ("Masse", "n", ["mass"], 9),
+        ("Straße", "n", ["street"], 1), ("Strasse", "n", ["Swiss spelling of Straße"], 0),
+        ("dass", "conj", ["that"], 1), ("daß", "conj", ["Old spelling of dass"], 0), ("groß", "adj", ["big"], 1),
+        ("E-Mail", "n", ["e-mail"], 0), ("Mitglied", "n", ["member"], 0), ("Feuer", "n", ["fire"], 0),
+        ("Schwert", "n", ["sword"], 0), ("Cord", "n", ["corduroy"], 0), ("Dis", "n", ["D sharp"], 0),
+        ("Ende", "n", ["end"], 0),
+        ("frau", "pron", ["one, they"], 3), ("Frau", "n", ["woman"], 9), ("Essen", "n", ["meal"], 0),
+        ("essen", "v", ["to eat"], 9), ("Ware", "n", ["goods"], 9), ("heißen", "v", ["to be named"], 40),
+        ("heiß", "adj", ["hot"], 0),
+    ], [
+        ("Häuser", "Haus", "nominative plural"), ("gegangen", "gehen", "past participle"), ("ihm", "ich", "dative"),
+        ("dem", "der", "dative singular"), ("den", "das", "accusative"), ("den", "der", "accusative singular"),
+        ("ist", "sein", "third-person singular present"), ("seine", "sein", "nominative plural"),
+        ("Maße", "Maß", "plural"), ("größer", "groß", "comparative"), ("Schwerter", "Schwert", "plural"),
+        ("waren", "sein", "first-person plural preterite"), ("waren", "Ware", "plural"),
+        ("heiß", "heißen", "imperative"),
+        ("habe gegangen", "gehen", "past participle"),
+    ])))
+    for sentence, clicked, word, meaning in (
+            ("„Häuser“ und »Häuser«", "Häuser«", "Haus", "house"), ("Er ist gegangen.", "gegangen", "gehen", "to go"),
+            ("mit ihm", "ihm", "ihm", "dative of er; him"), ("Ich sehe den Mann", "den", "der", "the"),
+            ("Das ist seine Frau", "ist", "sein", "to be"), ("Das ist seine Frau", "seine", "sein", "his"),
+            ("Das ist seine Frau", "Frau", "Frau", "woman"), ("Ich sehe Sie", "Sie", "Sie", "you (polite)"),
+            ("Ich sehe sie", "sie", "sie", "she"), ("Sie kommt", "Sie", "sie", "she"),
+            ("die Maße", "Maße", "Maß", "size"), ("die Masse", "Masse", "Masse", "mass"),
+            ("die Strasse", "Strasse", "Straße", "street"), ("Ich hoffe, daß", "daß", "dass", "that"),
+            ("DAS IST GROß", "GROß", "groß", "big"), ("Es ist gro\u0308ßer", "gro", "groß", "big"),
+            ("eine E-Mail", "Mail", "E-Mail", "e-mail"), ("ein Team-Mitglied", "glied", "Mitglied", "member"),
+            ("das Essen", "Essen", "Essen", "meal"), ("Wir essen", "essen", "essen", "to eat"),
+            ("Wir waren da", "waren", "sein", "to be"), ("Es ist heiß", "heiß", "heiß", "hot")):
+        assert first(sentence, clicked, "de")[:2] == (word, meaning), (sentence, clicked)
+    assert [entry.word for entry in Dictionary().lookup("mit ihm", 4, "de")] == ["ihm"]
+    assert first("Zwei Feuerschwerter!", "Feuer", "de") == ("Schwert", "sword", "schwerter")
+    assert first("Der Endmitglied", "End", "de")[0] == "Mitglied"
+    assert first("Er ist auf Discord", "Discord", "de") is None and first("Blahschwert", "Blah", "de") is None
+
+
+def test_portuguese_forms_and_pronouns(serve):
+    models.download(serve("pt", wiktionary([
+        ("fazer", "v", ["to make", "to do"], 9), ("fizeram", "v", ["third-person plural preterite of fazer"], 0),
+        ("ir", "v", ["to go"], 9), ("vamos", "v", ["let's"], 0), ("bonito", "adj", ["pretty"], 1),
+        ("no", "contraction", ["Contraction of em o (“in the”)."], 1), ("mandatório", "adj", ["mandatory"], 0),
+        ("pelo", "n", ["hair"], 0), ("pelo", "contraction", ["Contraction of por o; by the"], 1),
+        ("comigo", "adv", ["with me"], 0), ("era", "n", ["era", "age"], 0), ("ser", "v", ["to be", "to exist"], 20),
+        ("parte", "n", ["part"], 2), ("partir", "v", ["to leave"], 9), ("fora", "adv", ["outside"], 2),
+        ("a", "prep", ["to"], 9), ("o", "article", ["the"], 1), ("lo", "pron", ["him, it"], 0),
+        ("pôr", "v", ["to put"], 1),
+        ("nós m pl or f pl by sense", "pron", ["we"], 1), ("nó", "n", ["knot"], 9), ("como", "adv", ["how"], 0),
+        ("Como", "name", ["a city"], 0), ("morto", "adj", ["dead"], 0), ("matar", "v", ["to kill"], 30),
+    ], [
+        ("fizeram", "fazer", "third-person plural preterite"), ("vamos", "ir", "first-person plural present"),
+        ("bonitas", "bonito", "feminine plural"), ("no", "mandatório", "comparative"), ("a", "o", "feminine singular"),
+        ("era", "ser", "third-person singular imperfect indicative"), ("parte", "partir", "present"),
+        ("fora", "ser", "third-person singular pluperfect indicative"), ("nós", "nó", "plural"),
+        ("nos", "nós m pl or f pl by sense", "accusative"), ("vamos", "ir", "first-person plural present"),
+        ("morto", "matar", "past participle"),
+    ])))
+    for sentence, clicked, word, meaning in (
+            ("Eles fizeram isso", "fizeram", "fazer", "to make"), ("Vamos!", "Vamos", "ir", "to go"),
+            ("«bonitas»", "bonitas", "bonito", "pretty"), ("no mar", "no", "no", "Contraction of em o (“in the”)."),
+            ("pelo mar", "pelo", "pelo", "Contraction of por o; by the"), ("vem comigo", "comigo", "comigo", "with me"),
+            ("era bom", "era", "ser", "to be"), ("uma parte", "parte", "parte", "part"),
+            ("lá fora", "fora", "fora", "outside"), ("a casa", "a", "o", "the"), ("Nós somos", "Nós", "nós", "we"),
+            ("ele nos viu", "nos", "nós", "we"),
+            ("Como vai?", "Como", "como", "how"), ("Ele está morto", "morto", "morto", "dead"),
+            ("NÃO É FAZÊ-LO", "FAZ", "fazer", "to make")):
+        assert first(sentence, clicked, "pt")[:2] == (word, meaning), (sentence, clicked)
+    assert [entry.word for entry in Dictionary().lookup("no mar", 0, "pt")] == ["no"]
+    assert first("Quero fazê-lo", "faz", "pt") == ("fazer", "to make", "fazê")
+    assert first("Quero fazê-lo", "lo", "pt") == ("lo", "him, it", "lo")
+    assert first("pô-lo", "pô", "pt")[0] == "pôr" and first("vamo-nos", "vamo", "pt")[0] == "ir"
+    assert first("faze\u0302-lo", "faz", "pt") == ("fazer", "to make", "faze\u0302")
+
+
+def test_narrower_senses_are_separated(serve):
+    narrower = {"tag": "ul", "content": [{"tag": "li", "content": "a home"}, {"tag": "li", "content": "a shop"}]}
+    glosses = {"data": {"content": "glosses"}, "content": [{"tag": "li", "content": ["house", narrower]}]}
+    nested = [["casa", "", "n", "n", 0, [{"content": [glosses]}], 0, ""]]
+    models.download(serve("pt", archive({"term_bank_1.json": json.dumps(nested, indent=2)})))
+    assert Dictionary().lookup("casa", 0, "pt")[0].meanings == ("house: a home; a shop",)
+
+
+def test_dictionary_converted_before_portuguese_still_works(serve):
+    target = models.download(serve("ru", yomitan("кошка", "кошку", "", "cat")))
+    with closing(sqlite3.connect(target / "dictionary.sqlite")) as db:
+        db.execute("ALTER TABLE aliases RENAME TO new")
+        db.execute("CREATE TABLE aliases AS SELECT form, word, pos FROM new")
+        db.commit()
+    assert models.installed("dictionary-ru") and Dictionary().lookup("кошку", 0, "ru")[0].word == "кошка"
+
+
 def test_damaged_rows_never_raise(serve):
     target = models.download(serve("ja", japanese()))
     with closing(sqlite3.connect(target / "dictionary.sqlite")) as db:

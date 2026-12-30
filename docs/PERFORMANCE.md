@@ -35,7 +35,19 @@ other, not as Windows numbers.
 
 Hidden overlays do not draw at all, as intended: hiding an overlay only hides it, its source keeps listening.
 
-## Windows 11
+## Windows
 
-Not measured yet. Run `python tools/measure_overlays.py` on Windows and paste the table here, with the processor and
-graphics of that PC.
+Measured on GitHub's Windows test machine: Windows Server 2025, build 26100 like Windows 11 24H2, 4 logical processors, no graphics card, Python 3.12.
+A gaming PC has more to spare. To measure yours, run `python tools/measure_overlays.py`.
+
+| Case | Processor | Memory | Repaints | Time per repaint |
+|---|---|---|---|---|
+| No overlay | 0.0% | 89 MB | 0 | – |
+| 1 overlay | 0.0% | 96 MB | 5 | 1.92 ms |
+| 2 overlays | 0.2% | 96 MB | 10 | 1.19 ms |
+| 4 overlays | 0.2% | 97 MB | 20 | 0.81 ms |
+| 4 hidden | 0.0% | 91 MB | 0 | – |
+| 4 in Edit mode | 0.2% | 98 MB | 20 | 0.75 ms |
+
+Listening and translating cost far more than drawing. With one source of continuous English speech, the installed app used 0.88 of one
+core and 336 MB on the same machine, and the first subtitle appeared 3.5 seconds after the sound started.

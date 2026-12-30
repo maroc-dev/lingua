@@ -20,6 +20,8 @@ SPEECH_LANGUAGES = {
     "ja": SpeechLanguage("日语", "Japanese", beta=True),
     "ko": SpeechLanguage("韩语", "Korean", beta=True),
     "ru": SpeechLanguage("俄语", "Russian", beta=True),
+    "pt": SpeechLanguage("葡萄牙语", "Portuguese", beta=True),
+    "de": SpeechLanguage("德语", "German", beta=True),
 }
 SPEECH_LANGUAGE_CODES = tuple(SPEECH_LANGUAGES)
 LANGUAGE_NAMES = {code: info.name_zh for code, info in SPEECH_LANGUAGES.items()}
@@ -29,10 +31,12 @@ LANGUAGE_ALIASES = {
     "jpn": "ja", "japanese": "ja", "日语": "ja",
     "kor": "ko", "korean": "ko", "韩语": "ko",
     "rus": "ru", "russian": "ru", "俄语": "ru",
+    "pt-br": "pt", "pt-pt": "pt", "por": "pt", "portuguese": "pt", "葡萄牙语": "pt",
+    "deu": "de", "ger": "de", "german": "de", "德语": "de",
 }
 OPPOSITE_LANGUAGE = {"en": "zh", "zh": "en"}  # Legacy bidirectional flow only.
-DEFAULT_TARGET_LANGUAGE = {**OPPOSITE_LANGUAGE, "ja": "zh", "ko": "zh", "ru": "zh"}
-NEW_SPEECH_LANGUAGES = ("ja", "ko", "ru")
+DEFAULT_TARGET_LANGUAGE = {**OPPOSITE_LANGUAGE, "ja": "zh", "ko": "zh", "ru": "zh", "pt": "zh", "de": "zh"}
+NEW_SPEECH_LANGUAGES = ("ja", "ko", "ru", "pt", "de")
 ONLINE_DIRECTIONS = frozenset(
     (source, target) for source in SPEECH_LANGUAGE_CODES
     for target in SPEECH_LANGUAGE_CODES if source != target
@@ -60,7 +64,7 @@ def normalize_language_flow(source: str, target: str):
 
 def translation_direction_error(provider: str, source: str, target: str) -> str:
     if provider not in {"local", "google", "openai_compatible"} or (source, target) not in ONLINE_DIRECTIONS:
-        return "[未翻译] 不支持此语言方向。Supported languages: English, Mandarin Chinese, Japanese, Korean and Russian; source and target must differ."
+        return "[未翻译] 不支持此语言方向。Supported languages: English, Mandarin Chinese, Japanese, Korean, Russian, Portuguese and German; source and target must differ."
     return ""
 
 
