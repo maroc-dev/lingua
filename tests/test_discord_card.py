@@ -101,7 +101,7 @@ def test_no_question_where_it_makes_no_sense(lingua, monkeypatch):
         say(lingua, status, True)
         set_up(lingua, monkeypatch, DISCORD)
     assert len(lingua.started) == 6 and not asked(lingua)
-    say(lingua, "Discord is off.", False)
+    say(lingua, "Not connected.", False)
     set_up(lingua, monkeypatch, DISCORD)
     assert asked(lingua)
 
@@ -154,7 +154,7 @@ def test_the_card_in_settings_keeps_an_id_from_the_window(lingua, monkeypatch):
     window.card.choice.click()
     window.card.client_id.setText("102")
     window.card.action.click()
-    say(lingua, "Discord is off.", False)
+    say(lingua, "Not connected.", False)
     in_settings.action.click()
     assert lingua.connected == ["102", "102"]
 

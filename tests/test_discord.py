@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from lingua import discord
+from lingua.engine import Engine
 from lingua.settings import Settings
 from voxgo.audio.process_loopback import process_identity
 
@@ -325,10 +326,10 @@ def test_an_account_that_is_no_tester_is_told_so(transport, built_in, own):
 
 
 @pytest.mark.parametrize("failure, status", [
-    ("closed", "Discord is not open. Open the desktop app, then connect again."),
+    ("closed", "Discord is not open. Open the desktop app and sign in, then connect again."),
     ("server", "Discord sent an answer Lingua does not know. Connect again. (unknown)"),
-    ("offline", "The connection to Discord broke off. Check that you are online, then connect again."),
-    ("breaks off", "The connection to Discord broke off. Check that you are online, then connect again."),
+    ("offline", "The connection to Discord broke off. Check that you are online and signed in to Discord, then connect again."),
+    ("breaks off", "The connection to Discord broke off. Check that you are online and signed in to Discord, then connect again."),
 ])
 def test_one_press_on_connect_asks_once_whatever_fails(transport, monkeypatch, failure, status):
     def post(*args, **kwargs):
@@ -405,7 +406,7 @@ def test_disconnect_deletes_only_linguas_pictures(transport, monkeypatch, tmp_pa
             await until(lambda: client.state()[0] == "Connected to Discord voice.")
             client._attempted.add("a" * 32)
             await close(client)
-            assert client.state()[0] == "Discord is off." and not client._attempted
+            assert client.state()[0] == "Not connected." and not client._attempted
 
     asyncio.run(scenario())
     assert sorted(folder.iterdir()) == sorted(other)
@@ -579,7 +580,7 @@ def test_saved_files_of_another_id_are_deleted_at_start(tmp_path, monkeypatch, c
     if worker := client._worker:
         worker.join(4)
     assert bool(tried) is discord._token_path().exists() is picture.exists() is kept
-    assert client.state()[0] == "Discord is off."
+    assert client.state()[0] == "Not connected."
 
 
 @pytest.mark.parametrize("answers, status", [
@@ -735,7 +736,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 start = end + 0.05  # nobody but the end of what they said
                 end = start + 0.05
                 await asyncio.sleep(0.1)
-                assert client.speaker(PROGRAM, start, end) is None
+                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
                 await asyncio.sleep(0.14)
 
                 start = time.monotonic()
@@ -746,7 +747,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 end = time.monotonic()
                 await server.speech("STOP", UNKNOWN)
                 await server.speech("STOP")
-                assert client.speaker(PROGRAM, start, end) is None
+                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
                 await asyncio.sleep(0.14)
 
                 start = time.monotonic()
@@ -756,13 +757,13 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")
                 await server.event("VOICE_STATE_DELETE", member(FIRST, "One"))
                 await server.sync()
-                assert client.speaker(PROGRAM, start, end) is None
+                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
                 server.channel, server.users = "602", [member(ME, "Local"), member(FIRST, "New alias")]
                 await server.event("VOICE_CHANNEL_SELECT", {"channel_id": "602", "guild_id": "701"})
                 await until(lambda: ("SPEAKING_STOP", "602") in server.subscriptions)
-                await server.sync()
+                await until(lambda: client.speaker(PROGRAM, start, end) is not None)  # it asks who is there after that
                 assert all(channel != "601" for _, channel in server.subscriptions)
-                assert client.speaker(PROGRAM, start, end) is None
+                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
 
                 await asyncio.sleep(0.14)
                 start = time.monotonic()
@@ -776,25 +777,36 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
     asyncio.run(scenario())
 
 
-def test_a_crowd_is_the_first_three_and_a_number(monkeypatch):
-    monkeypatch.setattr(discord.time, "monotonic", lambda: 100.0)
-    names = {str(i): (f"P{i}", "") for i in range(7)}
-    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={}, _speaking={},
-                             _history=[(str(i), 97 - i / 10, 99, True) for i in range(5)] + [("5", 90, 96.0, True)])
-    client._speaking["6"] = 99.9, True  # began just now, so not in this sentence
-    said = discord.Discord.speaker(client, "D", 96.05, 99.95)
-    assert said.name == "P4 + P3 + P2 + 2 more"
-    client._history = client._history[-2:]
-    assert discord.Discord.speaker(client, "D", 96.65, 99.95).name == "P4"
-    client._members["4"] = "", ""
-    assert discord.Discord.speaker(client, "D", 96.65, 99.95) is None
+def call(monkeypatch, *spoke, now=103.0, **more):
+    """Discord in a call: (who, began, stopped) for each time somebody spoke, with 100 as the start of the line."""
+    monkeypatch.setattr(discord.time, "monotonic", lambda: now)
+    names = {"a": ("Alice", ""), "b": ("Bob", ""), "c": ("Carol", ""), **{str(i): (f"P{i}", "") for i in range(7)}}
+    return SimpleNamespace(**{**dict(
+        _lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={},
+        _speaking={who: (100 + began, who != "?") for who, began, stopped in spoke if stopped is None},
+        _history=[(who, 100 + began, 100 + stopped, who != "?") for who, began, stopped in spoke if stopped]), **more})
+
+
+def who(client, start=100, end=101):
+    said = discord.Discord.speaker(client, "D", start, end)
+    return said and said.name
+
+
+def test_a_line_names_everybody_who_spoke_at_once(monkeypatch):
+    crowd = [(str(i), -i / 10, 2, ) for i in range(7)]
+    client = call(monkeypatch, *crowd)
+    assert who(client, 99, 102) == "P6 + P5 + P4 + P3 + P2 + P1 + P0"
+    assert len(discord.Discord.speaker(client, "D", 99, 102).people) == 7
+    client._members["3"] = "", ""
+    assert who(client, 99, 102) == "Unknown speaker"
 
 
 @pytest.mark.parametrize("spoke, name", [
     ([("a", 0, 1)], "Alice"),
-    ([("a", 0, 1), ("b", 1.01, 2)], "Alice"),  # Bob answers, and at most 110 ms of it can be in the line
-    ([("a", 0, 1), ("b", 0.91, 2)], None),  # or 210 ms, which is a word
-    ([("a", -1, 0.09), ("b", 0, 1)], None),
+    ([("a", 0, 1), ("b", 1.01, 2)], "Alice"),  # Bob answers
+    ([("a", 0, 1), ("b", 0.91, 2)], "Alice"),  # a little before Alice is done
+    ([("a", -1, 0.09), ("b", 0, 1)], "Bob"),
+    ([("a", 0, 1), ("b", 0.5, 2)], "Alice + Bob"),
     ([("a", 0, 0.42), ("b", 0.5, 1)], None),  # one after the other
     ([("a", 0.25, 0.46), ("b", 0.6, 1)], None),
     ([("a", 0, 0.55), ("b", 0.45, 1)], None),  # Discord ends a turn a little late
@@ -807,24 +819,52 @@ def test_a_crowd_is_the_first_three_and_a_number(monkeypatch):
     ([("a", 0, 1), ("?", 0.5, 1)], None),
 ])
 def test_only_who_surely_spoke_in_a_line_is_named(monkeypatch, spoke, name):
-    monkeypatch.setattr(discord.time, "monotonic", lambda: 103.0)
-    names = {"a": ("Alice", ""), "b": ("Bob", ""), "c": ("Carol", "")}
-    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={}, _speaking={},
-                             _history=[(who, 100 + began, 100 + stopped, who != "?") for who, began, stopped in spoke])
-    said = discord.Discord.speaker(client, "D", 100, 101)
-    assert (said and said.name) == name
+    client = call(monkeypatch, *spoke)
+    assert who(client) == (name or "Unknown speaker")
+    client._since = discord.math.inf  # no call any more
+    assert who(client) is None
 
 
-def test_no_name_while_a_start_in_the_line_can_still_be_a_noise(monkeypatch):
-    now = [101.0]
-    monkeypatch.setattr(discord.time, "monotonic", lambda: now[0])
-    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _avatars={}, _history=[],
-                             _members={"a": ("Alice", ""), "b": ("Bob", "")}, _speaking={"a": (99.0, True), "b": (100.85, True)})
-    assert discord.Discord.speaker(client, "D", 99, 100.98) is None
-    del client._speaking["b"]  # it was one, and Discord's connection forgets it
-    assert discord.Discord.speaker(client, "D", 99, 100.98).name == "Alice"
-    now[0], client._speaking["b"] = 101.5, (100.5, True)
-    assert discord.Discord.speaker(client, "D", 99, 100.98).name == "Alice + Bob"
+def test_who_only_just_began_takes_no_name_away(monkeypatch):
+    client = call(monkeypatch, ("a", -1, None), ("b", 0.85, None), now=101.0)
+    assert who(client, 99, 100.98) == "Alice"
+    client = call(monkeypatch, ("a", -1, None), ("b", 0.5, None), now=101.5)
+    assert who(client, 99, 100.98) == "Alice + Bob"
+
+
+@pytest.mark.parametrize("spoke, taken", [
+    ([("a", 0, 1), ("b", 1.2, 2)], [(1, 1.2)]),
+    ([("a", 0, 1), ("b", 0.6, 2)], [(1, 0.6)]),  # with a short overlap
+    ([("a", 0, 1), ("b", 1.2, 2), ("a", 2.1, 3)], [(1, 1.2), (2, 2.1)]),
+    ([("a", 0, 1), ("b", 0.9, None)], [(1, 0.9)]),  # and still talks
+    ([("a", 0, 1), ("a", 1.2, 2)], []),  # a breath
+    ([("a", 0, 1), ("a", 1.8, 2.5)], []),
+    ([("a", 0, 3), ("b", 1, 1.4)], []),  # says yes while Alice goes on
+    ([("a", 0, 3), ("b", 2.7, 3.2)], []),
+    ([("a", 0, 1), ("a", 1.2, 3), ("b", 0.9, 1.5)], []),
+    ([("a", 0, 2), ("b", 1, 3)], []),  # both at once
+    ([("a", 0, None), ("b", 1, None)], []),
+    ([("a", 0, 1), ("b", 1.1, 2), ("c", 0, 2.5)], []),  # Carol talks all the time
+])
+def test_when_somebody_takes_over(monkeypatch, spoke, taken):
+    client = call(monkeypatch, *spoke, now=103.5)
+    found = discord.Discord.turns(client, "D", 100, 103)
+    assert [(round(a - 100, 3), round(b - 100, 3)) for a, b in found] == taken
+    assert discord.Discord.turns(client, "other", 100, 103) == []
+
+
+@pytest.mark.parametrize("around, alone", [
+    ([], True), ([("b", 1.2, 2)], False), ([("b", 1.4, None)], False), ([("b", -1, -0.2)], False), ([("b", -3, -1.5)], True)])
+def test_no_word_of_the_next_person_is_taken_into_a_line(monkeypatch, around, alone):
+    client = call(monkeypatch, ("a", 0, 1), *around, now=101.8)
+    asks = SimpleNamespace(who=lambda source, *line: discord.Discord.speaker(client, "D", *line),
+                           turns=lambda source, *line: discord.Discord.turns(client, "D", *line))
+    line = SimpleNamespace(began=100.1, ended=100.9, tail=0.8)
+    sentence = SimpleNamespace(line=line, speaker=asks.who(None, line.began, line.ended))
+    assert sentence.speaker.name == "Alice"
+    assert Engine.alone(asks, SimpleNamespace(source=None), sentence) == alone
+    sentence.speaker = discord.UNKNOWN
+    assert Engine.alone(asks, SimpleNamespace(source=None), sentence)  # like a line without a name
 
 
 @pytest.mark.parametrize("bad_frame", [
@@ -857,7 +897,7 @@ def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_fram
                 else:
                     server.writer.close()
                 await until(lambda: server.connections == 2)
-                assert client.speaker(PROGRAM, start, end) is None
+                assert client.speaker(PROGRAM, start, end) in (None, discord.UNKNOWN)  # before and after it joins again
                 assert len(server.approvals) == 1
             finally:
                 await close(client)

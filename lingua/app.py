@@ -45,7 +45,8 @@ class App(QObject):
             self.settings.speech_model,
             lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
             self._read, (self.settings.speech_threads, self.settings.translation_threads), self.settings.check,
-            self.settings.graphics_card)
+            self.settings.graphics_card,
+            lambda source, start, end: self.discord.turns(source.path, start, end) if source.speakers else ())
         self.engine.use_game_first(self.settings.game_first)
         self.engine.by_word = self.settings.by_word
         self.editing = False

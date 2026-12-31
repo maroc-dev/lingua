@@ -36,7 +36,11 @@ _RETRY = 1
 _HISTORY = 60
 _NOISE = 0.2
 _SKEW = 0.12
-_NAMED = 3  # of the people who speak at the same time
+_BEFORE = 5  # seconds before a line in which the person before can have stopped
+_SHORT = 0.3  # seconds: a shorter pause does not end what somebody says, and a shorter sound takes over from nobody
+_OVER = 0.6  # seconds two people can talk at once while one takes over from the other
+_EDGE = 0.4  # seconds: less at the edge of a line is only the end or the start of what somebody said in another one
+_COVERED = 0.4  # of what somebody says in a line, from which on it counts as said at the same time as another one
 _CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
                    "SPEAKING_START", "SPEAKING_STOP")
 _PROGRAMS = ("discord.exe", "discordptb.exe", "discordcanary.exe")
@@ -59,7 +63,6 @@ class Speaker:
     id: str
     name: str
     avatar: str = ""  # an image file on this PC, "" if there is none
-    more = 0
 
     @property
     def people(self):
@@ -70,11 +73,13 @@ class Speaker:
 class Speakers:
     """People who spoke at the same time, the first to begin first."""
     people: tuple
-    more: int = 0  # how many others there were
 
     @property
     def name(self):
-        return " + ".join([person.name for person in self.people] + [f"{self.more} more"] * bool(self.more))
+        return " + ".join(person.name for person in self.people) or "Unknown speaker"
+
+
+UNKNOWN = Speakers(())  # somebody in the call, and nobody can tell who
 
 
 @dataclass(repr=False)
@@ -491,7 +496,7 @@ class Discord(QObject):
         super().__init__()
         self.settings = settings
         self._lock = threading.Lock()
-        self._status = "Discord is off."
+        self._status = "Not connected."
         self._worker = None
         self._task = None
         self._stop = False
@@ -581,7 +586,7 @@ class Discord(QObject):
         self.changed.emit()
 
     def _work(self, client_id, explicit):
-        status = "Discord is off."
+        status = "Not connected."
         invalid_token = denied = False
         try:
             asyncio.run(self._run(client_id, explicit))
@@ -694,8 +699,9 @@ class Discord(QObject):
                 except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
                     if token is None:
                         raise _Unfinished(
-                            "The connection to Discord broke off. Check that you are online, then connect again." if rpc
-                            else "Discord is not open. Open the desktop app, then connect again.") from None
+                            "The connection to Discord broke off. Check that you are online and signed in to Discord, "
+                            "then connect again." if rpc
+                            else "Discord is not open. Open the desktop app and sign in, then connect again.") from None
                     self._set_status("Waiting for Discord. Open the desktop app.")
                 finally:
                     self._reset_voice()
@@ -898,54 +904,70 @@ class Discord(QObject):
                 delay = self._history[0][2] + _HISTORY - now
                 self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
 
+    def turns(self, program, start, end):
+        """[(when one person stopped, when the next one began), ...] for everybody who took over between these
+        time.monotonic() moments. The second one can be a little earlier. A word or a laugh while another person goes on
+        takes nothing over, and neither do people who go on talking at the same time. See speaker() for the program."""
+        now, found, said = time.monotonic(), [], []
+        with self._lock:
+            if program.casefold() != self._program:
+                return found
+            bursts = [(began, stopped, user_id) for user_id, began, stopped, _ in self._history if stopped > start - _BEFORE]
+            bursts += [(began, math.inf, user_id) for user_id, (began, _) in self._speaking.items()]
+        for began, stopped, user_id in sorted(bursts):
+            last = next((one for one in reversed(said) if one[2] == user_id), None)
+            if last and began - last[1] < _SHORT:
+                last[1] = stopped
+            else:
+                said.append([began, stopped, user_id])
+        for i, (began, stopped, user_id) in enumerate(said[1:], 1):
+            _, ended, before = max(said[:i], key=lambda one: one[1])
+            if (before != user_id and ended - began <= _OVER and min(stopped, now) - max(ended, began) >= _SHORT
+                    and began <= end and ended > start - _SHORT):
+                found.append((ended, began))
+        return found
+
     def speaker(self, program, start, end):
-        """The Speaker, or the Speakers if more people spoke at the same time between these time.monotonic() moments. None
-        if nobody did, if they took turns, or if anything about it is uncertain.
+        """The Speaker, or the Speakers if more people spoke at the same time between these time.monotonic() moments.
+        UNKNOWN if they took turns, if one of them has no name, or if Discord told of nobody. None without a call.
 
         program: the path of the app the sound came from, since another Discord can be in another call.
         Called from the capture threads."""
         now = time.monotonic()
         with self._lock:
-            if program.casefold() != self._program:
+            if program.casefold() != self._program or self._since == math.inf:
                 return None
             if not max(self._since, now - _HISTORY) <= start - _SKEW < end <= now or start >= end:
-                return None
-            left, right = start - _SKEW, end + _SKEW
-            spans, longest = {}, {}  # when each one spoke inside, and the most it can have been if the clocks differ
-            unknown, new = set(), set()
+                return UNKNOWN
+            spans, sure, unknown = {}, set(), set()  # spans: when each one spoke inside
             for user_id, began, stopped, known in [
                     *self._history,
                     *((user_id, began, math.inf, known) for user_id, (began, known) in self._speaking.items())]:
-                possible = min(right, stopped) - max(left, began)
-                if possible > 0:
-                    longest[user_id] = longest.get(user_id, 0) + possible
-                    if min(end, stopped) > max(start, began):
-                        spans.setdefault(user_id, []).append((max(start, began), min(end, stopped)))
+                if min(end, stopped) > max(start, began):
+                    spans.setdefault(user_id, []).append((max(start, began), min(end, stopped)))
+                    if start <= began and stopped <= end:
+                        sure.add(user_id)
                     if not known:
                         unknown.add(user_id)
-                    if stopped == math.inf and now - began < _NOISE:
-                        new.add(user_id)  # this can still turn out to be a noise
-            # Whoever cannot have said a word in here does not count.
-            maybe = [user_id for user_id in longest if longest[user_id] >= _NOISE]
-            sure = [user_id for user_id in maybe if sum(b - a for a, b in spans.get(user_id, ())) >= _NOISE]
-            if len(maybe) == 1 and maybe[0] in spans:
-                sure = maybe  # a very short call, which nobody else can have made
-            if not sure or len(sure) < len(maybe) or not (unknown | new).isdisjoint(maybe) or not _together(spans, sure):
-                return None
-            sure.sort(key=lambda user_id: min(spans[user_id]))
+            sure |= {user_id for user_id in spans if _together(spans[user_id], spans[user_id]) >= min(_EDGE, (end - start) / 2)}
+            if not sure or not sure.isdisjoint(unknown) or not all(_at_once(spans, one, sure) for one in sure):
+                return UNKNOWN
             people = [Speaker(user_id, name, self._avatars.get(avatar, ""))
-                      for user_id in sure for name, avatar in [self._members.get(user_id, ("", ""))]]
+                      for user_id in sorted(sure, key=lambda user_id: min(spans[user_id]))
+                      for name, avatar in [self._members.get(user_id, ("", ""))]]
             if not all(person.name for person in people):
-                return None
-            return people[0] if len(people) == 1 else Speakers(tuple(people[:_NAMED]), len(people[_NAMED:]))
+                return UNKNOWN
+            return people[0] if len(people) == 1 else Speakers(tuple(people))
 
 
-def _together(spans, people):
-    """Whether they all spoke at the same time as another one of them, so nobody just had a turn before or after."""
-    joined, waiting = people[:1], people[1:]
-    for one in joined:
-        for other in list(waiting):
-            if sum(max(0, min(b, d) - max(a, c)) for a, b in spans[one] for c, d in spans[other]) >= _NOISE:
-                joined.append(other)
-                waiting.remove(other)
-    return not waiting
+def _together(some, others):
+    """The seconds in which both spoke."""
+    return sum(max(0, min(b, d) - max(a, c)) for a, b in some for c, d in others)
+
+
+def _at_once(spans, one, people):
+    """Whether one of them spoke at the same time as another one, or alone in the line."""
+    others = people - {one}
+    return not others or any(
+        _together(spans[one], spans[other]) >= _COVERED * min(_together(spans[who], spans[who]) for who in (one, other))
+        for other in others)

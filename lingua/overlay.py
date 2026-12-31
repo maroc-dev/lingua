@@ -21,6 +21,7 @@ from lingua.theme import font as _font
 HANDLE = 22
 SMALLEST = QSize(260, 116)
 PAD = 13
+NAMED = 3  # people beside the icon, the others are a number
 CARD = THEMES["dark"]
 EDGE = CARD["muted"]
 FAINT = 0.38  # how much of the colour of a word the line below it has
@@ -202,7 +203,7 @@ class Hint:
 class Header:
     y: int
     text: str
-    speaker: object
+    people: tuple  # those with a picture
     x: int
 
 
@@ -227,13 +228,14 @@ class Choice:
     whole: bool = False  # but none of a finished translation
 
 
-def _title(speaker, metrics, width):
-    """The names, shortened so that every one of them and the number of others stay visible."""
-    title = speaker.name
+def _title(people, metrics, width):
+    """The names of the first few, shortened so that every one of them and the number of others stay visible."""
+    names, others = [person.name for person in people[:NAMED]], len(people) - NAMED
+    more = f" + {others} more" if others > 0 else ""
+    title = " + ".join(names) + more
     for full in (f"{title} · Discord", title):
         if metrics.horizontalAdvance(full) <= width:
             return full
-    names, more = [person.name for person in speaker.people], f" + {speaker.more} more" if speaker.more else ""
     left = width - metrics.horizontalAdvance(" + " * (len(names) - 1) + more)
     for done, i in enumerate(sorted(range(len(names)), key=lambda i: metrics.horizontalAdvance(names[i]))):
         names[i] = metrics.elidedText(names[i], Qt.ElideRight, max(0, left // (len(names) - done)))
@@ -300,8 +302,7 @@ class CardLayout:
         self.origin = QPointF(self.card.topLeft() + QPoint(PAD, 0))
         self.clip = QRectF(self.card.adjusted(PAD, top, -PAD, -PAD))
         self.avatars = {person.avatar: _avatar(person.avatar, self.icon)
-                        for header in self.headers if header.speaker
-                        for person in header.speaker.people if person.avatar}
+                        for header in self.headers for person in header.people if person.avatar}
 
     def _wait(self, source, name, state, area, top):
         """The small card between two sentences, where the next one will appear."""
@@ -310,7 +311,7 @@ class CardLayout:
         if state != WAITING:
             said = metrics.elidedText(name, Qt.ElideRight, self.width - x - metrics.horizontalAdvance(said)) + said
         said = metrics.elidedText(said, Qt.ElideRight, self.width - x)
-        self.headers = [Header(top, said, None, x)]
+        self.headers = [Header(top, said, (), x)]
         self.card.setTop(area.bottom() + 1 - self.icon - 2 * PAD)
         width = min(area.width(), metrics.horizontalAdvance(said) + 1 + x + 2 * PAD)
         slack = area.width() - width
@@ -367,11 +368,12 @@ class CardLayout:
             original, translated = line.original, line.translated
             color = QColor(look.text_color if line.final else look.accent)
             if choice.header and (named or (i == 0 and not self.editing)):
-                x = self.icon + 8 + (self._next_to(len(speaker.people) - 1) + self.icon + 7 if speaker else 0)
+                people = speaker.people if speaker else ()
+                x = self.icon + 8 + (self._next_to(min(len(people), NAMED) - 1) + self.icon + 7 if people else 0)
                 metrics, width = QFontMetrics(self.header_font), max(0, self.width - x)
-                title = _title(speaker, metrics, width) if speaker else metrics.elidedText(
+                title = _title(people, metrics, width) if people else metrics.elidedText(
                     "Unknown speaker · Discord" if named else name, Qt.ElideRight, width)
-                self.headers.append(Header(y, title, speaker, x))
+                self.headers.append(Header(y, title, people[:NAMED], x))
                 y += self.icon + 5
             self.start = y
             words = (line.words, line.original_words) if look.show_words else ((), ())
@@ -423,7 +425,7 @@ class CardLayout:
 
     def parts(self):
         """Everything drawn on the card, by row, to find what an update changed."""
-        found = {(header.y, self.icon, header.text, header.speaker) for header in self.headers}
+        found = {(header.y, self.icon, header.text, header.people) for header in self.headers}
         for block in self.text:
             text, look = block.layout.text().encode("utf-16-le"), (block.layout.font().key(), block.color.name())
             for i, line in enumerate(block.lines(), block.first):
@@ -464,7 +466,7 @@ class CardLayout:
     def _paint_header(self, painter, picture, header):
         icon = self.icon
         painter.drawPixmap(QRect(0, header.y, icon, icon), picture)
-        for i, person in reversed(list(enumerate(header.speaker.people if header.speaker else ()))):  # the first on top
+        for i, person in reversed(list(enumerate(header.people))):  # the first on top
             avatar_rect = QRect(icon + 8 + self._next_to(i), header.y, icon, icon)
             avatar = self.avatars.get(person.avatar)
             if avatar is not None and not avatar.isNull():

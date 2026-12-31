@@ -53,13 +53,14 @@ class SourceCard(QFrame):
         self._menu.aboutToShow.connect(self._fill_menu)
         gear.setMenu(self._menu)
         self.bar = Meter(app.colors, f"Sound level of {source.name}")
-        self.said, self.below = Elided(), Elided(kind="second")
+        self.names, self.said, self.below = Elided(kind="muted"), Elided(), Elided(kind="second")
         who, middle, state, level = QVBoxLayout(), QVBoxLayout(), QVBoxLayout(), QHBoxLayout()
         for column in (who, middle, state):
             column.setSpacing(2)
             column.addStretch()
         who.addWidget(Elided(name, "name"))
         who.addWidget(Elided(f"{LANGUAGES[source.listen]} to {LANGUAGES[source.learn]}", "muted"))
+        middle.addWidget(self.names)
         middle.addWidget(self.said)
         middle.addWidget(self.below)
         level.setSpacing(8)
@@ -141,14 +142,16 @@ class SourceCard(QFrame):
         """A source that waits or failed says why, any other one shows its last subtitle."""
         live, colors = self.live, self.app.colors
         line = self.app.overlays[self.source.id].as_line(live) if live else self.line
-        text, language, original, size, marks = "", "en", "", 14, ()
+        text, language, original, names, size, marks = "", "en", "", "", 14, ()
         color, problem = colors["text"], self.state in (engine.WAITING, engine.FAILED)
         if problem:
             failed = self.state == engine.FAILED
             text, color = self.message if failed else waiting_for(self.source), colors["error" if failed else "second"]
         elif line:
             text, language = (line.translated, line.learn) if line.translated else (line.original, line.listen)
-            original = (f"{line.speaker}: " if line.speaker else "") + line.original if line.translated else ""
+            if " + " in line.speaker:  # a row of their own, or many names would leave no room for the words
+                names = line.speaker
+            original = (f"{line.speaker}: " if line.speaker and not names else "") + line.original if line.translated else ""
             size = 18 if language in theme.GLYPHS else 15  # their characters have many more strokes
             if live:
                 color = colors["ink"]
@@ -160,6 +163,8 @@ class SourceCard(QFrame):
             part.setFont(theme.font(pixels, code))
             part.setText(" ".join(words.split("\n")))
             part.setVisible(bool(words))
+        self.names.setText(names)
+        self.names.setVisible(bool(names))
         self.said.marks = marks
         if self.said.styleSheet() != f"color: {color}":  # styling is slow and live words come several times a second
             self.said.setStyleSheet(f"color: {color}")

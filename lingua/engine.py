@@ -126,11 +126,13 @@ class Session:
         # A game that needs every thread can hold the model up, so the sound waits as long as a finished sentence may.
         self.audio = AudioConfig(source_mode="process" if self.source.path else "system", process_path=self.source.path,
                                  sample_rate=44100, chunk_duration_ms=100, audio_queue_max_blocks=FORGET_SECONDS * 10)
+        def turns(start, end):
+            return self._engine.turns(self.source, start, end)
         self._listener = Listener(self._speech, self.source.listen, self._engine.numbers,
                                   lambda line: self._engine.hear(self, line),
-                                  lambda: self._engine.check.hears(self.language))
+                                  lambda: self._engine.check.hears(self.language), turns)
         self._late_listener = Listener(self._speech, self.source.listen, self._engine.numbers,
-                                       lambda line: self._engine.hear_late(self, line), lambda: False)
+                                       lambda line: self._engine.hear_late(self, line), lambda: False, turns)
 
     def start(self):
         self._thread.start()
@@ -501,11 +503,11 @@ class Engine(QObject):
     _ready = pyqtSignal(object, object)  # session, subtitle, from them as well
 
     def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {},
-                 threads=(2, 1), check="off", card=""):
+                 threads=(2, 1), check="off", card="", turns=lambda source, start, end: ()):
         super().__init__()
         self._ready.connect(self._deliver)
         self.state.connect(self._deliver_state)
-        self.who, self._read = who, read  # called from this engine's own threads
+        self.who, self.turns, self._read = who, turns, read  # called from this engine's own threads
         self._stopping = []
         self.speech_model, self.by_word = speech_model, True  # by_word: False shows only finished sentences
         self.sessions = {}
@@ -669,7 +671,8 @@ class Engine(QObject):
     def alone(self, session, sentence):
         """Whether all words around a sentence are of the same person. A sentence without a name can take any word."""
         line, name = sentence.line, sentence.speaker
-        return name is None or name == self.who(session.source, line.began - AROUND, line.ended + min(line.tail, AROUND))
+        around = session.source, line.began - AROUND, line.ended + min(line.tail, AROUND)
+        return not getattr(name, "people", name) or name == self.who(*around) and not self.turns(*around)
 
     def hear_late(self, session, line):
         """A sentence that is too old for the screen, but not for the history."""

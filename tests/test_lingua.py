@@ -14,6 +14,7 @@ from PyQt5.QtGui import QContextMenuEvent
 from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox
 
 from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, translate, window
+from lingua.discord import Speaker, Speakers
 from lingua.history import History
 from lingua.pages import dashboard
 from lingua.paths import asset
@@ -727,3 +728,32 @@ def test_every_press_of_the_shortcut_is_visible_and_start_shows_a_hidden_source(
     assert chat_box.isVisible() and len(told) == 1
     lingua.engine.status.emit(chat.id, engine.STOPPED, "")
     assert not chat_box.isVisible()
+
+
+def test_many_names_leave_the_words_their_place_on_the_dashboard(qt, monkeypatch):
+    monkeypatch.setattr(app.Engine, "start", lambda *_: None)
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Discord", "C:/Discord.exe")]))
+    lingua = app.App(qt)
+    source, card = lingua.settings.sources[0], lingua.window.dashboard.cards[lingua.settings.sources[0].id]
+    lingua.window.show()
+
+    def said(*names):
+        speaker = Speakers(tuple(Speaker(name, name) for name in names))
+        lingua.history.add("Discord", source, engine.Subtitle(source.id, "Yes", "はい", 1.0, speaker=speaker))
+        lingua.window._tick()
+        return card.names.text(), card.said.text(), card.below.text(), card.names.isHidden()
+    many = [f"Somebody {n}" for n in range(7)]
+    assert said("Alice") == ("", "はい", "Alice: Yes", True)
+    assert said(*many) == (" + ".join(many), "はい", "Yes", False) and card.height() == dashboard.HEIGHT
+    assert said() == ("", "はい", "Unknown speaker: Yes", True)
+    lingua.window.close()
+
+
+def test_the_engine_asks_discord_who_took_over_only_with_names_on(qt, monkeypatch):
+    monkeypatch.setattr(app.Engine, "start", lambda *_: None)
+    lingua, source = app.App(qt), settings.Source("Discord", "C:/Discord.exe")
+    lingua.discord = SimpleNamespace(turns=lambda *asked: [asked])
+    assert lingua.engine.turns(source, 1, 2) == [("C:/Discord.exe", 1, 2)]
+    source.speakers = False
+    assert not lingua.engine.turns(source, 1, 2)
+    lingua.window.close()

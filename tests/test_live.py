@@ -464,6 +464,49 @@ def test_words_of_the_next_person_never_stand_under_the_name_of_the_first(qt):
     assert shown[-1].translated == "ONE TWO THREE FOUR,"
 
 
+def taken_over(words, plan, turns, language="en"):
+    lines, speech = [], Speech(words)
+    listener = live.Listener(speech, language, itertools.count(1), lines.append, turns=lambda start, end: [
+        turn for turn in turns if turn[1] <= end and turn[0] > start])
+    listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    now = 0.0
+    for number, blocks in plan:
+        for _ in range(blocks):
+            now += 0.1
+            listener.hear(np.full(BLOCK, number / 50, np.float32), now)
+    return lines
+
+
+TALK = [(0, 3), (1, 3), (2, 3), (3, 3), (4, 3), (5, 3), (0, 10)]  # the words begin at 0.3, 0.6, 0.9, 1.2 and 1.5
+WORDS = [" we", " go", " home", " you", " stay"]
+
+
+@pytest.mark.parametrize("turns, expected", [
+    ([], ["we go home you stay"]),
+    ([(1.2, 1.2)], ["we go home", "you stay"]),
+    ([(1.3, 1.0)], ["we go home", "you stay"]),  # they overlap
+    ([(0.6, 0.6), (1.2, 1.2)], ["we", "go home", "you stay"]),
+    ([(0.3, 0.3)], ["we go home you stay"]),  # the first word is already of the next person
+])
+def test_who_takes_over_begins_a_new_line(turns, expected):
+    lines = taken_over(WORDS, TALK, [(a - live.LAG / 2, b - live.LAG / 2) for a, b in turns])
+    done = [line for line in lines if line.final]
+    assert [line.text for line in done] == expected
+    assert [line.number for line in done] == list(range(1, len(expected) + 1))
+    for line in done:  # what is done never changes again
+        assert lines.index(line) == max(i for i, one in enumerate(lines) if one.number == line.number)
+
+
+def test_a_new_person_begins_after_the_breath_and_never_inside_a_word():
+    text, times = " we go home you stay", []
+    for word, second in ((" we", 1), (" go", 1.3), (" home", 1.6), (" you", 2.3), (" stay", 2.6)):
+        times += [second] * len(word)
+    for middle in (1.75, 1.9, 2.1, 2.3):
+        assert text[live.handover(text, "en", times, middle):] == "you stay"
+    japanese = "家に帰るあなたは"
+    assert live.handover(japanese, "ja", [1, 1.1, 1.3, 1.4, 2, 2.1, 2.2, 2.3], 1.7) == 4
+
+
 def test_whole_sentences_show_once_and_with_their_translation(qt):
     lingua, asked, shown = engine.Engine("live"), [], []
     lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text) or text.upper())

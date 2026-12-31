@@ -1,7 +1,7 @@
 # Discord speaker names
 
-Lingua can put a name and avatar beside subtitles from the official Discord desktop app. If Lingua cannot identify one
-speaker confidently, the subtitle appears without a name.
+Lingua can put a name and avatar beside subtitles from the official Discord desktop app. If Lingua cannot tell who
+said a line, it says **Unknown speaker**.
 
 ## Connect
 
@@ -51,17 +51,24 @@ and redirect settings, then try **Connect** again. [Discord OAuth2](https://docs
 **Disconnect** stops the connection and deletes the saved tokens and avatars. If they belong to another application ID than
 the one in use, Lingua deletes them when it starts. See also [Privacy](../PRIVACY.md).
 
-## When a name is missing
+## Who gets a name
 
-Discord's voice events and Lingua's audio capture can reach Lingua at slightly different times. Lingua allows 120 ms on
-each edge of the audio segment and ignores completed speaking bursts under 200 ms. It leaves out your own speaking
-events because your microphone is outside the captured playback. It also leaves out names when a matching name is unknown,
-when somebody spoke so close to the edge of a segment that it is uncertain who said it, when people took turns within one
-segment, or when the segment crosses a channel or connection boundary. A person who was already speaking when Lingua connected may have
-no name until Discord sends their next speaking start.
+**Somebody takes over**: a new line begins with the words of the next person. Discord tells Lingua when each person starts
+and stops, and Lingua cuts at the nearest word. In calls mixed from recordings about nine of ten new lines began at the right word,
+and most others one word off. Two people can overlap for up to 0.6 seconds while one takes over. A short laugh or "yes" while
+the other person goes on starts no new line.
 
-People who talk at the same time share one subtitle, because Lingua hears the call as one sound. It then names the first
-three and how many more there were, such as "Alex + Sam + Mia + 4 more". Some of their words can be missing.
+**People talk at the same time**: they share one line, because Lingua hears the call as one sound. It names all of them, the
+first one first. The subtitle box has room for three and says how many more there were, such as "Alex + Sam + Mia + 4 more".
+The dashboard and the history name everybody. On the dashboard, point at names that do not fit. Some of their words can be missing.
+
+**Unknown speaker** means that Lingua cannot tell: people took turns within one line, Discord told of nobody, somebody has no
+name yet, or the line began before Lingua joined the voice channel. Whoever was already speaking at that moment stays unknown until they
+speak again. Less than 0.4 seconds at the edge of a line changes nothing about its name, and bursts under 0.2 seconds are
+ignored. Your own voice is left out, because your microphone is not part of the sound Lingua hears.
+
+New lines for new people need the live speech model. Whisper writes a whole piece of sound without the time of each word, so when
+people took turns within one piece, it says **Unknown speaker**.
 
 Lingua connects only to `Discord.exe`, `DiscordPTB.exe` or `DiscordCanary.exe`, and only a source that listens to the
 connected one gets names. With two of them open, that is the one Discord's local connection offers first, usually the one

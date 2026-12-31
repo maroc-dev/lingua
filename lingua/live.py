@@ -25,6 +25,7 @@ RENEW = 120  # seconds of speech without a pause after which the next stream beg
 WARM, LATEST = 5, 30  # seconds the next stream listens along: it writes the first words worse, and must agree by then
 SAME = 8  # characters both streams must have heard at the same moment before the next one takes over
 APART = 0.15  # seconds by which both streams can differ about when the same piece was said
+LAG = 0.2  # seconds from a word to the time the model gives it, and to Discord's event
 AROUND = 1  # second of sound on both sides of a sentence, since a model guesses wrong at a hard cut
 LONGEST = {"zh": 35, "ja": 40, "ko": 50}  # characters of a sentence that fill about two lines, others 90
 WORD = re.compile(r"\w\w")  # after "J. K." the name can still come
@@ -129,12 +130,23 @@ def cut(text, language, times, over=False):
     return max(ends, key=lambda at: times[min(at + 1, len(times) - 1)] - times[at - 1], default=0)
 
 
+def handover(text, language, times, middle):
+    """Where the first word of the next person begins, 0 if that is the first one of the text. It is the word nearest to
+    the middle of the change, and one after a breath rather than one without."""
+    def apart(at):
+        breath = times[at] - times[len(text[:at].rstrip()) - 1] if at else LAG  # a word about as near needs no new line
+        return abs(times[at] - middle - LAG) - breath
+    return min((at for at in range(len(text)) if not at or text[at - 1] == " " and text[:at].strip()
+                or language in ("zh", "ja") and not JOINED.match(text, at - 1)), key=apart)
+
+
 class Listener:
     """Finds the voice and the sentences in the sound of one source. say(Line) gets every change. keep() says whether
-    a final Line needs its sound."""
+    a final Line needs its sound. turns(start, end) says when somebody took over, see Discord.turns."""
 
-    def __init__(self, speech, language, numbers, say, keep=lambda: True):
+    def __init__(self, speech, language, numbers, say, keep=lambda: True, turns=lambda start, end: ()):
         self._speech, self._language, self._numbers, self._say, self._keep = speech, language, numbers, say, keep
+        self._turns = turns
         self._voice = webrtcvad.Vad(2)
         # Words that begin before the first moment or from the second one on belong to another listener.
         self.owns = float("-inf"), float("inf")
@@ -280,9 +292,21 @@ class Listener:
         return self._mine
 
     def _cut(self, over=False):
-        while end := cut(self._text, self._language, self._times, over):
+        while end := min(filter(None, (cut(self._text, self._language, self._times, over), self._taken_over())), default=0):
             self._show(self._text[:end], True)
             self._text, self._times = self._text[end:], self._times[end:]
+
+    def _taken_over(self):
+        """Where the first person who took over begins in the text, 0 if nobody did."""
+        if not self._times:
+            return 0
+        first, last = self._times[0], self._times[-1]
+        since = self._moment(last) - last
+        for stopped, began in self._turns(since + first, since + last):
+            middle = (stopped + began) / 2 - since
+            if last >= middle + LAG and (end := handover(self._text, self._language, self._times, middle)):
+                return end
+        return 0
 
     def _show(self, text, final):
         said = text.strip()
@@ -297,7 +321,7 @@ class Listener:
                     AROUND, self._length - last)
                 self._before = (self._before + text)[-60:]
             new = Line(line.number if line else next(self._numbers), said,
-                       line.began if line else self._moment(first), self._moment(last), final, *around)
+                       line.began if line else self._moment(first - LAG / 2), self._moment(last), final, *around)
             self._line = None if final else new
             self._say(new)
 

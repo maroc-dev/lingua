@@ -734,6 +734,8 @@ def test_boxes_that_grow_with_the_text_move_apart(qt, monkeypatch):
     lingua.tray.hide()
     _screens(monkeypatch, main)
     monkeypatch.setattr(overlay.Overlay, "screen", lambda self: main)
+    for source, place in zip(lingua.settings.sources, places):
+        source.place = place  # the real screen, with a name of its own, may have moved them
     lingua.layouts.arrange()
     assert _apart(lingua)
     before = [box.height() for box in lingua.overlays.values()]
