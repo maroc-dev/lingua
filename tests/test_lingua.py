@@ -391,7 +391,7 @@ def test_the_live_model_brings_room_for_a_second_sentence(qt, monkeypatch):
     assert lingua.settings.sources[0].look.lines == 1  # the user's own choice stays
 
 
-def test_dashboard_shows_what_a_source_is_doing(qt):
+def test_dashboard_shows_what_a_source_is_doing(qt, monkeypatch):
     fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
                            colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
                            identities=identity.Identities(),
@@ -402,6 +402,9 @@ def test_dashboard_shows_what_a_source_is_doing(qt):
     board.cards[key].show_level(-20)
     card = board.cards[key]
     assert card.status.text() == "Active" and card.start.isHidden() and card.bar.value() > 50
+    monkeypatch.setattr(dashboard.time, "monotonic", lambda: 7.0)
+    board.show_numbers()
+    board.show_numbers()  # twice in one step of the Windows clock
     board.rebuild()  # adding or hiding another source must not reset this one
     board.cards[key].show_level(-58)
     assert board.cards[key].status.text() == "Listening"

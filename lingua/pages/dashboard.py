@@ -156,7 +156,7 @@ class Dashboard(QWidget):
 
     def show_numbers(self):
         now = time.monotonic(), time.process_time()
-        if self._before:
+        if self._before and now[0] > self._before[0]:  # the Windows clock moves in steps of about 16 ms
             wall, used = now[0] - self._before[0], now[1] - self._before[1]
             self.values[0].setText(f"{100 * used / wall / os.cpu_count():.1f}%")  # the way Task Manager counts
         self._before = now
