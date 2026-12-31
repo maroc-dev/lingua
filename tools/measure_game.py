@@ -231,7 +231,7 @@ def spread(alone, turns):
 class Lingua:
     def __init__(self, speech, translation):
         self.process, self.shown = child("--role", "listen", "--speech", speech, "--translation", translation), []
-        self.usage = psutil.Process(self.process.pid)
+        self.usage, self.ended = psutil.Process(self.process.pid), False
         threading.Thread(target=self._read, daemon=True).start()
         self.usage.suspend()
 
@@ -242,6 +242,9 @@ class Lingua:
                 print(line, file=sys.stderr, flush=True)
                 os._exit(1)
             self.shown.append((rest[0], *map(float, rest[1:])))
+        if not self.ended:
+            print(f"Lingua ended by itself: {self.process.wait() & 0xFFFFFFFF:#x}", file=sys.stderr, flush=True)
+            os._exit(1)
 
     def order(self, count, talks, first=True):
         self.process.stdin.write(f"{count} {talks} {'first' if first else 'equal'}\n")
@@ -385,6 +388,7 @@ def main(options):
             print(f"| {name(*case)} | {statistics.mean(result['cores']):.2f} cores | {after(result)} |", flush=True)
         minutes(sizes[0], lingua)
         lingua.usage.resume()
+        lingua.ended = True
         lingua.process.kill()
         lingua.process.wait()
 
