@@ -34,6 +34,10 @@ class Subtitle:
     delay: float  # seconds from the end of the speech to this subtitle
     speaker: object = None  # a discord.Speaker
     readings: tuple = ()  # ((piece of the translation, reading), ...)
+    words: tuple = ()  # ((start, end), ...) of each word in the translation, only for languages without spaces
+    original_words: tuple = ()  # the same for the original
+    line: int = 0  # every update of one sentence has the same number, 0 is a sentence that never changes
+    final: bool = True  # False while the person is still talking
     at: float = field(default_factory=time.time)
 
 
@@ -161,7 +165,7 @@ class Engine(QObject):
     status = pyqtSignal(str, str, str)  # source id, state, message
     _translated = pyqtSignal(object, object)  # session, subtitle, from the translator thread
 
-    def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, text: ()):
+    def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {}):
         super().__init__()
         self._translated.connect(self._deliver)
         self.who, self._read = who, read  # called from this engine's own threads
@@ -216,12 +220,12 @@ class Engine(QObject):
                 continue
             try:
                 translated = self.translator.translate(text, source.listen, source.learn, source.model)
-                readings = self._read(source, translated)
+                extra = self._read(source, text, translated)
             except Exception as exc:
                 logger.exception("translation failed")
                 self.status.emit(source.id, FAILED, str(exc))
                 continue
-            self._translated.emit(session, Subtitle(source.id, text, translated, time.monotonic() - ended, speaker, readings))
+            self._translated.emit(session, Subtitle(source.id, text, translated, time.monotonic() - ended, speaker, **extra))
 
     def _deliver(self, session, subtitle):
         """Sources start and stop on this thread too, so words from the app before can never show under the new one."""

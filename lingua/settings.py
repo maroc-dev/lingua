@@ -27,6 +27,7 @@ class Look:
     seconds: float = 6.0
     show_original: bool = True
     show_reading: bool = False  # furigana or pinyin above the words
+    show_words: bool = True  # mark where each word ends, for languages without spaces
     font_family: str = ""  # empty means the Windows font
     align: str = "left"  # left, center or right
 
@@ -53,6 +54,7 @@ class Source:
     custom_icon: str = ""  # an image file
     locked: bool = False  # stays put in edit mode
     speakers: bool = True  # names from Discord, if connected
+    click_through: bool = True  # clicks reach the app below, except while moving subtitles
     look: Look = field(default_factory=Look)
     place: Place = field(default_factory=Place)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)

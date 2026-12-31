@@ -41,7 +41,7 @@ class App(QObject):
         self.engine = Engine(
             self.settings.speech_model,
             lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
-            lambda source, text: self.dictionary.readings(text, source.learn) if source.look.show_reading else ())
+            self._read)
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
@@ -115,8 +115,18 @@ class App(QObject):
         overlay.changed.connect(self.save_soon)
         overlay.changed.connect(self._show_names)  # the toolbar turns names on and off
         overlay.asked.connect(lambda what: self._overlay_asked(source, what))
-        overlay.word_clicked.connect(self.popup.show_word)
+        overlay.word_clicked.connect(lambda *clicked: self.popup.show_word(*clicked, source.id))
         overlay.set_editing(self.editing)
+
+    def _read(self, source, original, translated):
+        """What the dictionary adds to a subtitle. Called from the engine's threads."""
+        look, extra = source.look, {}
+        if look.show_reading:
+            extra["readings"] = self.dictionary.readings(translated, source.learn)
+        if look.show_words:
+            extra["words"] = self.dictionary.spans(translated, source.learn)
+            extra["original_words"] = self.dictionary.spans(original, source.listen)
+        return extra
 
     def _show_subtitle(self, subtitle):
         overlay = self.overlays.get(subtitle.source_id)
@@ -125,8 +135,9 @@ class App(QObject):
             if session and not session.paused:
                 self.identities.check(source)  # first, so an outdated website is gone before the words show
             overlay.add(subtitle)
-            # Not the website: it is only confirmed after the subtitle, and could be the previous one.
-            self.history.add(source.custom_name or app_name(source.path), source, subtitle)
+            if subtitle.final:
+                # Not the website: it is only confirmed after the subtitle, and could be the previous one.
+                self.history.add(source.custom_name or app_name(source.path), source, subtitle)
             self.window.dashboard.latency = subtitle.delay
 
     def _show_names(self):

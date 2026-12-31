@@ -699,7 +699,25 @@ def _ruby(surface, word, reading):
     return tuple(pieces)
 
 
+@dataclass(frozen=True)
+class Word:
+    """One word of a sentence, the way it is written there."""
+    text: str
+    start: int
+    end: int
+    reading: str = ""  # kana or pinyin
+    meaning: str = ""  # the shortest useful one, "" if the dictionary has none
+
+
 class Dictionary:
+    def words(self, text, language) -> tuple:
+        """Every Word of a sentence in its order, () if the language's dictionary is not there."""
+        return ()
+
+    def spans(self, text, language) -> tuple:
+        """((start, end), ...) of the words, only for languages without spaces. Called for every live update."""
+        return ()
+
     def _open(self, language):
         model = models.DICTIONARY[language]
         return _connect(models.folder(models.dictionary_key(language)), model.file.sha256)

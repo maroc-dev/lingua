@@ -413,7 +413,7 @@ def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):
 def test_words_from_the_previous_app_never_show_under_the_new_one(qt, monkeypatch):
     lingua, source, shown, done = engine.Engine(), settings.Source("Game"), [], threading.Event()
     monkeypatch.setattr(lingua.translator, "translate", lambda text, *_: text)
-    lingua._read = lambda *_: done.set() or ()
+    lingua._read = lambda *_: done.set() or {}
     lingua.subtitle.connect(lambda subtitle: shown.append(subtitle.translated))
     before, after = (SimpleNamespace(source=source, paused=False) for _ in range(2))
     lingua.sessions[source.id] = before

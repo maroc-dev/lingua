@@ -44,8 +44,9 @@ class WordPopup:
         card.grid.setColumnStretch(1, 1)
         self.language = ""
 
-    def show_word(self, sentence, index, language, where):
-        """Show the entries for a click at the given screen point."""
+    def show_word(self, sentence, index, language, where, source_id=""):
+        """Show the entries for a click at the given screen point. index -1: the sentence, but no word of it.
+        source_id: whose earlier subtitles to offer."""
         self.sentence, self.index, self.language, self.where = sentence, index, language, where
         self._lookup()
         self._render()
