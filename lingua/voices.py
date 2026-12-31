@@ -134,6 +134,9 @@ class Voices(QObject):
 
     def _speak(self, text, language):
         """False when no voice for the language could say it."""
+        if self._own:  # the last text can still be heard when its device started late
+            with suppress(OSError):
+                speakers.silence()
         if not text:
             return True
         found = dict(self.choices(language))

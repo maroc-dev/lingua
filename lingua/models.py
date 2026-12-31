@@ -345,7 +345,8 @@ DICTIONARY = {
     ),
 }
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # one download at a time
+_now = ""  # the title of the one that has the lock
 _CANNOT_SAVE = "Free some disk space or let Lingua write to its folder, then try again."
 _NOT_ON_SERVER = "The file is not on the server, so try again later or update Lingua."
 _NO_CONNECTION = "The download stopped, so check your internet connection and try again."
@@ -446,10 +447,19 @@ def remove(key):
         pass  # installed() still says yes
 
 
-def download(key, progress=lambda done, total: None, cancelled=lambda: False) -> Path:
-    """Blocking. The finished folder appears in one rename, so a partial download never counts."""
-    model, target = _model(key), folder(key)
-    with _lock:
+def download(key, progress=lambda done, total: None, cancelled=lambda: False, waiting=lambda title: None) -> Path:
+    """Blocking. The finished folder appears in one rename, so a partial download never counts.
+    waiting: told the title of the download that has to end first."""
+    global _now
+    model, target, told = _model(key), folder(key), None
+    while not _lock.acquire(timeout=0.1):
+        if cancelled():
+            raise Cancelled
+        if told != _now:
+            told = _now
+            waiting(told)
+    try:
+        _now = model.title
         if installed(key):
             return target
         try:
@@ -518,3 +528,5 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
             return target
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+    finally:
+        _lock.release()

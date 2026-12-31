@@ -150,14 +150,18 @@ class SourceDialog(QDialog):
         self.bar.show()
         self._job = Download(missing, self)
         self._job.progress.connect(self._progress)
+        self._job.waiting.connect(self._say)
         self._job.failed.connect(self._failed)
         self._job.done.connect(self._finish)
         self._job.start()
 
     def _progress(self, percent):
         self.bar.setValue(percent)
+        self._say(f"Downloading, {percent}%")
+
+    def _say(self, message):
         if self.cancel.isEnabled():
-            self.summary.setText(f"Downloading, {percent}%")
+            self.summary.setText(message)
 
     def _failed(self, message):
         self._job = None

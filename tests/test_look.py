@@ -360,7 +360,7 @@ def test_a_failure_shows_on_the_page_and_once_in_the_tray(qt, lingua, languages,
 def test_a_choice_that_is_not_downloaded_is_downloaded_first(qt, lingua, languages, monkeypatch):
     here = {"live"}
     monkeypatch.setattr(models, "installed", lambda key: key in here)
-    monkeypatch.setattr(models, "download", lambda key, progress, cancelled: here.add(key))
+    monkeypatch.setattr(models, "download", lambda key, *_: here.add(key))
     languages.pick("graphics")
     assert settings.load().check == "off" and languages.checks["graphics"].radio.isChecked()
     assert not languages._have.isEnabled()
@@ -427,6 +427,8 @@ def reopen(qt, lingua):
 def test_a_download_and_the_last_choice_outlive_the_controls_of_the_page(qt, lingua, languages, jobs):
     languages.pick("processor")
     reopen(qt, lingua)
+    jobs[0].waiting.emit("Waiting for the download of Kitten")
+    assert languages.checks["processor"].detail.text() == "Waiting for the download of Kitten"
     jobs[0].progress.emit(5)
     assert languages.checks["processor"].detail.text() == "Downloading, 5%" and languages.checks["processor"].radio.isChecked()
     languages.pick("off")

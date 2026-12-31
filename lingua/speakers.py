@@ -20,6 +20,7 @@ from lingua.translate import sentences
 
 RATE = 24000
 PAUSE = 0.15  # seconds between two sentences
+LATE = 5  # seconds that a sound may end later than its length says, because the device needed time to start
 LONGEST = 350  # sounds in one go, as Kitten was trained
 # installer/build_voices.py puts the libraries into build, the installer into the folder of the program
 LIBRARY = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[1] / "build")) / "voices"
@@ -231,6 +232,7 @@ MODELS = {"darian": Darian, "chotu": Chotu, "kitten": Kitten}
 
 
 _playing = threading.Lock()  # so nothing can start between the look at `cancelled` and the sound, or after silence()
+_sounding = None  # Windows reads from it, and does not say when it is done. Only the next sound or silence() ends that.
 
 
 def silence():
@@ -249,16 +251,21 @@ def as_wave(sound):
     return result.getvalue()
 
 
-def play(data):
-    """Starts a sound and returns at once. None stops it. It plays in this program only, so whole-PC capture leaves the
-    voice out like the rest of Lingua."""
+def play(data, wait=False):
+    """Starts a sound and returns at once. None stops it. With wait it leaves a sound that still plays alone, and returns
+    False. It plays in this program only, so whole-PC capture leaves the voice out like the rest of Lingua."""
+    global _sounding
     if not WINDOWS:
         raise OSError("voices need Windows")
     sound = ctypes.WinDLL("winmm").PlaySoundW
     sound.argtypes = (c_void_p, c_void_p, c_uint32)
-    # SND_ASYNC, SND_NODEFAULT and SND_MEMORY
-    if not sound(ctypes.cast(data, c_void_p) if data else None, None, 1 | 2 | 4 if data else 0) and data:
+    # SND_ASYNC, SND_NODEFAULT, SND_MEMORY and SND_NOSTOP
+    if sound(ctypes.cast(data, c_void_p) if data else None, None, (1 | 2 | 4 | (16 if wait else 0)) if data else 0):
+        _sounding = data
+        return True
+    if data and not wait:
         raise OSError("the sound could not be played")
+    return False
 
 
 class Speaker:
@@ -269,7 +276,7 @@ class Speaker:
     def __init__(self, voice, speed, cancelled=lambda: False):
         self._cancelled = cancelled
         key, _, self._voice = voice.partition(":")
-        self._speed, self._parts, self._until, self._data = speed, [], 0, None
+        self._speed, self._parts, self._until, self._ready = speed, [], 0, None
         if Speaker._loaded[0] != key:
             Speaker._loaded = None, None  # first, so two are never in memory
             Speaker._loaded = key, MODELS[key.partition("-")[0]](key)
@@ -277,6 +284,8 @@ class Speaker:
 
     @classmethod
     def forget(cls):
+        if _sounding:
+            silence()  # what was read aloud goes as well
         cls._loaded = None, None
 
     def speak(self, text):
@@ -285,19 +294,23 @@ class Speaker:
             raise OSError("this voice has no sound for the text")
 
     def _next(self):
-        """Says the next sentence that has a sound."""
-        while self._parts and not self._cancelled():
+        """Says the next sentence that has a sound, once the one before is over. False when there is none."""
+        while not self._ready and self._parts and not self._cancelled():
             sound = self._model.say(self._voice, self._parts.pop(0), self._speed)
             if len(sound):
-                data = as_wave(sound)
-                with _playing:
-                    if self._cancelled():  # calculating it took a while
-                        return False
-                    play(data)
-                self._data = data  # Windows reads from it until the sound is over
-                self._until = time.monotonic() + len(sound) / RATE + PAUSE
-                return True
-        return False
+                self._ready = as_wave(sound), len(sound) / RATE
+        if not self._ready:
+            return False
+        data, length = self._ready
+        with _playing:
+            if self._cancelled():  # calculating it took a while
+                return False
+            started = play(data, wait=time.monotonic() < self._until + LATE)
+        if started:
+            self._ready, self._until = None, time.monotonic() + length + PAUSE
+        else:
+            time.sleep(0.02)
+        return True
 
     def wait(self, ms):
         """True when everything was said."""

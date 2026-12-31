@@ -19,6 +19,7 @@ RANGES = {"font_size": (14, 48), "background_opacity": (0, 1), "lines": (1, 4), 
           "speech_threads": (1, THREADS), "translation_threads": (1, THREADS), "voice_rate": (0.5, 1.5),
           "x": (0, 1), "y": (0, 1), "width": (0, 1), "height": (0, 1)}
 unreadable = None  # the error, when settings.json is there but could not be read or set aside
+kept = ""  # the name a damaged settings.json was set aside under
 
 
 @dataclass
@@ -197,8 +198,8 @@ def settings_file():
 
 def load() -> Settings:
     """Never stops the start: anything wrong is dropped alone, and a damaged file is set aside under a name of its own."""
-    global unreadable
-    unreadable, path = None, settings_file()
+    global unreadable, kept
+    unreadable, kept, path = None, "", settings_file()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         result, ids = _build(Settings, data), set()
@@ -225,7 +226,9 @@ def load() -> Settings:
     except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
         try:
             backups = (path.with_suffix(".broken.json" if n == 1 else f".broken{n}.json") for n in itertools.count(1))
-            os.replace(path, next(backup for backup in backups if not backup.exists()))  # kept for repair, never deleted
+            backup = next(backup for backup in backups if not backup.exists())
+            os.replace(path, backup)  # kept for repair, never deleted
+            kept = backup.name
         except OSError as exc:
             unreadable = exc
     except OSError as exc:

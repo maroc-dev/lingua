@@ -23,7 +23,7 @@ class Languages(QWidget):
         super().__init__()
         self.app, self._open = app, False
         # The controls below are made again each time the page opens, so what goes on is kept here and not in them.
-        self._job, self._percent = None, 0  # the download that runs
+        self._job, self._state = None, ""  # the download that runs, and what it says
         self._wanted = {}  # "speech" or "check": the model chosen last, while it is not downloaded yet
         self._going = None  # the model being removed, and when to give up
         self._speech, self.checks, self._bars = {}, {}, {}
@@ -117,7 +117,7 @@ class Languages(QWidget):
     def _show_downloads(self):
         for key in self._wanted.values():
             (self._speech | self.checks)[key].say(
-                f"Downloading, {self._percent}%" if self._job and self._job.keys == [key] else "Downloads next")
+                self._state if self._job and self._job.keys == [key] else "Downloads next")
 
     def _threads(self):
         """The numbers count when the slider is let go, because the models load again for each one."""
@@ -209,14 +209,15 @@ class Languages(QWidget):
     def _download_next(self):
         if self._job or not self._wanted:
             return  # one at a time, and one that was cancelled ends first
-        self._job, self._percent = Download([next(iter(self._wanted.values()))], self), 0
-        self._job.progress.connect(self._progress)
+        self._job, self._state = Download([next(iter(self._wanted.values()))], self), "Downloading, 0%"
+        self._job.progress.connect(lambda percent: self._say(f"Downloading, {percent}%"))
+        self._job.waiting.connect(self._say)
         self._job.done.connect(self._downloaded)
         self._job.failed.connect(self._failed)
         self._job.start()
 
-    def _progress(self, percent):
-        self._percent = percent
+    def _say(self, message):
+        self._state = message
         self._show_downloads()
 
     def _ended(self):

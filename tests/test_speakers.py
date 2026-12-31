@@ -28,7 +28,7 @@ def data(tmp_path, monkeypatch):
 @pytest.fixture
 def played(monkeypatch):
     result = []
-    monkeypatch.setattr(speakers, "play", result.append)
+    monkeypatch.setattr(speakers, "play", lambda data, wait=False: result.append(data) or True)
     return result
 
 
@@ -105,7 +105,7 @@ def test_a_voice_that_cannot_load_gives_way_to_the_next_one(played, model, monke
         raise OSError("damaged")
     monkeypatch.setattr(speakers, "usable", lambda key: key in ("darian", "chotu"))
     monkeypatch.setitem(speakers.MODELS, "chotu", fails)
-    monkeypatch.setattr(speakers, "play", lambda data: spoke.set())
+    monkeypatch.setattr(speakers, "play", lambda data, wait=False: data and spoke.set() or True)
     monkeypatch.setattr(voices, "installed", lambda: [])
     speech = voices.Voices(settings.Settings(voices={"en": "chotu:af_heart"}))
     speech.say("Hello.", "en")
@@ -138,6 +138,101 @@ def test_a_sound_that_was_cancelled_while_it_was_calculated_never_plays(played, 
     speech.close()
     speech._thread.join(5)
     assert not speech._thread.is_alive() and not any(played) and not failed and len(model.said) == 1
+
+
+class Device:
+    """Windows' PlaySound as Microsoft describes it, on a device that starts `late` seconds after the call."""
+    LENGTH = 0.2
+
+    def __init__(self, late):
+        self.late, self.log, self.alive, self.sounding, self.until = late, [], set(), None, 0
+        self.lock = threading.Lock()
+
+    def wave(self, sound):
+        device = self
+
+        class Data(bytes):
+            def __del__(self):
+                with device.lock:
+                    if device.sounding == self[-2:] and time.monotonic() < device.until:
+                        device.log.append("freed while it plays")
+                device.alive.discard(self[-2:])
+        data = Data(real_wave(sound))
+        self.alive.add(data[-2:])
+        return data
+
+    def __call__(self, data, _, flags):
+        with self.lock:
+            busy = time.monotonic() < self.until
+            if busy and flags & 0x10:  # SND_NOSTOP
+                return 0
+            if busy:
+                self.log.append("cut")
+            self.sounding, self.until = None, 0
+            if data:
+                assert flags & 7 == 7
+                self.sounding = speakers.ctypes.string_at(data.value + 44 + int(self.LENGTH * 48000) - 2, 2)
+                self.until = time.monotonic() + self.late + self.LENGTH
+                self.log.append(self.sounding[0])
+            return 1
+
+
+real_wave = speakers.as_wave
+
+
+@pytest.fixture
+def device(monkeypatch, model):
+    result, count = Device(0.4), iter(range(1, 100))
+    monkeypatch.setattr(speakers.MODELS["darian"], "say", lambda *_: np.full(
+        int(Device.LENGTH * speakers.RATE), (next(count) + 0.5) / 32767, np.float32))
+    monkeypatch.setattr(speakers, "as_wave", result.wave)
+    monkeypatch.setattr(speakers, "WINDOWS", True)
+    monkeypatch.setattr(speakers.ctypes, "WinDLL", lambda name: SimpleNamespace(PlaySoundW=result), raising=False)
+    monkeypatch.setattr(speakers, "usable", lambda key: key == "darian")
+    monkeypatch.setattr(voices, "installed", lambda: [])
+    return result
+
+
+def eventually(done):
+    until = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+
+
+def test_a_late_device_says_every_sentence_to_its_end_and_then_forgets_it(device, monkeypatch):
+    monkeypatch.setattr(voices, "IDLE", 0.7)
+    speech = voices.Voices(settings.Settings())
+    speech.say("One. Two.", "en")
+    eventually(lambda: len(device.log) == 2)
+    eventually(lambda: speakers.Speaker._loaded == (None, None))
+    eventually(lambda: not device.alive)
+    assert device.log == [1, 2]
+    speech.close()
+
+
+@pytest.mark.parametrize("stop", ["empty", "close"])
+def test_a_late_device_is_silent_at_once(device, stop):
+    speech = voices.Voices(settings.Settings())
+    speech.say("One.", "en")
+    eventually(lambda: device.log)
+    time.sleep(speakers.PAUSE + device.LENGTH + 0.1)  # it should be over by now, and it is not
+    assert device.sounding
+    speech.close() if stop == "close" else speech.say("", "en")
+    if stop == "empty":
+        eventually(lambda: not device.sounding)
+    assert not device.sounding and device.log == [1, "cut"]
+    eventually(lambda: not device.alive)
+    speech.close()
+
+
+def test_a_device_that_never_ends_does_not_stop_the_voice(device, monkeypatch):
+    monkeypatch.setattr(speakers, "LATE", 0.3)
+    device.late = 60
+    speech = voices.Voices(settings.Settings())
+    speech.say("One. Two.", "en")
+    eventually(lambda: device.log == [1, "cut", 2])
+    speech.close()
 
 
 @needs_darian
@@ -206,7 +301,7 @@ def test_a_voice_can_be_downloaded_and_the_one_in_use_asks_before_it_is_removed(
     qt = QApplication.instance() or QApplication(["test"])
     here, asked, answer = {"kitten-de"}, [], [QMessageBox.No]
     monkeypatch.setattr(models, "installed", lambda key: key in here)
-    monkeypatch.setattr(models, "download", lambda key, progress, cancelled: here.add(key))
+    monkeypatch.setattr(models, "download", lambda key, *_: here.add(key))
     monkeypatch.setattr(models, "remove", here.discard)
     monkeypatch.setattr(speakers, "usable", lambda key: key == "darian" or key in here)
     monkeypatch.setattr(voices, "installed", lambda: WINDOWS)

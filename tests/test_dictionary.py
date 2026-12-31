@@ -1066,8 +1066,15 @@ def test_dictionary_page_and_popup(serve):
     assert popup.download.text() == "Download Japanese dictionary"
     popup.hear_sentence.click()  # needs no dictionary
     assert spoken.pop() == ("学校", "ja") and popup.sentence_text.text() == "学校"
+    with models._lock:  # something else is being downloaded
+        popup.download.click()
+        assert "Downloading" in popup.status.text()
+        QTest.qWait(300)
+        assert "Waiting for the download" in popup.status.text() and "Waiting for" in page.rows["ja"][0].text()
+        page.rows["ja"][1].click()
+        QTest.qWait(300)
+        assert not popup.downloads.active and page.rows["ja"][1].text() == "Download"
     popup.download.click()
-    assert "Downloading" in popup.status.text()
     for _ in range(200):
         qt.processEvents()
         if not popup.downloads.active:

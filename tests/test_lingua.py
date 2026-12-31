@@ -153,6 +153,43 @@ def test_download_is_only_kept_when_it_matches(monkeypatch, data, sent, works):
     assert [item.name for item in (data / "models").iterdir()] == (["fake"] if works else [])
 
 
+def test_a_waiting_download_says_what_it_waits_for_and_can_be_cancelled_at_once(qt, monkeypatch):
+    going, go = threading.Event(), threading.Event()
+
+    class Slow(io.BytesIO):
+        def read(self, size=-1):
+            going.set()
+            go.wait(10)
+            return super().read(size)
+    good = models.File("model.bin", 4, hashlib.sha256(b"good").hexdigest())
+    for key in ("first", "second"):
+        monkeypatch.setitem(models.SPEECH, key, models.Model(key.title(), "", frozenset(), "a/b", "rev", "MIT", (good,)))
+    monkeypatch.setattr(models.urllib.request, "urlopen", lambda *_, **__: Slow(b"good"))
+    first = threading.Thread(target=models.download, args=("first",))
+    first.start()
+    try:
+        assert going.wait(5)
+        form = source_dialog.SourceDialog(settings.Settings())
+        monkeypatch.setattr(form, "_missing", lambda: ["second"])
+        form.go.click()
+
+        def until(done):
+            end = time.monotonic() + 3
+            while not done():
+                assert time.monotonic() < end
+                qt.processEvents()
+        until(lambda: form.summary.text() == "Waiting for the download of First")
+        form.cancel.click()
+        until(lambda: form.cancel.isEnabled() and not form._job)
+        form.go.click()  # and once more, to the end
+        until(lambda: form.summary.text() == "Waiting for the download of First")
+    finally:
+        go.set()
+        first.join(5)
+    until(lambda: form.result())
+    assert models.installed("first") and models.installed("second")
+
+
 def test_settings_survive_a_restart():
     saved = settings.Settings(ready=True, sources=[
         settings.Source("Game", "C:/game.exe", learn="ko"), settings.Source("Chat", listen="pt", learn="de")])
@@ -169,6 +206,17 @@ def test_wrong_values_are_ignored_and_a_broken_file_is_kept(data):
     file.write_text("{half a fi")
     assert settings.load() == settings.Settings()
     assert (data / "settings.broken.json").read_text() == "{half a fi"
+
+
+def test_a_damaged_settings_file_is_told_with_the_name_of_the_kept_one(qt, data, monkeypatch):
+    told = []
+    monkeypatch.setattr(app.QSystemTrayIcon, "showMessage", lambda icon, *message: told.append(message[:2]))
+    (data / "settings.broken.json").write_text("an older one")
+    (data / "settings.json").write_text("{half a fi")
+    app.App(qt).tray.hide()
+    assert len(told) == 1 and "could not be read" in told[0][0] and "settings.broken2.json" in told[0][1]
+    app.App(qt).tray.hide()
+    assert len(told) == 1  # the next start has nothing to tell
 
 
 def test_settings_load_never_stops_the_start(data, monkeypatch):

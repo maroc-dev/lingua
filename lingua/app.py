@@ -78,6 +78,10 @@ class App(QObject):
         if settings.unreadable:
             self.tray.showMessage("Your settings could not be read", "Lingua starts fresh and keeps the old file as it "
                                   f"is. Restart Lingua once it can be opened. {settings.unreadable}", QSystemTrayIcon.Warning)
+        elif settings.kept:
+            self.tray.showMessage("Your settings could not be read", "The file was damaged, so Lingua starts fresh. The old "
+                                  f"file is kept as {settings.kept} in {settings.settings_file().parent}.",
+                                  QSystemTrayIcon.Warning)
 
         self.hotkeys = Hotkeys(qt)
         self.set_hotkeys()

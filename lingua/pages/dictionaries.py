@@ -23,14 +23,18 @@ class DictionaryDownloads(QObject):
             return
         job = self.active[language] = Download([models.dictionary_key(language)], self)
         job.progress.connect(lambda percent: self._progress(language, percent))
+        job.waiting.connect(lambda message: self._say(language, message))
         job.done.connect(lambda: self._finish(language, ""))
         job.failed.connect(lambda message: self._finish(language, message))
         self._update(language, "Downloading, 0%")
         job.start()
 
     def _progress(self, language, percent):
+        self._say(language, "Preparing dictionary…" if percent == 99 else f"Downloading, {percent}%")
+
+    def _say(self, language, message):
         if self.status.get(language) != "Cancelling…":
-            self._update(language, "Preparing dictionary…" if percent == 99 else f"Downloading, {percent}%")
+            self._update(language, message)
 
     def _update(self, language, message):
         self.status[language] = message

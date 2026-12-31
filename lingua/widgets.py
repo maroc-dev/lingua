@@ -369,6 +369,7 @@ class ModelChoice(Row):
 class Download(QObject):
     """Fetches models in the background. A daemon thread, so quitting never waits for the network."""
     progress = pyqtSignal(int)  # percent
+    waiting = pyqtSignal(str)  # what for, as a text for the user
     failed = pyqtSignal(str)  # empty when cancelled
     done = pyqtSignal()
 
@@ -387,7 +388,8 @@ class Download(QObject):
         try:
             for key in self.keys:
                 models.download(key, lambda got, _: self.progress.emit(100 * (before + got) // total),
-                                lambda: self._cancelled)
+                                lambda: self._cancelled,
+                                lambda title: self.waiting.emit(f"Waiting for the download of {title}"))
                 before += models.size(key)
         except models.Cancelled:
             self.failed.emit("")

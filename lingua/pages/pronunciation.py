@@ -87,6 +87,7 @@ class Pronunciation(QWidget):
         self._job = Download([key], self)
         self.rebuild()
         self._job.progress.connect(lambda percent: self._rows[key].say(f"Downloading, {percent}%"))
+        self._job.waiting.connect(lambda message: self._rows[key].say(message))
         self._job.done.connect(lambda: self._downloaded(key))
         self._job.failed.connect(self._failed)
         self._job.start()

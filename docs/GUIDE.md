@@ -53,8 +53,8 @@ it off.
   mistakes](PERFORMANCE.md#what-hearing-each-sentence-again-brings) and is off by default, because it costs memory and speed. It runs
   on the processor (English, German, Portuguese, Russian) or on a graphics card from NVIDIA, AMD or Intel (every language). With
   two cards, choose the one your game does not use.
-- **Downloaded models** lists everything that takes space. Press **Remove** to free it. Lingua asks first if you are using the
-  model right now.
+- **Downloaded models** lists the speech and translation models on your PC. Press **Remove** to free the
+  space. Lingua asks first if you are using the model right now.
 - **Advanced** sets how many threads of the processor Lingua may use, and whether your game or the subtitles go first when the PC
   is fully busy.
 
