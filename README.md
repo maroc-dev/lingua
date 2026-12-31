@@ -9,7 +9,7 @@
 Lingua listens to any app on your PC and shows live translated subtitles on top of it.<br>
 Speech recognition, translation, dictionaries and voices all run on your own computer.
 
-[![Windows build](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml)
+[![Windows build](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml/badge.svg?branch=main&event=push)](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml?query=event%3Apush+branch%3Amain)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-F2CF63)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows-11-4A4D53)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-4A4D53)
@@ -52,7 +52,7 @@ light enough to stay on while you play.
 
 > [!IMPORTANT]
 > There is no release yet. Until then, open the newest successful
-> [Windows build](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml), sign in to GitHub, and download
+> [Windows build](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml?query=event%3Apush+branch%3Amain+is%3Asuccess), sign in to GitHub, and download
 > **Lingua-Setup** at the bottom of its page. Later versions will be under
 > [Releases](https://github.com/maroc-dev/lingua/releases).
 
@@ -194,8 +194,10 @@ Uninstall it in Windows. That removes the models and keeps your settings. [Priva
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. [Open an issue](https://github.com/maroc-dev/lingua/issues) to say what
-went wrong or what you miss, or read [Contributing](CONTRIBUTING.md) to work on the code.
+Bug reports, ideas and pull requests are welcome. [Open an issue](https://github.com/maroc-dev/lingua/issues/new/choose) to say
+what went wrong or what you miss. To work on Lingua, read [Contributing](CONTRIBUTING.md) and pick a
+[good first issue](https://github.com/maroc-dev/lingua/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Trying Lingua
+with your graphics card, your game or your first language helps as much as code.
 
 ## Credits and license
 

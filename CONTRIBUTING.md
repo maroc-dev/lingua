@@ -1,12 +1,16 @@
 # Contributing
 
-Thank you for helping. Bug reports and ideas are as welcome as code.
+Thank you for helping. Bug reports and ideas are as welcome as code. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+Looking for something to do? Start with a
+[good first issue](https://github.com/maroc-dev/lingua/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
 ## Report a problem
 
-[Open an issue](https://github.com/maroc-dev/lingua/issues) and say what you did, what you expected and what happened. Helpful too:
-the version of Lingua, the speech model, the languages, and your processor. Issues are public, so leave out private subtitles
-and names. The logs are in `%LOCALAPPDATA%\Lingua`. They hold no subtitles but can name your apps.
+[Open an issue](https://github.com/maroc-dev/lingua/issues/new/choose). The form asks for what helps. Issues are public, so leave
+out private subtitles and names. The logs are in `%LOCALAPPDATA%\Lingua`. They hold no subtitles but can name your apps.
+
+Report a security problem [in private](SECURITY.md).
 
 ## Run it
 
@@ -26,6 +30,20 @@ Two parts are made by scripts. Without them everything else works:
 
 Set the environment variable `LINGUA_DATA` to an empty folder to keep your own settings out of it.
 
+### Without Windows
+
+Lingua itself needs Windows, but most of the code and its tests do not: dictionaries, translation, numbers, layouts, settings and
+the documents. `requirements.txt` is only for Windows. On Linux, install the same libraries with [uv](https://docs.astral.sh/uv/):
+
+```
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -r pyproject.toml --extra dev
+QT_QPA_PLATFORM=offscreen python -m pytest
+```
+
+Tests that need Windows are skipped there. GitHub runs them for your pull request.
+
 ## Test it
 
 ```
@@ -33,8 +51,23 @@ ruff check .
 python -m pytest
 ```
 
-Most tests also run on Linux, where those that need Windows are skipped. GitHub runs all of them on Windows for every push, and then
-builds and tries the installer, see [windows.yml](.github/workflows/windows.yml).
+## From fork to merge
+
+1. For anything bigger than a small fix, open an issue first, so nobody works for nothing.
+2. Fork the repository, make a branch, and open a pull request to `main`.
+3. GitHub runs three checks, see [windows.yml](.github/workflows/windows.yml). For your first pull request a maintainer has to
+   start them. All three must be green:
+
+   | Check | What it does | Takes about |
+   |---|---|---|
+   | Lint | `ruff check .` | 1 minute |
+   | Tests and installer | All tests on Windows, then builds, installs, uses and removes Lingua | 12 minutes |
+   | Graphics card | Hears sentences again on a graphics card made of software | 3 minutes |
+
+4. A maintainer reads it, may ask for changes, and merges it.
+
+The page of the run has pictures of the installed app, and the installer to try. In a pull request from a fork it has no built-in
+Discord ID, so use [your own](docs/DISCORD.md) there.
 
 ## Find your way
 
@@ -62,3 +95,14 @@ builds and tries the installer, see [windows.yml](.github/workflows/windows.yml)
 - Name new models, data and libraries with their licence in [NOTICE.md](NOTICE.md).
 
 Contributions are licensed under the [GNU General Public License v3.0](LICENSE), like Lingua.
+
+## Make a release
+
+For maintainers:
+
+1. Change the version in `lingua/__init__.py` and `pyproject.toml` through a pull request.
+2. Tag the merged commit on `main` with `v` and that version, and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
+3. The three checks run again. When they are green, a draft with `Lingua-Setup.exe` appears under
+   [Releases](https://github.com/maroc-dev/lingua/releases). Only maintainers see it.
+4. Install that file and try it. Shorten the notes: Lingua shows the first 2,000 characters before an update, as plain text.
+5. Publish the draft. From then on Lingua offers it to everybody.

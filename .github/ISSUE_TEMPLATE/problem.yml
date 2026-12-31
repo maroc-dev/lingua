@@ -1,0 +1,39 @@
+name: Problem
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything here is public.** Leave out names, private subtitles and Discord IDs, also in pictures. Look through a log
+        before you paste it: it holds no subtitles, but can name your apps and folders.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: What you did first helps too.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Lingua
+      description: Windows shows it under Settings, Apps, Installed apps.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App or game that Lingua listened to
+      description: For a game, also whether it ran windowed, borderless or in full screen.
+  - type: input
+    id: speech
+    attributes:
+      label: Speech model and languages
+      placeholder: Nemotron Live, Japanese to English
+  - type: input
+    id: hardware
+    attributes:
+      label: Processor and graphics card
+      description: Task Manager shows both under Performance.

@@ -1,12 +1,35 @@
 name: Windows
-on: [push, workflow_dispatch]
+on:
+  pull_request:  # never pull_request_target, which would give code from a fork the secrets
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+# The rules of main ask for the first three jobs by name. None of them may need another: a skipped check counts as passed.
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Only ruff, with its version and hashes from requirements.txt.
+      - run: |
+          sed -n '/^ruff==/,/[^\\]$/p' requirements.txt > "$RUNNER_TEMP/ruff.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/ruff.txt"
+      - run: ruff check .
   build:
+    name: Tests and installer
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -18,11 +41,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --require-hashes -r requirements.txt
-      - run: ruff check .
       - run: python installer/fetch_whisper.py
       - run: python installer/build_voices.py
       # A virtual sound card, so the tests can play and record real audio.
-      - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
+      - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759 # main of 2026-12-29, 4 commits after v1.0.6
       - name: Let Windows keep a dump of a program that crashes
         run: |
           $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
@@ -32,7 +54,7 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           LINGUA_SOUND_TESTS: "1"
-      # Discord forbids application IDs in public code. Without the secret the installer has none.
+      # Discord forbids application IDs in public code. Without the secret, as for a fork, the installer has none.
       - name: Add Lingua's Discord application ID
         if: ${{ !cancelled() }}
         shell: python
@@ -87,27 +109,9 @@ jobs:
         with:
           name: screenshots
           path: screenshots
-  # Each on a machine where nothing else runs.
-  measure:
-    if: contains(github.event.head_commit.message, '[measure]')
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        run: [measure_overlays.py, measure_game.py models --sources 4, measure_game.py models --sources 1 --check processor]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - run: python -m pip install --require-hashes -r requirements.txt
-      - run: python tools/${{ matrix.run }}
   # A job of its own, so the files for the software graphics card never touch the machine that builds the installer.
   graphics:
+    name: Graphics card
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -160,3 +164,29 @@ jobs:
           New-ItemProperty HKLM:\SOFTWARE\Khronos\Vulkan\Drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
           "LINGUA_TINY_WHISPER=$downloads\ggml-tiny-q5_1.bin" >> $env:GITHUB_ENV
       - run: python -m pytest -q -rs tests/test_second.py tests/test_windows_second.py
+  # Only for a tag, and only a draft: a person publishes it. No code of the repository runs here, because this job may write.
+  release:
+    name: Draft release
+    needs: [lint, build, graphics]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Compare the tag with Lingua's version
+        run: |
+          version=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/lingua/__init__.py?ref=$GITHUB_SHA" |
+            sed -n 's/^VERSION = "\(.*\)"$/\1/p')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but lingua/__init__.py says $version."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Lingua-Setup
+      # lingua/update.py looks for exactly this file name.
+      - run: gh release create "$GITHUB_REF_NAME" Lingua-Setup.exe --draft --verify-tag --generate-notes --title "Lingua $GITHUB_REF_NAME"

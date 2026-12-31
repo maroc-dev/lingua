@@ -1,0 +1,17 @@
+name: Idea
+description: Something Lingua could do, or do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Everything here is public.** Leave out names and private subtitles, also in pictures."
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do that Lingua makes hard?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
