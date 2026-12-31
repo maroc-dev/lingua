@@ -50,16 +50,13 @@ light enough to stay on while you play.
 
 ## Install
 
-> [!IMPORTANT]
-> There is no release yet. Until then, open the newest successful
-> [Windows build](https://github.com/maroc-dev/lingua/actions/workflows/windows.yml?query=event%3Apush+branch%3Amain+is%3Asuccess), sign in to GitHub, and download
-> **Lingua-Setup** at the bottom of its page. Later versions will be under
-> [Releases](https://github.com/maroc-dev/lingua/releases).
-
 **You need:** Windows 11 and about 1 GB of free memory. No graphics card and no administrator rights.
 
-1. Run `Lingua-Setup.exe`.
+1. Download [Lingua-Setup.exe](https://github.com/maroc-dev/lingua/releases/latest/download/Lingua-Setup.exe) and run it.
 2. If Windows warns about an unknown publisher, choose **More info**, then **Run anyway**. The installer is not signed.
+
+Later versions come with one click on **Update**, or by themselves if you turn that on in **Settings**.
+All of them are under [Releases](https://github.com/maroc-dev/lingua/releases).
 
 ## Quick start
 
@@ -125,7 +122,7 @@ Sound becomes text on your PC. Subtitles stay in memory for five minutes and are
 | Connects to | When |
 |---|---|
 | Hugging Face, GitHub | You download a model, a voice or a dictionary |
-| GitHub | Once a day to look for a new version, and when you press **Update** |
+| GitHub | At the start and every six hours to look for a new version, and to download it when you press **Update** or allowed automatic updates |
 | A video website such as YouTube | A source plays it and its icon is missing |
 | Discord | Only if you connect it, for your permission and the pictures of the people who speak |
 

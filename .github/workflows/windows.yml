@@ -3,13 +3,12 @@ on:
   pull_request:  # never pull_request_target, which would give code from a fork the secrets
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}  # there, each merge gets its release
 # The rules of main ask for the first three jobs by name. None of them may need another: a skipped check counts as passed.
 jobs:
   lint:
@@ -32,6 +31,8 @@ jobs:
     name: Tests and installer
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +72,23 @@ jobs:
           if value:
               BUILT_IN.write_text(value, encoding="ascii")
           print("The installer gets Lingua's ID." if value else "No DISCORD_APP_ID secret, so the installer has no ID.")
+      # The number of the run makes every build newer than the ones before. It starts at 1 again if this file is renamed.
+      - name: Give this build its version
+        id: version
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import os, pathlib, re, sys
+          file = pathlib.Path("lingua/__init__.py")
+          text, found = re.subn(r'^VERSION = "(\d+\.\d+\.\d+)"$', rf'VERSION = "\1.{os.environ["GITHUB_RUN_NUMBER"]}"',
+                                file.read_text(encoding="utf-8"), flags=re.M)
+          if found != 1:
+              sys.exit("::error::lingua/__init__.py needs one line VERSION with three numbers.")
+          file.write_text(text, encoding="utf-8")
+          version = re.search(r'^VERSION = "(.+)"$', text, re.M)[1]
+          print("This is Lingua", version)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
       # A failed test does not stop the installer check, so one run shows everything. The run still fails.
       - run: pyinstaller --noconfirm installer/lingua.spec
         if: ${{ !cancelled() }}
@@ -164,11 +182,11 @@ jobs:
           New-ItemProperty HKLM:\SOFTWARE\Khronos\Vulkan\Drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
           "LINGUA_TINY_WHISPER=$downloads\ggml-tiny-q5_1.bin" >> $env:GITHUB_ENV
       - run: python -m pytest -q -rs tests/test_second.py tests/test_windows_second.py
-  # Only for a tag, and only a draft: a person publishes it. No code of the repository runs here, because this job may write.
+  # Every merge into main that changes what people get. No code of the repository runs here, because this job may write.
   release:
-    name: Draft release
+    name: Release
     needs: [lint, build, graphics]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -177,16 +195,33 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Compare the tag with Lingua's version
+      # Compared with the newest release, also a withdrawn one (a pre-release), so taking a bad change back is new too.
+      # GitHub lists 300 files at most. An older run that is started again has none, because the release is ahead of it.
+      - name: Look for changes that people get
+        id: look
         run: |
-          version=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/lingua/__init__.py?ref=$GITHUB_SHA" |
-            sed -n 's/^VERSION = "\(.*\)"$/\1/p')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but lingua/__init__.py says $version."
-            exit 1
+          new=true
+          last=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
+          if [ -n "$last" ]; then
+            new=$(gh api "repos/$GH_REPO/compare/$last...$GITHUB_SHA" --jq '
+              (.files | length >= 300) or any(.files[] | .filename, .previous_filename // empty;
+                test("^(docs|tests|tools|\\.github)/|^(README|CONTRIBUTING|CODE_OF_CONDUCT|PRIVACY|SECURITY)\\.md$|^(pyproject\\.toml|\\.gitignore)$") | not)')
           fi
+          echo "Last release: ${last:-none}. Something new for people: $new"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.look.outputs.new == 'true'
         with:
           name: Lingua-Setup
-      # lingua/update.py looks for exactly this file name.
-      - run: gh release create "$GITHUB_REF_NAME" Lingua-Setup.exe --draft --verify-tag --generate-notes --title "Lingua $GITHUB_REF_NAME"
+      # With a file, gh makes a draft, uploads and only then publishes, so nobody ever sees a release without its file.
+      # lingua/update.py looks for exactly this file name and at most four digits in each part of the version.
+      - name: Publish the release
+        if: steps.look.outputs.new == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if ! [[ $VERSION =~ ^[0-9]{1,4}(\.[0-9]{1,4}){3}$ ]]; then
+            echo "::error::The build has no usable version."
+            exit 1
+          fi
+          gh release create "v$VERSION" Lingua-Setup.exe --target "$GITHUB_SHA" --generate-notes --title "Lingua $VERSION"

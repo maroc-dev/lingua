@@ -3,8 +3,10 @@
 Run on a throwaway Windows machine with a sound card: python windows_e2e.py Lingua-Setup.exe screenshots
 """
 import ctypes
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -251,6 +253,24 @@ def main(setup, shots):
         assert installer.returncode == 0, f"the update failed with {installer.returncode}"
         find("Lingua").child_window(title_re="Start.*", control_type="Button", found_index=0).wait("exists", timeout=60)
         picture("7-updated")
+
+        step("an update that was prepared installs itself at the next start")
+        subprocess.run([EXE, "--quit"], check=True, timeout=30)
+        wait("Lingua ends", lambda: not running(), 30)
+        settings = json.loads((DATA / "settings.json").read_text(encoding="utf-8"))
+        (DATA / "settings.json").write_text(json.dumps({**settings, "auto_update": True}), encoding="utf-8")
+        ready, prepared = DATA / "update" / "ready.json", DATA / "update" / "Lingua-Setup.exe"
+        ready.parent.mkdir(exist_ok=True)
+        shutil.copyfile(setup, prepared)
+        ready.write_text(json.dumps({"version": "9999.0", "size": prepared.stat().st_size,
+                                     "sha256": hashlib.sha256(prepared.read_bytes()).hexdigest()}), encoding="utf-8")
+        log = EXE.with_name("unins000.dat")  # every installation writes it
+        written = log.stat().st_mtime
+        assert subprocess.run([EXE], timeout=60).returncode == 0  # it only starts the setup
+        wait("the setup ran and Lingua opens again", lambda: log.stat().st_mtime > written and running(), 180)
+        find("Lingua").child_window(title_re="Start.*", control_type="Button", found_index=0).wait("exists", timeout=60)
+        assert not ready.exists(), "the prepared update is still there, and would be installed at every start"
+        picture("8-updated-by-itself")
     except BaseException:
         picture("failure")
         raise
