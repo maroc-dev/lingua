@@ -1,14 +1,15 @@
 import hashlib
 import io
 import json
-import os
-import time
+import sys
+import urllib.error
 from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
-from lingua import REPOSITORY, app, update
+from lingua import REPOSITORY, app, settings, update
+from lingua.pages.settings import SettingsPage
 
 SETUP = b"MZ fake installer" * 1000
 URL = f"https://github.com/{REPOSITORY}/releases/download/v9.0.0/Lingua-Setup.exe"
@@ -24,6 +25,12 @@ def release(tag="v9.0.0", **extra):
 class Response(io.BytesIO):
     def geturl(self):
         return URL
+
+
+@pytest.fixture(scope="module", autouse=True)
+def qt():
+    """Without one, no timer runs."""
+    yield QApplication.instance() or QApplication(["test"])
 
 
 @pytest.fixture(autouse=True)
@@ -98,18 +105,17 @@ def test_no_update_is_silent(server):
     assert log == {"found": [], "progress": [], "failed": [], "quit": 0}
 
 
-def test_checks_at_most_once_a_day(monkeypatch, tmp_path):
+def test_looks_at_every_start_and_then_every_six_hours(monkeypatch):
     started = []
     monkeypatch.setattr(update.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
     monkeypatch.setattr(update.Update, "_check", lambda self: started.append(1))
-    item = update.Update()
-    item.check()
-    item.check()
-    assert started == [1]
-    day_ago = time.time() - update.DAY - 60
-    os.utime(tmp_path / "update-checked", (day_ago, day_ago))
-    item.check()
-    assert started == [1, 1]
+    for starts in (1, 2):  # nothing on the disk stops the second start from finding the same update again
+        item = update.Update()
+        item.check()
+        assert len(started) == starts
+    assert item._again.isActive() and item._again.interval() == 6 * 60 * 60 * 1000 and not item._calm.isActive()
+    item._again.timeout.emit()
+    assert len(started) == 3
 
 
 def test_install_verifies_and_starts_the_setup_silently(server, tmp_path):
@@ -122,18 +128,181 @@ def test_install_verifies_and_starts_the_setup_silently(server, tmp_path):
     assert open(path, "rb").read() == SETUP
 
 
-def test_every_start_removes_only_the_old_setup(monkeypatch, tmp_path):
-    monkeypatch.setattr(update.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
-    monkeypatch.setattr(update.Update, "_check", lambda self: None)
+@pytest.fixture
+def installed(tmp_path_factory, monkeypatch):
+    """The installed program, which has its uninstaller next to it. Threads run at once."""
+    folder = tmp_path_factory.mktemp("program")
+    (folder / "unins000.exe").touch()
+    monkeypatch.setattr(sys, "executable", str(folder / "Lingua.exe"))
+    monkeypatch.setattr(update.threading, "Thread",
+                        lambda target, args=(), **kw: SimpleNamespace(start=lambda: target(*args)))
+    return folder
+
+
+def automatic(server, may, answer=None):
+    server["answers"].update({update.API: json.dumps(answer or release()).encode(), URL: SETUP})
+    item = update.Update(may=lambda: may[0])
+    return item, caught(item)
+
+
+def a_minute_passes(item):
+    assert item._calm.isActive()
+    item._calm.stop()
+    item._calm.timeout.emit()
+
+
+def prepare(server):
+    settings.save(settings.Settings(auto_update=True))
+    item, _ = automatic(server, [True])
+    item.check()
+    a_minute_passes(item)
+    assert item.ready == "9.0.0"
+    return item
+
+
+def files(tmp_path):
+    return sorted(file.name for file in (tmp_path / "update").iterdir())
+
+
+def test_every_start_removes_only_the_old_setup(installed, tmp_path):
     folder = tmp_path / "update"
     folder.mkdir()
     (folder / "notes.txt").touch()
-    for _ in range(2):  # the second start is on the same day and asks nobody
-        (folder / "Lingua-Setup.exe").touch()
-        update.Update().check()
-        assert [file.name for file in folder.iterdir()] == ["notes.txt"]
+    (folder / "Lingua-Setup.exe").touch()
+    assert not update.install_ready() and files(tmp_path) == ["notes.txt"]
     (folder / "Lingua-Setup.exe").mkdir()  # cannot be removed, like a file in use
-    update.Update().check()
+    assert not update.install_ready()
+
+
+def test_nothing_is_downloaded_while_a_source_listens(installed, server):
+    may = [False]
+    item, log = automatic(server, may)
+    item.check()
+    assert log["found"] and not item._calm.isActive()
+    may[0] = True
+    item.go_on()
+    assert item._calm.isActive() and item._calm.interval() == 60_000 and URL not in server["asked"]  # not in a short pause
+    may[0] = False
+    item.go_on()
+    assert not item._calm.isActive()
+    may[0] = True
+    item.go_on()
+    a_minute_passes(item)
+    assert item.ready == "9.0.0" and not item._calm.isActive()
+    item.check()  # the same one again
+    item.go_on()
+    assert not item._calm.isActive() and server["asked"].count(URL) == 1
+    assert log["progress"] == [] and log["failed"] == [] and log["quit"] == 0
+
+
+def test_a_source_that_starts_stops_the_download_and_later_it_comes(installed, server, monkeypatch, tmp_path):
+    may, read = [True], []
+    item, _ = automatic(server, may)
+    item.check()
+
+    class Slow(Response):
+        def read(self, size=-1):
+            read.append(size)
+            may[0] = False
+            item.go_on()
+            return super().read(100)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update, "_open", lambda url: Slow(SETUP))
+        a_minute_passes(item)
+    assert len(read) == 1 and not item.ready and files(tmp_path) == [] and not item._calm.isActive()
+    may[0] = True
+    item.go_on()
+    a_minute_passes(item)
+    assert item.ready == "9.0.0" and files(tmp_path) == ["Lingua-Setup.exe", "ready.json"]
+
+
+def test_a_failed_background_download_is_silent_and_waits_for_the_next_check(installed, server, tmp_path):
+    item, log = automatic(server, [True])
+    server["answers"][URL] = b"tampered"
+    item.check()
+    a_minute_passes(item)
+    item.go_on()
+    assert not item.ready and files(tmp_path) == [] and log["failed"] == [] and not item._calm.isActive()
+    item.check()
+    assert item._calm.isActive() and item._calm.interval() == 0  # nobody listens yet, and soon somebody may
+
+
+def test_the_next_start_installs_it_once(installed, server, tmp_path):
+    prepare(server)
+    assert update.install_ready()
+    [[path, *flags]] = server["started"]
+    assert path == str(tmp_path / "update" / "Lingua-Setup.exe") and flags == ["/SILENT", "/NORESTART", "/UPDATE=yes"]
+    assert files(tmp_path) == ["Lingua-Setup.exe", "tried.json"]
+    # the setup failed, and this is the old Lingua again: it opens, and does not fetch the same one a second time
+    assert not update.install_ready() and len(server["started"]) == 1 and files(tmp_path) == ["tried.json"]
+    item, log = automatic(server, [True])
+    item.check()
+    assert log["found"] and not item._calm.isActive()
+    item, _ = automatic(server, [True], release("v9.0.1"))
+    item.check()
+    assert item._calm.isActive()
+
+
+@pytest.mark.parametrize("why", ["off", "older", "damaged", "shorter", "gone", "record", "locked", "setup"])
+def test_the_next_start_opens_lingua_when_something_is_wrong(installed, server, monkeypatch, tmp_path, why):
+    prepare(server)
+    setup, ready = tmp_path / "update" / "Lingua-Setup.exe", tmp_path / "update" / "ready.json"
+    if why == "off":
+        settings.save(settings.Settings())
+    elif why == "older":
+        monkeypatch.setattr(update, "VERSION", "9.0.0")
+    elif why == "damaged":
+        setup.write_bytes(b"tampered" + SETUP[8:])
+    elif why == "shorter":
+        setup.write_bytes(SETUP[:-1])
+    elif why == "gone":
+        setup.unlink()
+    elif why == "record":
+        ready.write_text('["not a record"]')
+    else:
+        def broken(*args):
+            raise OSError("no")
+        monkeypatch.setattr(*((update.os, "replace") if why == "locked" else (update.subprocess, "Popen")), broken)
+    assert not update.install_ready()
+    assert server["started"] == [] and not ready.exists() and not setup.exists()
+
+
+def test_source_code_never_updates_by_itself(installed, server, tmp_path):
+    prepare(server)
+    (installed / "unins000.exe").unlink()
+    assert not update.install_ready() and server["started"] == []
+    assert files(tmp_path) == ["Lingua-Setup.exe", "ready.json"]  # they belong to the installed one
+    item, log = automatic(server, [True], release("v9.0.1"))
+    item.check()
+    assert log["found"] and not item._calm.isActive()
+
+
+def test_a_prepared_update_starts_at_once_when_asked(installed, server, tmp_path):
+    item = prepare(server)
+    log = caught(item)
+    item.install()
+    assert len(server["started"]) == 1 and log["quit"] == 1 and server["asked"].count(URL) == 1
+    update._tried().unlink()
+    item = prepare(server)
+    (tmp_path / "update" / "Lingua-Setup.exe").write_bytes(b"damaged")
+    item.install()
+    assert len(server["started"]) == 2 and server["asked"].count(URL) == 3  # fetched again and verified
+
+
+@pytest.mark.parametrize("arguments, runs", [(["lingua"], True), (["lingua", "--quit"], False)])
+def test_only_the_first_lingua_installs(monkeypatch, arguments, runs):
+    """main() asks a Lingua that runs first. A second start and --quit end before the update."""
+    asked, installs = [], []
+    monkeypatch.setattr(app, "QApplication", lambda arguments: QApplication.instance())
+    monkeypatch.setattr(app, "App", lambda qt: pytest.fail("a window opened"))
+    monkeypatch.setattr(app, "install_ready", lambda: installs.append(1) or True)
+    monkeypatch.setattr(app.faulthandler, "enable", lambda file: file.close())
+    monkeypatch.setattr(app.logger, "configure", lambda **kw: None)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(app, "_ask_running", lambda name, message: asked.append(message) or len(asked) > 1)
+    assert app.main(arguments) == 0 and bool(installs) == runs
+    assert app.main(["lingua"]) == 0 and bool(installs) == runs and len(asked) == 2  # now one is running
 
 
 def test_the_download_is_always_this_repository_the_offered_tag_and_the_setup(server):
@@ -208,9 +377,77 @@ def test_only_https_to_github():
         update._Redirects().redirect_request(None, None, 302, "Found", {}, "https://example.org/Lingua-Setup.exe")
 
 
-def test_the_window_offers_the_update_and_asks_first(monkeypatch):
-    qt = QApplication.instance() or QApplication(["test"])
-    lingua = app.App(qt)
+@pytest.fixture
+def lingua(qt):
+    return app.App(qt)
+
+
+def test_the_button_in_settings_answers_in_words(lingua, server, monkeypatch):
+    monkeypatch.setattr(update.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
+    page = lingua.window.pages[SettingsPage]
+    said = page.version.detail
+
+    def answers(answer):
+        server["answers"][update.API] = answer
+        page.look.click()
+        assert page.look.isEnabled()
+        return said.text()
+    lingua.updates.check()  # the regular one says nothing
+    assert said.text() == ""
+    assert "could not be reached" in answers(None)
+    assert "up to date" in answers(json.dumps(release("v0.9.0")).encode())
+
+    def none_yet(url):
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(update, "_open", none_yet)
+        assert "up to date" in answers(None)
+    assert lingua.window.update_button.isHidden()
+    assert "9.0.0 is ready" in answers(json.dumps(release()).encode())
+    assert lingua.window.update_button.text() == "Update to 9.0.0"
+
+
+def test_the_window_shows_a_prepared_update_and_does_not_ask_again(lingua, monkeypatch):
+    button, updates, installed = lingua.window.update_button, lingua.updates, []
+    monkeypatch.setattr(updates, "install", lambda: installed.append(1))
+    monkeypatch.setattr(QMessageBox, "exec_", lambda box: pytest.fail("asked"))
+    updates.found.emit("9.0.0", "")
+    updates.ready = "9.0.0"
+    updates.prepared.emit()
+    assert button.text() == "Restart to update"
+    button.click()
+    assert installed == [1] and not button.isEnabled()
+
+
+def test_the_switch_allows_it_only_while_nobody_listens(lingua, monkeypatch):
+    page, may = lingua.window.pages[SettingsPage], lingua.updates._may
+    assert not page.automatic.isChecked() and not may()
+    page.automatic.click()
+    assert settings.load().auto_update and may()
+    lingua.engine.sessions["a"] = session = SimpleNamespace(paused=False)
+    lingua.updates._wanted = "9.0.0", {}, URL
+    lingua.engine.status.emit("a", "listening", "")
+    assert not may() and not lingua.updates._calm.isActive()
+    session.paused = True
+    lingua.engine.status.emit("a", "paused", "")
+    assert may() and lingua.updates._calm.isActive()
+    page.automatic.click()
+    assert not settings.load().auto_update and not lingua.updates._calm.isActive()
+    del lingua.engine.sessions["a"]
+
+
+def test_the_question_can_allow_it_from_now_on(lingua, monkeypatch):
+    monkeypatch.setattr(lingua.updates, "install", lambda: None)
+    answers = [QMessageBox.No, QMessageBox.Yes]
+    monkeypatch.setattr(QMessageBox, "exec_", lambda box: box.checkBox().setChecked(True) or answers.pop(0))
+    lingua.updates.found.emit("9.0.0", "")
+    lingua.window.update_button.click()
+    assert not lingua.settings.auto_update  # No is no
+    lingua.window.update_button.click()
+    assert settings.load().auto_update and lingua.window.pages[SettingsPage].automatic.isChecked()
+
+
+def test_the_window_offers_the_update_and_asks_first(lingua, monkeypatch):
     button, updates, installed, told = lingua.window.update_button, lingua.updates, [], []
     answers = [QMessageBox.No, QMessageBox.Yes]
     monkeypatch.setattr(QMessageBox, "exec_", lambda box: answers.pop(0))

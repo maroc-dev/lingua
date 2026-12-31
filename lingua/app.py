@@ -23,7 +23,7 @@ from lingua.layouts import Layouts
 from lingua.overlay import Overlay, to_place
 from lingua.paths import asset, data_dir
 from lingua.source_dialog import SourceDialog
-from lingua.update import Update
+from lingua.update import Update, install_ready
 from lingua.voices import Voices
 from lingua.window import ControlCenter
 from lingua.word_popup import WordPopup
@@ -55,7 +55,8 @@ class App(QObject):
             self._add_overlay(source)
         self.layouts = Layouts(self)
         self.identities.changed.connect(self._show_identity)
-        self.updates = Update(self)
+        self.updates = Update(self, lambda: self.settings.auto_update and all(
+            session.paused for session in self.engine.sessions.values()))
         self.updates.quit.connect(qt.quit)
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
@@ -167,6 +168,7 @@ class App(QObject):
 
     def _show_status(self, source_id, state, message):
         self._show_names()
+        self.updates.go_on()
         self.window.show_status(source_id, state, message)
         if state == STOPPED:
             self.identities.forget(source_id)
@@ -277,6 +279,11 @@ class App(QObject):
         self.settings.by_word = self.engine.by_word = on
         self.save()
 
+    def use_auto_update(self, on):
+        self.settings.auto_update = on
+        self.save()
+        self.updates.go_on()
+
     def use_theme(self, name):
         self.settings.theme = name
         self.save()
@@ -384,6 +391,8 @@ def main(arguments):
     faulthandler.enable(open(data_dir() / "crash.log", "a"))  # a crash in a library leaves no other trace
     # Without this, PyQt closes the whole app on any error in a button handler.
     sys.excepthook = lambda *error: logger.opt(exception=error).error("unexpected error")
+    if install_ready():
+        return 0
     apply_game_friendly_process_priority()
     app = App(qt)
 
