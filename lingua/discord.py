@@ -21,7 +21,7 @@ from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtGui import QImage
 
 from lingua.paths import asset, data_dir
-from voxgo.audio.process_loopback import process_identity
+from voxgo.audio.process_loopback import app_key, process_identity
 
 _HEADER = struct.Struct("<II")
 _MAX_FRAME = 1024 * 1024
@@ -508,6 +508,7 @@ class Discord(QObject):
         self._speaking = {}
         self._history = deque()
         self._since = math.inf
+        self._past = []  # calls that are over: (program, its _since, when it ended, what _said() told then)
         self._prune_timer = None
         self._program = ""  # the connected Discord
         self._sources = frozenset()  # see listen()
@@ -532,7 +533,7 @@ class Discord(QObject):
 
     def listen(self, programs):
         """The program paths of all sources that listen now and show names. Voice events only run for them."""
-        programs = frozenset(path.casefold() for path in programs)
+        programs = frozenset(map(app_key, programs))
         with self._lock:
             if programs == self._sources:
                 return
@@ -569,6 +570,7 @@ class Discord(QObject):
             self._stop = True
             self._forget = forget
             self._since = math.inf
+            self._past.clear()
             self._status = "Disconnecting…"
             if self._task:
                 with suppress(RuntimeError):
@@ -601,6 +603,7 @@ class Discord(QObject):
         finally:
             with self._lock:
                 self._task = None
+                self._past.clear()  # the timer that would do it ended with the loop
                 forget = self._forget or invalid_token
                 self._denied = denied
                 if not forget:
@@ -643,7 +646,7 @@ class Discord(QObject):
                     reader, writer, program = await _open_ipc(_PROGRAMS)
                     rpc = _RPC(reader, writer)
                     with self._lock:
-                        self._program = program.casefold()
+                        self._program = app_key(program)
                     async with asyncio.timeout(10):
                         await rpc.send(0, {"v": 1, "client_id": client_id})
                         ready = await rpc.receive()
@@ -748,7 +751,7 @@ class Discord(QObject):
                 path = await _avatar(http, user_id, avatar, self._attempted)
             if path:
                 with self._lock:
-                    if any(member[1] == avatar for member in self._members.values()):
+                    if avatar in self._pictured():
                         self._avatars[avatar] = path
 
         def dispatch(frame):
@@ -839,8 +842,25 @@ class Discord(QObject):
             self._reset_voice()
             cancel_avatars()
 
+    def _said(self, now=math.inf):
+        """(user id, start, end, Speaker or None) for each time somebody spoke in this call. now: the end for those who
+        still do."""
+        bursts = [*self._history, *((user_id, start, now, self._members.get(user_id, ("", "")) if known else ("", ""))
+                                    for user_id, (start, known) in self._speaking.items())]
+        return [(user_id, start, end, Speaker(user_id, name, self._avatars.get(avatar, "")) if name else None)
+                for user_id, start, end, (name, avatar) in bursts]
+
+    def _pictured(self):
+        """The avatars of who is here, and of who left but still has words in the history."""
+        return {avatar for _, avatar in (*self._members.values(), *(burst[3] for burst in self._history))}
+
     def _reset_voice(self):
+        """The call is over. What was said in it keeps its names until it is forgotten."""
         with self._lock:
+            now = time.monotonic()
+            if self._since < math.inf:  # never after _cancel
+                self._past.append((self._program, self._since, now,
+                                   [burst for burst in self._said(now) if burst[2] - burst[1] >= _NOISE]))
             self._since = math.inf
             self._members.clear()
             self._avatars.clear()
@@ -849,6 +869,7 @@ class Discord(QObject):
             if self._prune_timer:
                 self._prune_timer.cancel()
                 self._prune_timer = None
+            self._forget_later()
 
     def _voice_event(self, event, data, self_id):
         with self._lock:
@@ -870,12 +891,10 @@ class Discord(QObject):
                 if user_id != self_id:
                     if event == "VOICE_STATE_DELETE":
                         self._end_speech(user_id, now, missing_ok=True)
-                        old = self._members.pop(user_id, ("", ""))
+                        self._members.pop(user_id, None)
                     else:
-                        old = self._members.get(user_id, ("", ""))
                         self._members[user_id] = member
-                    if old[1] and all(value[1] != old[1] for value in self._members.values()):
-                        self._avatars.pop(old[1], None)
+                    self._drop_avatars()
             return None
 
     def _end_speech(self, user_id, now, missing_ok=False):
@@ -890,19 +909,37 @@ class Discord(QObject):
             return
         if len(self._history) >= 4096:
             self._since = max(self._since, self._history.popleft()[2])
-        self._history.append((user_id, start, now, known))
-        if self._prune_timer is None:
-            self._prune_timer = asyncio.get_running_loop().call_later(_HISTORY, self._prune)
+        self._history.append((user_id, start, now, self._members.get(user_id, ("", "")) if known else ("", "")))
+        self._forget_later()
+
+    def _drop_avatars(self):
+        pictured = self._pictured()
+        self._avatars = {avatar: path for avatar, path in self._avatars.items() if avatar in pictured}
+
+    def _forget_later(self):
+        """Look again when the oldest words are to be forgotten."""
+        ends = [self._history[0][2]] if self._history else []
+        ends += [end for *_, over, said in self._past for end in (over, *(burst[2] for burst in said))]
+        if ends and self._prune_timer is None:
+            delay = min(ends) + _HISTORY - time.monotonic()
+            self._prune_timer = asyncio.get_running_loop().call_later(max(0, delay), self._prune)
 
     def _prune(self):
         with self._lock:
-            now = time.monotonic()
-            while self._history and self._history[0][2] <= now - _HISTORY:
+            oldest = time.monotonic() - _HISTORY
+            while self._history and self._history[0][2] <= oldest:
                 self._history.popleft()
+            self._past = [(program, since, over, [burst for burst in said if burst[2] > oldest])
+                          for program, since, over, said in self._past if over > oldest]
+            self._drop_avatars()
             self._prune_timer = None
-            if self._history:
-                delay = self._history[0][2] + _HISTORY - now
-                self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
+            self._forget_later()
+
+    def _calls(self, program):
+        """(program, first moment known, end, _said()) of each call this app was in, the newest first."""
+        key = app_key(program)
+        return [call for call in ((self._program, self._since, math.inf, self._said()), *reversed(self._past))
+                if call[0] == key and call[1] < math.inf]
 
     def turns(self, program, start, end):
         """[(when one person stopped, when the next one began), ...] for everybody who took over between these
@@ -910,10 +947,8 @@ class Discord(QObject):
         takes nothing over, and neither do people who go on talking at the same time. See speaker() for the program."""
         now, found, said = time.monotonic(), [], []
         with self._lock:
-            if program.casefold() != self._program:
-                return found
-            bursts = [(began, stopped, user_id) for user_id, began, stopped, _ in self._history if stopped > start - _BEFORE]
-            bursts += [(began, math.inf, user_id) for user_id, (began, _) in self._speaking.items()]
+            bursts = [(began, stopped, user_id) for *_, words in self._calls(program)
+                      for user_id, began, stopped, _ in words if stopped > start - _BEFORE]
         for began, stopped, user_id in sorted(bursts):
             last = next((one for one in reversed(said) if one[2] == user_id), None)
             if last and began - last[1] < _SHORT:
@@ -930,34 +965,33 @@ class Discord(QObject):
     def speaker(self, program, start, end):
         """The Speaker, or the Speakers if more people spoke at the same time between these time.monotonic() moments.
         UNKNOWN if they took turns, if one of them has no name, or if Discord told of nobody. None without a call.
+        A line said before a call was over keeps the names of that call, and no other line gets them.
 
         program: the path of the app the sound came from, since another Discord can be in another call.
         Called from the capture threads."""
         now = time.monotonic()
         with self._lock:
-            if program.casefold() != self._program or self._since == math.inf:
-                return None
-            if not max(self._since, now - _HISTORY) <= start - _SKEW < end <= now or start >= end:
-                return UNKNOWN
-            spans, sure, unknown = {}, set(), set()  # spans: when each one spoke inside
-            for user_id, began, stopped, known in [
-                    *self._history,
-                    *((user_id, began, math.inf, known) for user_id, (began, known) in self._speaking.items())]:
-                if min(end, stopped) > max(start, began):
-                    spans.setdefault(user_id, []).append((max(start, began), min(end, stopped)))
-                    if start <= began and stopped <= end:
-                        sure.add(user_id)
-                    if not known:
-                        unknown.add(user_id)
-            sure |= {user_id for user_id in spans if _together(spans[user_id], spans[user_id]) >= min(_EDGE, (end - start) / 2)}
-            if not sure or not sure.isdisjoint(unknown) or not all(_at_once(spans, one, sure) for one in sure):
-                return UNKNOWN
-            people = [Speaker(user_id, name, self._avatars.get(avatar, ""))
-                      for user_id in sorted(sure, key=lambda user_id: min(spans[user_id]))
-                      for name, avatar in [self._members.get(user_id, ("", ""))]]
-            if not all(person.name for person in people):
-                return UNKNOWN
-            return people[0] if len(people) == 1 else Speakers(tuple(people))
+            calls = self._calls(program)
+        if all(over <= start for _, _, over, _ in calls):
+            return None
+        call = next((call for call in calls  # the last word can seem to end a little after the call
+                     if max(call[1], now - _HISTORY) <= start - _SKEW < end <= min(now, call[2] + _EDGE)), None)
+        spans, sure, people, unknown = {}, set(), {}, set()  # spans: when each one spoke inside
+        for user_id, began, stopped, person in (burst for one in calls for burst in one[3]):
+            if min(end, stopped) > max(start, began):
+                if not call or not call[1] <= stopped <= call[2]:  # in another call, or nobody knows who else spoke
+                    return UNKNOWN
+                spans.setdefault(user_id, []).append((max(start, began), min(end, stopped)))
+                people[user_id] = person
+                if start <= began and stopped <= end:
+                    sure.add(user_id)
+                if not person:
+                    unknown.add(user_id)
+        sure |= {user_id for user_id in spans if _together(spans[user_id], spans[user_id]) >= min(_EDGE, (end - start) / 2)}
+        if not sure or not sure.isdisjoint(unknown) or not all(_at_once(spans, one, sure) for one in sure):
+            return UNKNOWN
+        found = tuple(people[user_id] for user_id in sorted(sure, key=lambda user_id: min(spans[user_id])))
+        return found[0] if len(found) == 1 else Speakers(found)
 
 
 def _together(some, others):

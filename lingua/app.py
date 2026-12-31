@@ -216,6 +216,7 @@ class App(QObject):
             self._add_overlay(source)
             self.layouts.added(source)
         self.save()
+        self.layouts.arrange()  # a box that shows names now needs more height
         self.overlays[source.id].identify()
         self.overlays[source.id].clear()  # what is there came from the previous app or language
         self.window.dashboard.rebuild()

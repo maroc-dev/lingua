@@ -94,7 +94,7 @@ The colour of the words being said, text size, background, theme and shortcuts.
 Lingua asks whether to show who is speaking. Press **Connect** and approve in Discord, or **Not now** and connect later in
 **Settings**. When another person takes over, a new line begins. When people talk at once, the line names all of them, and only the
 subtitle box shortens that to the first three and how many more there were. It says **Unknown speaker** when Lingua cannot
-tell. [More about Discord names](DISCORD.md).
+tell. In a small box older words go first, so two people never stand below each other without their names. [More about Discord names](DISCORD.md).
 
 ## Performance
 

@@ -43,7 +43,9 @@ and redirect settings, then try **Connect** again. [Discord OAuth2](https://docs
 - Your own application ID in Lingua's settings, if you typed one.
 - An access token and renewal token encrypted for your Windows user in Lingua's data folder. Lingua refreshes them as
   needed. While connected, Lingua reconnects after a restart with a pause between attempts.
-- Names and voice activity in memory while the channel is current. Lingua keeps up to 60 seconds of speech history.
+- Names and voice activity in memory while the channel is current. Lingua keeps up to 60 seconds of speech history with the
+  names, also after somebody left or you changed the call, so the last words still get their name. **Disconnect** and closing
+  Lingua delete it at once.
   Names also stand beside the subtitles on the History page, which are forgotten after five minutes and never saved.
 - Small, checked 64-pixel PNG avatars in the `avatars` folder of Lingua's data folder, named after Discord's avatar hashes.
   Avatars are requested from Discord's CDN when a participant speaks and a hash is available.
@@ -60,10 +62,11 @@ the other person goes on starts no new line.
 
 **People talk at the same time**: they share one line, because Lingua hears the call as one sound. It names all of them, the
 first one first. The subtitle box has room for three and says how many more there were, such as "Alex + Sam + Mia + 4 more".
+In a small box, older original words and the older line go before a name does.
 The dashboard and the history name everybody. On the dashboard, point at names that do not fit. Some of their words can be missing.
 
 **Unknown speaker** means that Lingua cannot tell: people took turns within one line, Discord told of nobody, somebody has no
-name yet, or the line began before Lingua joined the voice channel. Whoever was already speaking at that moment stays unknown until they
+name yet, the line began before Lingua joined the voice channel, or it goes on over a change of the call. Whoever was already speaking at that moment stays unknown until they
 speak again. Less than 0.4 seconds at the edge of a line changes nothing about its name, and bursts under 0.2 seconds are
 ignored. Your own voice is left out, because your microphone is not part of the sound Lingua hears.
 

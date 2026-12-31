@@ -9,8 +9,9 @@ from loguru import logger
 from PyQt5.QtCore import QObject, QRect, QTimer, pyqtSignal
 from PyQt5.QtGui import QGuiApplication
 
-from lingua.overlay import to_place, to_rect
+from lingua.overlay import height_for_names, to_place, to_rect
 from lingua.settings import LONGEST_NAME, Look, Place, Profile
+from voxgo.audio.process_loopback import app_key
 
 GAP = 8
 # kind: (look changes, (x, lowest y, width, height, step up for each further source))
@@ -35,6 +36,11 @@ def new_look(settings):
     """What a source added now starts with: the look of the layout in use, in the colour the user chose."""
     kind = next((profile.kind for profile in settings.layouts if profile.name == settings.active_layout), "custom")
     return replace(settings.look if kind == "custom" else Look(), **KINDS[kind][0], accent=settings.look.accent)
+
+
+def _key(path):
+    """What a program is known by, also after an update of itself."""
+    return app_key(os.path.normcase(path))
 
 
 def _overlapped(one, other):
@@ -95,11 +101,21 @@ def _screen(place, screens, primary):
     return next((screen for screen in screens if screen.name() == place.screen), primary)
 
 
-def fit(places, screens, primary, locked=()):
+def _taller(rect, height, area):
+    """rect with at least this height as far as the screen allows, grown upwards while there is room."""
+    if height <= rect.height():
+        return rect
+    return QRect(rect.x(), max(area.top(), rect.bottom() + 1 - height), rect.width(), height)
+
+
+def fit(places, screens, primary, locked=(), heights=()):
     """Rectangles for the stored places on the screens there are now. Every one is fully visible, and one that now
     covers another it did not cover before moves. One the user chose only moves off another such one, and those at the
-    indices in locked never do. The places stay as they are."""
+    indices in locked never do. heights: what each one needs at least, 0 for no matter. The places stay as they are."""
     start = [to_rect(place, screens, primary) for place in places]
+    for i, height in enumerate(heights):
+        area = _screen(places[i], screens, primary).availableGeometry()
+        start[i] = _taller(start[i], min(height, area.height() // len(places) - GAP), area)
     chosen = [i for i, place in enumerate(places) if not place.automatic]
 
     def wanted(i, j):
@@ -266,7 +282,7 @@ class Layouts(QObject):
         qt, overlays = QGuiApplication, list(self.app.overlays.values())
         locked = [i for i, item in enumerate(overlays) if item.source.locked]
         for overlay, rect in zip(overlays, fit([item.source.place for item in overlays], qt.screens(), qt.primaryScreen(),
-                                               locked)):
+                                               locked, [height_for_names(item.source) for item in overlays])):
             overlay.setGeometry(rect)
 
     def check_name(self, name, old=""):
@@ -335,11 +351,11 @@ class Layouts(QObject):
 
     def add_app(self, name, path):
         """A program belongs to one profile at most, so it is clear which one it brings."""
-        key = os.path.normcase(path)
+        key = _key(path)
         for profile in self.profiles:
             if profile.name != name:
                 self._forget_front(profile, path)
-            profile.apps = [app for app in profile.apps if os.path.normcase(app) != key]
+            profile.apps = [app for app in profile.apps if _key(app) != key]
         self.get(name).apps.append(path)
         self._changed()
 
@@ -350,7 +366,7 @@ class Layouts(QObject):
 
     def _forget_front(self, profile, path=None):
         """A removed program or profile no longer holds back the next time that program comes to the front."""
-        if self._front and self._front[1] is profile and (path is None or self._front[0] == os.path.normcase(path)):
+        if self._front and self._front[1] is profile and (path is None or self._front[0] == _key(path)):
             self._front = None
 
     def _changed(self):
@@ -362,8 +378,8 @@ class Layouts(QObject):
     def foreground(self, path):
         """A program came to the front. Its profile is applied once, so a manual switch afterwards stays until
         another program with a profile comes to the front, or this one now brings a different profile."""
-        key = os.path.normcase(path)
-        profile = next((profile for profile in self.profiles if key in map(os.path.normcase, profile.apps)), None)
+        key = _key(path)
+        profile = next((profile for profile in self.profiles if key in map(_key, profile.apps)), None)
         if profile and (key, profile) != self._front:
             self._front = key, profile
             if profile.name != self.active:

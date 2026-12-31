@@ -39,6 +39,22 @@ def waiting_for(source):
     return f"Waiting for {source.custom_name or source.name}"
 
 
+def _icon(look):
+    """How wide and high the picture beside the names is."""
+    return max(16, min(28, round(look.font_size * 0.9)))
+
+
+def height_for_names(source):
+    """What the chosen number of sentences needs with their names, for a box of Discord in a place that Lingua picked.
+    0 for all others: they stay as they are."""
+    look = source.look
+    if (not source.place.automatic or source.locked or not source.speakers
+            or not app_name(source.path).lower().startswith("discord")):
+        return 0
+    rows = 4.6 * look.lines - 1.2 if look.show_original else 2.7 * look.lines - 1.3
+    return round(rows * look.font_size) + look.lines * (_icon(look) + 5) + 2 * PAD
+
+
 def to_rect(place: Place, screens, primary) -> QRect:
     """Turn stored fractions into pixels that are always on a connected screen."""
     screen = next((s for s in screens if s.name() == place.screen), primary)
@@ -222,6 +238,7 @@ class Choice:
     lines: list
     originals: int = 1  # how many of the newest lines show their original words
     header: bool = False
+    once: bool = False  # one header for sentences of the same person in a row
     reserve: bool = False  # keep an empty row for a translation that comes a moment later
     scale: float = 1
     roll: bool = False  # let the first rows of a long text go
@@ -243,23 +260,45 @@ def _title(people, metrics, width):
     return metrics.elidedText(" + ".join(names) + more, Qt.ElideRight, width)
 
 
+def _same(one, other):
+    """Whether the same known people said both. Nobody can tell that of two unknown ones."""
+    return one.speaker == other.speaker and bool(getattr(one.speaker, "people", ()))
+
+
 def _choices(lines, unread, size, header, named):
     """Everything first, then with less and less: decoration, empty rows, the oldest original words, lines that were
-    read. A new translation goes last. named: the headers say who speaks, which is worth more than older
-    original words."""
-    newest, count = lines[-1], len(lines)
-    if header:
-        for originals in range(count, 0 if named else count - 1, -1):
-            yield Choice(lines, originals, True, True)
-    yield Choice(lines, count, False, True)
-    for originals in range(count, 0, -1):
-        yield Choice(lines, originals)
+    read. A new translation goes last. named: the headers say who speaks. They only go when not even one line has room
+    beside its name, so nobody's words stand below those of somebody else without saying so."""
+    count = len(lines)
+    if named:
+        for once in (False, True)[:1 + any(map(_same, lines, lines[1:]))]:
+            for originals in range(count, 0, -1):
+                yield Choice(lines, originals, True, once, True)
+        yield Choice(lines, header=True, once=True)
+        for choice in _fewer(lines, unread, size, True):  # whole: without the name before a cut translation
+            yield replace(choice, header=True, once=True, whole=True)
+        while len(lines) > 1:
+            lines = _drop(lines, unread)
+    else:
+        if header:
+            yield Choice(lines, count, True, reserve=True)
+        yield Choice(lines, count, reserve=True)
+        for originals in range(count, 0, -1):
+            yield Choice(lines, originals)
+    yield from _fewer(lines, unread, size)
+
+
+def _fewer(lines, unread, size, named=False):
+    """What is left once every line had its original words taken away but the newest."""
+    newest = lines[-1]
     while len(lines) > 1:
         if all(line in unread for line in lines[:-1]) and newest in lines:
             if not newest.final:
                 yield Choice(lines, roll=True, whole=True)
             if newest.translated:
                 yield Choice(lines, 0, roll=not newest.final, whole=True)
+                for scale in (0.85, 0.7) if named and newest.final else ():  # the names took the room
+                    yield Choice(lines, 0, scale=scale, whole=True)
         lines = _drop(lines, unread)
         yield Choice(lines)
     line, scales = lines[0], (1, 0.85, 0.7)
@@ -281,7 +320,7 @@ class CardLayout:
     def __init__(self, area, source, name, lines, editing, state=LISTENING, before=None, unread=()):
         self.look, self.editing = source.look, editing
         self.width = max(1, area.width() - 2 * PAD)
-        self.icon = max(16, min(28, round(self.look.font_size * 0.9)))
+        self.icon = _icon(self.look)
         self.header_font = _font(max(13, min(18, self.look.font_size * 0.65)), "en", self.look.font_family)
         top = PAD + (TOOLBAR_HEIGHT if editing else 0)
         self.headers, self.text, self.avatars = [], [], {}
@@ -327,8 +366,8 @@ class CardLayout:
             shown = _drop(shown, unread)
         newest = shown[-1]
         # While a sentence grows nothing comes back that had to go, or the card would jump with every word.
-        self.header = not before or before.header
         named = source.speakers and any(line.speaker for line in shown)
+        self.header = named or not before or before.header
         self.mix = shown[:-1], unread, newest.final, bool(newest.translated), named
         first = before.step if before and before.mix == self.mix else 0
         headed = 0
@@ -339,7 +378,7 @@ class CardLayout:
             self.bottom = self._content(source, name, choice, top, room if choice.roll else 0)
             if self.bottom <= room and not (choice.whole and self.cut):
                 break
-        if self.header and not choice.header:
+        if self.header and not choice.header and not named:
             self.header, self.step = False, self.step - headed  # the next update does not have these choices
 
     def _fonts(self, source, scale):
@@ -367,7 +406,8 @@ class CardLayout:
         for i, (line, speaker) in enumerate(zip(lines, speakers)):
             original, translated = line.original, line.translated
             color = QColor(look.text_color if line.final else look.accent)
-            if choice.header and (named or (i == 0 and not self.editing)):
+            again = choice.once and i and _same(lines[i - 1], line)
+            if choice.header and not again and (named or (i == 0 and not self.editing)):
                 people = speaker.people if speaker else ()
                 x = self.icon + 8 + (self._next_to(min(len(people), NAMED) - 1) + self.icon + 7 if people else 0)
                 metrics, width = QFontMetrics(self.header_font), max(0, self.width - x)
@@ -573,6 +613,7 @@ class Overlay(QWidget):
             return
         look = self.source.look
         rect, needed = self.geometry(), round((4.6 * look.lines - 1.2) * look.font_size) + 2 * PAD + 14
+        needed = max(needed, height_for_names(self.source))
         needed = min(needed, self.screen().availableGeometry().height() // boxes - 10)
         if rect.height() < needed:
             rect.setTop(rect.bottom() + 1 - needed)
