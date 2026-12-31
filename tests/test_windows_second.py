@@ -111,20 +111,67 @@ def test_a_card_with_too_little_memory_and_one_that_is_gone(tiny, monkeypatch):
         SecondEars("graphics", "Old card").load()
 
 
-@pytest.mark.skipif(not EXE, reason="needs LINGUA_EXE")
-def test_the_installed_program_starts_the_other_process(monkeypatch):
-    """This test takes the place of a running Lingua.exe. Its second process must answer, not open the app."""
+@pytest.fixture
+def built(monkeypatch):
+    """This test takes the place of a running Lingua.exe, and the processes it starts are the built program."""
     inside = Path(EXE).parent / "_internal"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "path", [str(inside / "base_library.zip"), str(inside)])
     monkeypatch.setattr(multiprocessing.spawn, "WINEXE", True)
     monkeypatch.setattr(sys.modules["__main__"], "__spec__", None)
-    monkeypatch.setattr(second, "LIBRARY", inside / "whisper" / "whisper.dll")
     before = multiprocessing.spawn.get_executable()
     multiprocessing.set_executable(EXE)
-    try:
-        with pytest.raises(Unavailable) as problem:
-            second.cards()
-    finally:
-        multiprocessing.set_executable(before)
+    yield inside
+    multiprocessing.set_executable(before)
+
+
+@pytest.mark.skipif(not EXE, reason="needs LINGUA_EXE, the built program")
+def test_the_installed_program_starts_the_other_process(monkeypatch, built):
+    """Its second process must answer, not open the app."""
+    monkeypatch.setattr(second, "LIBRARY", built / "whisper" / "whisper.dll")
+    with pytest.raises(Unavailable) as problem:
+        second.cards()
     assert str(problem.value) == second.NO_CARD
+
+
+@pytest.fixture
+def downloaded(monkeypatch, tmp_path, key):
+    """The files of a voice, 5 or 10 MB. Comes before built, which changes where Python finds its modules."""
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    if key in models.VOICE:
+        models.download(key)
+
+
+SAY = """
+import sys, traceback
+try:
+    from lingua import speakers
+    sound = speakers.MODELS[key.partition("-")[0]](key).say(voice, text, 1.0)
+    answer.send((getattr(sys, "frozen", False), str(speakers.LIBRARY), len(sound) / speakers.RATE, float(abs(sound).max())))
+except BaseException:
+    answer.send(traceback.format_exc())
+"""
+
+
+@pytest.mark.skipif(not EXE, reason="needs LINGUA_EXE, the built program")
+@pytest.mark.parametrize("key, voice, text", [
+    ("darian", "clear", "Could you tell me how to get to the station?"),
+    ("chotu", "af_heart", "Could you tell me how to get to the station?"),  # its engine, and words from a list
+    ("kitten-ru", "olga", "Как пройти к вокзалу?"),  # the onnxruntime.dll of the live model, and words without a list
+])
+def test_the_installed_program_speaks(downloaded, built, key, voice, text):
+    context = multiprocessing.get_context("spawn")
+    ours, theirs = context.Pipe()
+    process = context.Process(target=exec, args=(SAY, {"answer": theirs, "key": key, "voice": voice, "text": text}))
+    process.start()
+    theirs.close()  # or a program that ends without an answer would never be noticed
+    try:
+        assert ours.poll(60), "no answer"
+        said = ours.recv()
+    finally:
+        process.kill()
+        process.join(10)
+    assert not isinstance(said, str), said
+    frozen, library, seconds, loudest = said
+    assert frozen and Path(library) == built / "voices"
+    assert 1 < seconds < 6 and loudest > 0.05
