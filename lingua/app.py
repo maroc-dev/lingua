@@ -143,14 +143,15 @@ class App(QObject):
         overlay = self.overlays.get(subtitle.source_id)
         if overlay:
             source, session = overlay.source, self.engine.sessions.get(subtitle.source_id)
-            if session and not session.paused:
+            if session and not session.paused and not subtitle.late:
                 self.identities.check(source)  # first, so an outdated website is gone before the words show
-            if subtitle.delay <= STALE_SECONDS:
+            if subtitle.delay <= STALE_SECONDS and not subtitle.late:
                 overlay.add(subtitle)
             if subtitle.final:
                 # Not the website: it is only confirmed after the subtitle, and could be the previous one.
                 self.history.add(source.custom_name or app_name(source.path), source, subtitle)
-            self.window.dashboard.latency = subtitle.delay
+            if not subtitle.late:
+                self.window.dashboard.latency = subtitle.delay
 
     def _show_names(self):
         sessions = self.engine.sessions
@@ -248,8 +249,6 @@ class App(QObject):
         self.settings.speech_threads, self.settings.translation_threads = speech, translation
         self.save()
         self.engine.use_threads(speech, translation)
-        for source in self.settings.sources:
-            self.engine.restart(source)
 
     def use_game_first(self, on):
         self.settings.game_first = on

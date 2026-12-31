@@ -469,6 +469,10 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     assert "fewer sources" in page.hint.text() and "gear of the source on the Dashboard, then Change" in page.hint.text()
     page.hide()
     assert not page._timer.isActive()
+    store.add("Discord", chosen.sources[0], Subtitle(chosen.sources[0].id, "late", "spät", 9.9, late=True))
+    store.add("Game", chosen.sources[1], Subtitle(chosen.sources[1].id, "old", "alt", 13.0, at=-5.0))
+    page.show_numbers()
+    assert [value.text() for value in page._numbers[0]] == ["4.0 s", "4.0 s", "5.0 s"]
     store.clear()
 
 

@@ -92,14 +92,15 @@ class SecondEars:
                 raise
             self._ready = True
 
-    def hear(self, sound, language):
+    def hear(self, sound, language, over=lambda: False):
+        """over() says whether nobody wants this sentence any more. When it turns true, cancel() has to follow."""
         helper = self._helper
         # Nobody says anything in a tenth of a second, and the models fail when there is no sound at all.
         if (not self._ready or not helper or len(sound) < RATE // 10
                 or language not in models.CHECK_LANGUAGES[self._kind]):
             return ""
         try:
-            text = helper.ask(("hear", sound, language), LIMIT, str)
+            text = helper.ask(("hear", sound, language), LIMIT, str, over)
             self._late = 0 if text else self._late
             return text
         except Unavailable as problem:
@@ -158,8 +159,10 @@ class _Helper:
             theirs.close()  # or this side would never notice that the process ended
         threading.Thread(target=self._talk, name="second", daemon=True).start()
 
-    def ask(self, question, seconds, wanted):
+    def ask(self, question, seconds, wanted, over=lambda: False):
         with self._state:
+            if over():  # its cancel came before the question had a number
+                return ""
             self._last += 1
             number = self._last
             self._questions[number] = question, time.monotonic() + seconds
@@ -216,28 +219,145 @@ class _Helper:
             answer = None
 
 
+def _changes(old, new):
+    """How many letters differ between the old text and the first ones of the new text: none of them, one, two, ..."""
+    row = list(range(len(new) + 1))
+    for at, char in enumerate(old, 1):
+        above, row = row, [at]
+        for number, other in enumerate(new):
+            row.append(min(above[number + 1] + 1, row[-1] + 1, above[number] + (char != other)))
+    return row
+
+
+def _letters(text):
+    return "".join(char for char in text.lower() if char.isalnum())
+
+
+def added(live, checked, language):
+    """Whether the checked text begins or ends with a word that the live text has nothing for."""
+    words = [_letters(word) for word in checked.split()]
+    words = [word for word in words if word]
+    old, new = _letters(live), "".join(words)
+    if not new:
+        return False
+    first, last = (1, 1) if language in ("zh", "ja") else (len(words[0]), len(words[-1]))
+    for size, row in ((last, _changes(old, new)), (first, _changes(old[::-1], new[::-1]))):
+        if row[-1 - size] + size - row[-1] < size:  # less than half of its letters stand for letters of the live text
+            return True
+    return False
+
+
+# What a number is called: the start of the word, or the whole one, and its value. Longer ones win.
+_ONES = {
+    "en": "zero 0 oh 0 one 1 first 1 two 2 second 2 three 3 third 3 four 4 five 5 fif 5 six 6 seven 7 eight 8 eigh 8 nine 9 "
+          "nin 9 ten 10 eleven 11 twelve 12 twelf 12 thirteen 13 fourteen 14 fifteen 15 sixteen 16 seventeen 17 eighteen 18 "
+          "nineteen 19 twent 20 thirt 30 forty 40 forti 40 fifty 50 fifti 50 sixty 60 sixti 60 seventy 70 seventi 70 "
+          "eighty 80 eighti 80 ninet 90 hundred 100 thousand 1000 million 1000000 billion 1000000000",
+    "de": "null 0 ein 1 erst 1 zwei 2 zwo 2 drei 3 dritt 3 vier 4 fünf 5 sechs 6 sieben 7 siebt 7 acht 8 neun 9 zehn 10 "
+          "elf 11 zwölf 12 sechzehn 16 siebzehn 17 zwanzig 20 dreißig 30 dreissig 30 vierzig 40 fünfzig 50 sechzig 60 "
+          "siebzig 70 achtzig 80 neunzig 90 hundert 100 tausend 1000 million 1000000 milliard 1000000000",
+    "pt": "zero 0 um 1 uma 1 primeir 1 dois 2 duas 2 segund 2 três 3 tres 3 terceir 3 quatro 4 quart 4 cinco 5 quint 5 "
+          "seis 6 sext 6 meia 6 sete 7 sétim 7 oito 8 oitav 8 nove 9 non 9 dez 10 décim 10 onze 11 doze 12 "
+          "treze 13 quatorze 14 catorze 14 quinze 15 dezesseis 16 dezessete 17 dezoito 18 dezenove 19 vinte 20 trinta 30 quarenta 40 cinquenta 50 sessenta 60 setenta 70 "
+          "oitenta 80 noventa 90 cem 100 cento 100 duzent 200 trezent 300 quatrocent 400 quinhent 500 seiscent 600 "
+          "setecent 700 oitocent 800 novecent 900 mil 1000 milh 1000000 bilh 1000000000",
+    "ru": "ноль 0 нул 0 один 1 одн 1 перв 1 два 2 две 2 дву 2 втор 2 три 3 тре 3 трё 3 четыр 4 четвер 4 четвёр 4 пят 5 шест 6 "
+          "семь 7 семи 7 седьм 7 восем 8 восьм 8 девят 9 десят 10 одиннадцат 11 двенадцат 12 тринадцат 13 "
+          "четырнадцат 14 пятнадцат 15 шестнадцат 16 семнадцат 17 восемнадцат 18 девятнадцат 19 двадцат 20 тридцат 30 "
+          "сорок 40 сороков 40 пятьдесят 50 пятидесят 50 шестьдесят 60 шестидесят 60 семьдесят 70 семидесят 70 восемьдесят 80 "
+          "восьмидесят 80 девяност 90 сто 100 ста 100 сот 100 двести 200 двухсот 200 триста 300 трёхсот 300 четыреста 400 "
+          "пятьсот 500 шестьсот 600 семьсот 700 восемьсот 800 девятьсот 900 тысяч 1000 миллион 1000000 "
+          "миллиард 1000000000",
+    "zh": "零 0 〇 0 一 1 二 2 两 2 三 3 四 4 五 5 六 6 七 7 八 8 九 9 十 10 百 100 千 1000 万 10000 亿 100000000",
+    "ja": "零 0 〇 0 ゼロ 0 一 1 二 2 三 3 四 4 五 5 六 6 七 7 八 8 九 9 十 10 百 100 千 1000 万 10000 億 100000000",
+    "ko": "영 0 공 0 일 1 이 2 삼 3 사 4 오 5 육 6 륙 6 칠 7 팔 8 구 9 십 10 백 100 천 1000 만 10000 억 100000000 "
+          "하나 1 한 1 첫 1 둘 2 두 2 셋 3 세 3 넷 4 네 4 다섯 5 여섯 6 일곱 7 여덟 8 아홉 9 열 10 스물 20 스무 20 서른 30 "
+          "마흔 40 쉰 50 예순 60 일흔 70 여든 80 아흔 90"}
+_ENDS = {"en": "(?:s|y|h|ths?|ies|(?<=ti)es|i?eths?)?", "de": "(?:e|s|en|em|er|es|s?te[nmrs]?|mal|fach)?",
+         "pt": "(?:s|os?|as?|ão|ões)?", "ru": r"\w{0,3}"}
+_AND = {"en": "and", "de": "und", "pt": "e"}
+_NUMBER = re.compile(r"\d{1,3}(?:[.,]\d{3})+(?!\d)|\d+")
+
+
+def _parts(text, language):
+    """The values of the number words in the text, one after the other. "" is an "and", None is anything else."""
+    names = _ONES[language].split()
+    values = {name: int(value) for name, value in zip(names[::2], names[1::2])}
+    name, joint = "|".join(sorted(values, key=len, reverse=True)), _AND.get(language)
+    spaced = language in _ENDS
+    whole = re.compile(f"(?:{name}{'|' + joint if joint else ''})+{_ENDS[language]}") if spaced else None
+    for token in re.findall(rf"{_NUMBER.pattern}|[^\W\d]+|[^\w\s-]" if spaced else rf"{_NUMBER.pattern}|{name}|\S", text.lower()):
+        if token[0].isdigit():
+            yield re.sub(r"\D", "", token)
+        elif token == joint:
+            yield ""
+        elif token in values or spaced and whole.fullmatch(token):
+            yield from (values[part] for part in re.findall(name, token))
+        else:
+            yield None
+
+
+def _numbers(text, language):
+    """Every number the text can mean, in digits. "seventeen sixty seven" can be 17, 67 and 1767."""
+    found, row, number, joined = set(), [], [], False  # row: numbers right after each other, number: the parts of one
+
+    def close():
+        if number:
+            row.append(str(sum(number)))
+            found.update("".join(row[at:]) for at in range(len(row)))
+            number.clear()
+    spaced = language in _ENDS
+    for value in _parts(text, language):
+        if not value and value != 0:
+            joined = value == ""
+            if not joined:
+                close()
+                row.clear()
+            continue
+        if isinstance(value, str):  # digits, of which 007 and 00 are not 7 and 0
+            close()
+            found.add(value)
+            value = int(value)
+        elif value in (100, 1000, 10**4, 10**6, 10**8, 10**9) or value == 10 and not spaced:
+            if language == "de" and value == 100 and sum(part for part in number if part < 100) > 19:
+                close()  # "sechsunddreißig hundertsechzehn" are 36 and 116, but "fünfzehnhundert" is 1500
+            times = 0
+            while number and number[-1] < value:
+                times += number.pop()
+            if times and value >= 1000:
+                found.add(str(times))  # "5 million"
+            value *= times or 1
+        elif number and not (number[-1] and number[-1] % 10 ** len(str(value)) == 0 and (number[-1] > 10 or not spaced)
+                             or language == "de" and number[-1] < 10 <= value and value % 10 == 0):
+            close()
+            if joined:
+                row.clear()
+        number.append(value)
+        joined = False
+    close()
+    return found
+
+
 def better(live, checked, language):
     """The text to show. The bigger model invents sentences for music and noise, repeats words, and sometimes answers in
     another language, so most letters must be the same as in the live text. When in doubt the live text stays."""
     if language == "zh":
         checked = _simplified(checked)
-    old, new = ("".join(char for char in text.lower() if char.isalnum()) for text in (live, checked))
+    old, new = _letters(live), _letters(checked)
     if re.fullmatch(r"(.+?)\1+", new) and not re.fullmatch(r"(.+?)\1+", old):
         return live  # everything twice
     for number in re.findall(r"\d+(?:[.,]\d{3})*", checked):
         number = re.sub(r"\D", "", number)
         if len(number.rstrip("0")) > 4 and number not in old:
             return live  # "eleven four and two six" as 11426. Real numbers this long are rare, except round ones
-    changes = list(range(len(new) + 1))  # to turn the first letters of one text into the first letters of the other
-    for at, char in enumerate(old, 1):
-        above, changes = changes, [at]
-        for number, other in enumerate(new):
-            changes.append(min(above[number + 1] + 1, changes[-1] + 1, above[number] + (char != other)))
+    changes = _changes(old, new)
     last = re.split(r"(?<=[.!?。！？])\s*(?=\w)", checked)[-1]
     ending = sum(char.isalnum() for char in last)
     if 0 < ending < len(new) and changes[-1 - ending] + ending == changes[-1]:
         # A last sentence of which the live text has nothing, like "Bye." for music or the start of the next sentence.
         checked, new, changes = checked.removesuffix(last).rstrip(), new[:-ending], changes[:-ending]
+    if {re.sub(r"\D", "", number) for number in _NUMBER.findall(checked)} - _numbers(live, language):
+        return live  # a number that nobody said
     # "seventy five" becomes "75": letters that turned into digits do not count at all.
     digits = max(0, sum(char.isdigit() for char in new) - sum(char.isdigit() for char in old))
     words = min(DIGIT * digits, max(digits, len(old) - len(new) + digits))
@@ -277,21 +397,26 @@ def own_part(heard, before, line, after, language):
         else:
             at -= 1
     places = [new[number][1] if number < len(new) else len(heard) for number in (low, high)]
-    if language not in ("zh", "ja"):  # to the nearest start of a word
+    if language in ("zh", "ja"):  # anywhere but in the middle of a number
+        starts = [at for at in range(len(heard) + 1) if not re.fullmatch(r"\d\d", heard[max(0, at - 1):at + 1])]
+    else:  # to the nearest start of a word
         starts = [0, *(match.end() for match in re.finditer(r"\s+", heard)), len(heard)]
-        places = [min(starts, key=lambda start: abs(start - place)) for place in places]
+    places = [min(starts, key=lambda start: abs(start - place)) for place in places]
     return heard[places[0]:places[1]].strip()
 
 
-def hear_again(ears, line, language):
-    """The better text of a live.Line, its own one if the new one is not trusted, or "" if nothing was heard."""
+def hear_again(ears, line, language, alone=True, over=lambda: False):
+    """The better text of a live.Line, its own one if the new one is not trusted, or "" if nothing was heard.
+    alone: whether nobody else spoke right before or after it. over(): see SecondEars.hear."""
     sound = line.sound
     for _ in range(2):
-        heard = ears.hear(sound, language)
+        heard = ears.hear(sound, language, over)
         if not heard:
             return ""
         own = own_part(heard, line.before, line.text, line.after, language)
         text = better(line.text, own, language)
+        if not alone and added(line.text, text, language):
+            text = line.text  # the new word can be of somebody else
         if text != line.text or own == text or not line.after or line.tail <= TAIL:
             break
         # Now and then a model writes only the start of the next sentence and skips this one. So once more without it.

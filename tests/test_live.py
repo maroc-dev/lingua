@@ -104,7 +104,7 @@ def test_the_last_word_is_whole_when_the_sound_just_stops():
         listener.hear(np.full(BLOCK, number / 50, np.float32), at / 10)
     listener.pause(np.full(BLOCK // 2, 2 / 50, np.float32))
     assert finals(lines) == ["one two"]
-    assert (listener._text, listener._times, listener._line, len(listener._last), len(listener._recent)) == ("", [], None, 0, 0)
+    assert (listener._text, listener._times, listener._line, len(listener._last), len(listener.recent)) == ("", [], None, 0, 0)
 
 
 def finals(lines):
@@ -119,6 +119,7 @@ def test_words_come_while_people_talk_and_only_grow():
     for before, after in zip(lines, lines[1:]):
         assert after.number == before.number + before.final and (before.final or after.text.startswith(before.text))
     first, second = [line for line in lines if line.final]
+    assert first.sound is not None
     assert first.began == pytest.approx(2.1, abs=0.2) and first.ended == pytest.approx(3.0, abs=0.2)
     assert second.began == pytest.approx(3.3, abs=0.2) and second.ended == pytest.approx(4.2, abs=0.2)
 
@@ -429,7 +430,7 @@ def job(source, number, text, final=False, ended=None):
 
 
 def add(lingua, name):
-    session = SimpleNamespace(source=settings.Source(name), paused=False, sentence=None, stop=lambda: None)
+    session = SimpleNamespace(source=settings.Source(name), paused=False, sentence=None, stop=lambda: None, working=False)
     lingua.sessions[session.source.id] = session
     return session
 
@@ -620,6 +621,63 @@ def test_sources_calculate_at_once_but_never_more_than_the_threads():
     assert max(most) == 2
 
 
+def test_words_both_streams_disagree_about_come_once(monkeypatch):
+    """A new word every 0.3 s for 8 minutes, and every stream writes it differently."""
+    class Disagree:
+        streams = 0
+
+        def stream(self, language):
+            self.streams += 1
+            return SimpleNamespace(frames=0, words=[], name="alpha" if self.streams % 2 else "bravo")
+
+        def hear(self, stream, sound):
+            before, stream.frames = stream.frames, stream.frames + len(sound) // BLOCK
+            stream.words.extend(round(float(value)) for value in sound[::BLOCK])
+            if stream.frames * BLOCK // 8960 == before * BLOCK // 8960:
+                return None
+            return [(f" {stream.name}{word}" + "." * (word % 21 == 0), at / 10)
+                    for at, word in enumerate(stream.words[:stream.frames * BLOCK // 8960 * 8960 // BLOCK]) if word and word % 3 == 0]
+    speech, lines = Disagree(), []
+    listener = live.Listener(speech, "en", itertools.count(1), lines.append, lambda: False)
+    listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: True)
+    for number in range(1, 4801):
+        listener.hear(np.full(BLOCK, number, np.float32), number / 10)
+    listener.pause()
+    heard = [int("".join(filter(str.isdigit, word))) for word in " ".join(finals(lines)).split()]
+    assert heard == list(range(3, 4801, 3)) and speech.streams > 3
+
+
+def test_nothing_said_stays_after_it_is_over_and_no_time_is_in_the_future():
+    words = [" We", " need", " ammo.", " Go"]
+    for quiet in (0, 45):  # silence, or music that sounds like a voice
+        _, listener, lines = talk(words, [(0, 20), *((n, 3) for n in (1, 2, 3, 4)), (quiet, 40)])
+        assert finals(lines) == ["We need ammo.", "Go"]
+        assert (listener._text, listener._before, len(listener._last), listener._line) == ("", "", 0, None)
+        assert {round(float(sound[0]) * 50) for sound in listener._sound} | {
+            round(float(sound[0]) * 50) for sound, _ in listener.recent} <= {quiet}
+    speech, listener, lines = talk(words, [(0, 9), (1, 2)])
+    hear = speech.hear  # the real model writes a word some time after it was said, so within the silence of pause()
+    speech.hear = lambda *sound: [(piece, at + 0.6) for piece, at in hear(*sound) or ()]
+    listener.pause()
+    assert lines[-1].final and lines[-1].ended <= 1.1 + 1e-6
+
+
+def test_the_sound_is_only_kept_while_something_hears_it_again(running):
+    for number, blocks in ((1, 4), (2, 4)):
+        Capture.made.play(number, blocks)
+    wait(running.qt, lambda: running.shown)
+    listener = running.session._listener
+    assert not listener._sound
+    listener._keep = lambda: True
+    before = len(running.shown)
+    Capture.made.play(3, 4)
+    wait(running.qt, lambda: len(running.shown) > before)
+    assert listener._sound
+    listener._keep = lambda: False
+    Capture.made.play(0, 10)
+    wait(running.qt, lambda: running.shown[-1].final)
+
+
 def test_a_final_sentence_brings_its_sound_and_the_words_around_it():
     words = " We need more ammo. Go to the left now. Run".replace(" ", "| ").split("|")[1:]
     *_, lines = talk(words, [(0, 20), *((n, 3) for n in range(1, 11)), (0, 10)])
@@ -651,7 +709,7 @@ class Ears:
     def load(self):
         pass
 
-    def hear(self, sound, language):
+    def hear(self, sound, language, over=lambda: False):
         self.stop.clear()
         self.heard.append(len(sound))
         return Ears.answer(self) if not self.closed else ""
@@ -706,12 +764,122 @@ def test_a_sentence_is_corrected_once_and_only_then_final(twice):
         type(item) is engine.Sentence and "two" in item.line.text for item in gc.get_objects()))
 
 
-def test_the_same_words_are_not_translated_again(twice):
-    Ears.answer = lambda ears: "One, two three!"
-    twice.say(1, 2, 3)
+@pytest.mark.parametrize("live_text, better, again", [
+    ("were ready", "We're ready.", True), ("Lets eat grandma.", "Let's eat, Grandma!", True), ("one two three", "one two three", False)])
+def test_a_translation_is_only_kept_when_the_text_is_exactly_the_same(twice, live_text, better, again):
+    Ears.answer = lambda ears: better
+    now = time.monotonic()
+    twice.engine.hear(twice.session, live.Line(101, live_text, now, now, True, np.ones(live.RATE, np.float32)))
     wait(twice.qt, twice.finals)
-    assert (twice.shown[-1].original, twice.shown[-1].translated) == ("One, two three!", "ONE TWO THREE")
-    assert twice.asked.count("one two three") == 1 and "One, two three!" not in twice.asked
+    assert (twice.shown[-1].original, twice.shown[-1].translated) == (better, better.upper())
+    assert twice.asked == [live_text, better][:1 + again]
+
+
+@pytest.mark.parametrize("around, shown", [("Alice", "One two three four."), ("Bob", "one two three"), (None, "one two three")])
+def test_a_word_that_may_be_of_somebody_else_never_joins_a_line_with_a_name(twice, around, shown):
+    now = time.monotonic()
+    twice.engine.who = lambda source, start, end: "Alice" if end <= now - 1 else around
+    Ears.answer = lambda ears: "One two three four."
+    twice.engine.hear(twice.session, live.Line(101, "one two three", now - 3, now - 1, True, np.ones(live.RATE, np.float32), tail=0.8))
+    wait(twice.qt, twice.finals)
+    assert (twice.shown[-1].original, twice.shown[-1].speaker) == (shown, "Alice")
+
+
+@pytest.mark.parametrize("last", ["Alice + Bob", None])
+def test_the_last_answer_about_who_spoke_counts_also_for_the_same_words(qt, last):
+    lingua, shown, names = engine.Engine("live"), [], ["Alice", last]
+    lingua.translator = SimpleNamespace(translate=lambda text, *_: text.upper())
+    lingua.who = lambda *_: names.pop(0)
+    lingua.subtitle.connect(shown.append)
+    session = add(lingua, "a")
+    lingua.hear(session, job(session, 1, "Go now"))
+    lingua.hear(session, job(session, 1, "Go now", True))
+    wait(qt, lambda: shown and shown[-1].final)
+    assert shown[0].speaker == "Alice" and shown[1].speaker == shown[-1].speaker == last and shown[1].translated == ""
+    lingua.close()
+
+
+def test_whole_sentences_show_nothing_before_their_final_words(twice):
+    busy, go, hold = threading.Event(), threading.Event(), threading.Event()
+    translate = twice.engine.translator.translate
+    twice.engine.translator.translate = lambda *text: (busy.set(), go.wait(10), translate(*text))[-1]
+    twice.engine.hear(twice.session, job(twice.session, 101, "Take the north gate"))
+    assert busy.wait(5)
+    twice.engine.by_word = False
+    twice.shown.clear()
+    twice.engine.hear(twice.session, job(twice.session, 101, "Take the north gate now.", True))
+    go.set()
+    wait(twice.qt, twice.finals)
+    now, Ears.answer = time.monotonic(), lambda ears: hold.wait(5) and "Take the south gate."
+    twice.engine.hear(twice.session, live.Line(102, "Take the north gate.", now, now, True, np.ones(live.RATE, np.float32)))
+    wait(twice.qt, lambda: Ears.made[0].heard)
+    time.sleep(0.3)
+    hold.set()
+    wait(twice.qt, lambda: len(twice.finals()) == 2)
+    assert [(item.original, item.translated) for item in twice.shown] == [
+        ("Take the north gate now.", "TAKE THE NORTH GATE NOW."), ("Take the south gate.", "TAKE THE SOUTH GATE.")]
+    assert twice.shown[-1].delay >= 0.3  # nothing was there before
+
+
+def other(running):
+    """A second source that listens, so the first one can stop."""
+    before, source = Capture.made, settings.Source("Other")
+    running.engine.start(source)
+    wait(running.qt, lambda: Capture.made is not before)
+    return running.engine.sessions[source.id]
+
+
+@pytest.mark.parametrize("moment", ["before", "between"])
+def test_a_paused_sentence_is_not_heard_again_whenever_the_pause_comes(twice, monkeypatch, moment):
+    """The question is asked only after over(), and no cancel can come between both. See _Helper.ask."""
+    other(twice)
+    waits, go, asked = threading.Event(), threading.Event(), []
+
+    def hear(self, sound, language, over):
+        if len(asked) == (moment == "between"):
+            waits.set()
+            go.wait(5)
+        if over():
+            return ""
+        asked.append(sound)
+        return "Something else entirely."
+    monkeypatch.setattr(Ears, "hear", hear)
+    now = time.monotonic()
+    twice.engine.hear(twice.session, live.Line(101, "one two three", now, now, True, np.ones(live.RATE * 2, np.float32), after=" four", tail=1))
+    assert waits.wait(5)
+    twice.engine.pause(twice.source.id, True)
+    go.set()
+    wait(twice.qt, lambda: not twice.engine.check._jobs)
+    time.sleep(0.2)
+    assert len(asked) == (moment == "between") and not twice.finals()
+
+
+def test_a_sentence_of_a_source_that_just_paused_never_reaches_the_second_hearing(twice):
+    other(twice)
+    twice.session.paused = True
+    twice.engine.check.add(twice.session, engine.Sentence(job(twice.session, 101, "one", True)))
+    assert not twice.engine.check._jobs
+
+
+def test_corrections_wait_for_live_words_and_the_late_ones_are_dropped(twice, monkeypatch):
+    monkeypatch.setattr(engine, "WORTH_SECONDS", 1)
+    second, now = other(twice), time.monotonic()
+    second.working = True  # its words are being recognised and will need the translator
+    line = live.Line(101, "one two three", now, now, True, np.ones(live.RATE, np.float32))
+    twice.engine.hear(twice.session, line)
+    time.sleep(0.4)
+    assert not Ears.made[0].heard
+    wait(twice.qt, twice.finals)
+    assert twice.finals()[0].original == "one two three" and not Ears.made[0].heard
+    second.working, twice.engine.check._rest = False, 0
+
+    def hear(ears):
+        second.working = True  # they begin to talk in the meantime
+        return "One two free."
+    Ears.answer, now = hear, time.monotonic()
+    twice.engine.hear(twice.session, live.Line(102, "one two three", now, now, True, np.ones(live.RATE, np.float32)))
+    wait(twice.qt, lambda: len(twice.finals()) == 2)
+    assert twice.finals()[1].original == "one two three" and "One two free." not in twice.asked and not twice.engine._later
 
 
 @pytest.mark.parametrize("answer", ["", "Thank you for watching this video.", RuntimeError("broken")])
@@ -830,7 +998,9 @@ def test_a_change_of_the_choice_ends_a_second_hearing_with_the_live_words(twice)
 def test_the_bigger_model_is_only_loaded_for_a_language_it_knows(running, monkeypatch):
     monkeypatch.setattr(engine, "SecondEars", Ears)
     monkeypatch.setattr(Ears, "made", [])
-    running.source.listen = "ja"
+    before, running.source.listen = Capture.made, "ja"
+    running.engine.start(running.source)
+    wait(running.qt, lambda: Capture.made is not before)
     running.engine.use_check("processor", "")
     time.sleep(0.3)
     assert not Ears.made
@@ -851,4 +1021,156 @@ def test_what_is_said_now_comes_before_sound_the_model_was_too_slow_for(running)
     wait(running.qt, lambda: any(running.shown[at].final for at in shown("two")), 30)
     two = [running.shown[at] for at in shown("two")]
     assert shown("four")[0] < shown("two")[0]
-    assert all(item.final and item.translated == "TWO" and item.delay > engine.STALE_SECONDS for item in two)
+    assert all(item.final and item.late and item.translated == "TWO" and item.delay > engine.STALE_SECONDS for item in two)
+    assert not any(running.shown[at].late for at in shown("four"))
+
+
+def arrive(plan):
+    """Sound that waited for the model and is there at once. plan: like in talk()."""
+    numbers, now = [number for number, blocks in plan for _ in range(blocks)], time.monotonic()
+    blocks = [[(np.full(4410, round(number * 655.36), "<i2").tobytes(), now - (len(numbers) - 1 - at) / 10)
+               for at, number in enumerate(numbers)]]
+    Capture.made.waiting_blocks = lambda: blocks.pop() if blocks else []
+
+
+@pytest.mark.parametrize("after", range(6, 16))
+def test_a_word_where_the_waiting_sound_is_cut_comes_once(running, after):
+    arrive([(0, 5), (1, 4), (0, 70), (3, 6), (0, after)])
+    wait(running.qt, lambda: sum(item.final for item in running.shown) == 2)
+    time.sleep(0.3)
+    running.qt.processEvents()
+    assert sorted(item.original for item in running.shown if item.final) == ["one", "three"]
+
+
+def gone(capture):
+    raise engine.ProcessUnavailable("closed")
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_source_that_goes_away_finishes_what_was_heard_but_a_stopped_one_does_not(running, monkeypatch, stop):
+    monkeypatch.setattr(engine, "RETRY_SECONDS", 0.05)  # less than it takes
+    monkeypatch.setattr(Capture, "start", gone)  # it does not come back
+    hear_late, session = engine.Session._hear_late, running.session
+    if stop:
+        monkeypatch.setattr(engine.Session, "_hear_late", lambda self: (hear_late(self), time.sleep(0.02)))
+    Capture.made._capture_fault = engine.ProcessUnavailable("closed")
+    arrive([(0, 5), (2, 4), (0, 100), (3, 4), (0, 12)])
+    wait(running.qt, lambda: any(item.original == "three" and item.final for item in running.shown))
+    if stop:
+        running.engine.stop(running.source.id)
+        running.shown.clear()
+        session._thread.join(5)
+        assert not session._late and not session._thread.is_alive()
+        time.sleep(0.2)
+        running.qt.processEvents()
+        assert not running.shown
+        return
+    wait(running.qt, lambda: any(item.original == "two" and item.final and item.late for item in running.shown))
+
+
+def test_late_sound_and_what_was_understood_of_it_expire_together(qt, monkeypatch):
+    lingua, heard = engine.Engine("live"), []
+    lingua.recognizer = Speech([" old", " new"])
+    lingua.hear_late = lambda session, line: heard.append(line.text) if line.final else None
+    session, clock = engine.Session(settings.Source("a"), lingua), [time.monotonic()]
+    session._late_listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+
+    def wait_for_it(number, blocks):
+        session._late.extend((np.full(BLOCK, number / 50, np.float32), clock[0] - 50 + at / 10, (0, clock[0])) for at in range(blocks))
+    wait_for_it(1, 30)
+    for _ in range(12):
+        session._hear_late()
+    assert session._late_listener._text == " old" and session._late
+    clock[0] += 30
+    session._expire()  # what the loop does while nothing comes
+    listener = session._late_listener
+    assert (listener._text, listener._stream, len(listener.recent), len(session._late)) == ("", None, 0, 0)
+    wait_for_it(2, 8)
+    while session._late:
+        session._hear_late()
+    assert heard == ["new"]
+
+
+def test_pause_ends_the_recording_at_once_and_the_thread_counts_until_it_is_gone(running):
+    speech, busy, go = running.engine.recognizer, threading.Event(), threading.Event()
+    hear = speech.hear
+    speech.hear = lambda *sound: (busy.set(), go.wait(10), hear(*sound))[-1]
+    Capture.made.play(1, 4)
+    assert busy.wait(5)
+    running.engine.pause(running.source.id, True)
+    assert not Capture.made._running and running.engine.stopping() and running.session._speech is speech
+    go.set()
+    running.session._thread.join(5)
+    assert not running.engine.stopping() and running.session._speech is None
+
+
+def test_quit_knows_about_a_translation_that_still_runs(qt):
+    lingua, busy, go = engine.Engine("live"), threading.Event(), threading.Event()
+    lingua.translator = SimpleNamespace(translate=lambda *_: (busy.set(), go.wait(10)) and "")
+    session = add(lingua, "a")
+    lingua.queue_translation(session, "one", time.monotonic())
+    lingua.queue_translation(session, "two", time.monotonic())
+    assert busy.wait(5)
+    began = time.monotonic()
+    lingua.close()
+    assert time.monotonic() - began < 2 and lingua.stopping()
+    go.set()
+    wait(qt, lambda: not lingua.stopping())
+
+
+def test_other_numbers_of_threads_load_only_what_changed_and_the_source_goes_on(twice):
+    first, session, recognizer = Capture.made, twice.session, twice.engine.recognizer
+    recognizer.use_threads = lambda threads: asked.append(threads)
+    asked, translator = [], twice.engine.translator
+    for number in (2, 3, 4):
+        twice.engine.use_threads(2, number)
+    assert twice.engine.translator is not translator and twice.engine.translator._threads == 4 and not twice.engine.translator._loaded
+    assert not asked and len(Ears.made) == 1
+    twice.engine.use_check("processor", "")
+    for number in (3, 4, 5):
+        twice.engine.use_threads(number, 4)
+    wait(twice.qt, lambda: twice.engine.check._ready)
+    assert asked == [3, 4, 5] and [ears.threads for ears in Ears.made] == [2, 5]  # one load for three changes
+    assert twice.engine.recognizer is recognizer and twice.engine.sessions[twice.source.id] is session and Capture.made is first
+    assert first._running
+
+
+def test_after_some_changes_in_a_row_only_the_newest_model_still_loads(qt, monkeypatch):
+    monkeypatch.setattr(engine, "ProcessAudioCapture", Capture)
+    loads, go, loading = [], threading.Event(), threading.Event()
+    lingua, source = engine.Engine("live"), settings.Source("a")
+    lingua.translator = SimpleNamespace(translate=lambda text, *_: text)
+    for number in range(4):
+        lingua.recognizer = SimpleNamespace(load=lambda number=number: (loads.append(number), loading.set(), go.wait(10)))
+        lingua.start(source)
+        assert loading.wait(5)
+    Capture.made = None
+    go.set()
+    wait(qt, lambda: Capture.made)
+    assert loads == [0, 3]
+    lingua.close()
+
+
+def test_whisper_uses_the_chosen_threads_from_the_first_load_on(qt, monkeypatch):
+    from voxgo.asr import whisper_engine
+    made = []
+    model = SimpleNamespace(model=SimpleNamespace(is_multilingual=True), is_multilingual=True, supported_languages=["en"])
+    monkeypatch.setattr(whisper_engine, "WhisperModel", lambda *_, **options: made.append(options["cpu_threads"]) or model)
+    monkeypatch.setattr(engine.models, "installed", lambda key: True)
+    monkeypatch.setattr(engine.SharedRecognizer, "_transcribe_audio_array", lambda self, *_, **__: SimpleNamespace(text="Hi."))
+    lingua = engine.Engine("base", threads=(3, 1))
+    session = engine.WhisperSession(settings.Source("a"), lingua)
+    lingua.recognizer.load()
+
+    def recognise():
+        config = session.pipeline._config_getter().whisper
+        lingua.recognizer.transcribe_audio_bytes_with_language(b"\0" * 32000, 16000, "en", config)
+    recognise()
+    assert made == [3]
+    for threads in (1, 2, 4):
+        lingua.use_threads(threads, 1)
+    recognise()
+    recognise()
+    assert made == [3, 4]
+    lingua.close()

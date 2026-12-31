@@ -24,9 +24,7 @@ def delays(history, source_id, since):
     """The newest delays of one source since its session started, so a changed or restarted source starts afresh."""
     found = []
     for line in reversed(history.lines):
-        if line.at < since:
-            break
-        if line.source_id == source_id and line.delay is not None:
+        if line.source_id == source_id and line.at >= since and not line.late:
             found.append(line.delay)
             if len(found) == RECENT:
                 break

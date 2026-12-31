@@ -404,9 +404,16 @@ class ProcessAudioCapture(SystemAudioCapture):
                 self.clear_pending_audio()
         return self._capture_fault
 
-    def stop(self):
+    def cancel(self):
         self._running = False
         self._cancel.set()
+
+    def wait(self):
+        if self._worker:
+            self._worker.join()
+
+    def stop(self):
+        self.cancel()
         if self._worker and self._worker is not threading.current_thread():
             self._worker.join(timeout=1)
         self.clear_pending_audio()

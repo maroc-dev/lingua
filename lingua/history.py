@@ -26,6 +26,8 @@ class Line:
     path: str  # the program the source listened to at that moment, empty for all sound of this PC
     delay: float  # seconds from speech to subtitle
     until: float  # time.monotonic(), so a changed clock keeps nothing longer
+    number: int = 0  # Subtitle.line, which tells the dashboard what was said before the website changed
+    late: bool = False  # it never was on the screen, so its delay says nothing about the subtitles
 
 
 class History(QObject):
@@ -44,7 +46,8 @@ class History(QObject):
         if self.lines:
             until = max(until, self.lines[-1].until)  # the oldest line always goes first
         self.lines.append(Line(said.at, source.id, name, source.listen, source.learn, said.original, said.translated,
-                               getattr(said.speaker, "name", ""), source.path, said.delay, until))
+                               getattr(said.speaker, "name", ""), source.path, said.delay, until, said.line,
+                               late=said.late))
         self._expire()
         self.added.emit()
 
