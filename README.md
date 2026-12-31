@@ -22,9 +22,6 @@ Speech recognition, translation, dictionaries and voices all run on your own com
 
 </div>
 
-> [!NOTE]
-> Lingua is an early version and still being tested. Discord speaker names have not been tried with a real account yet.
-
 ## Why Lingua
 
 You learn a language by meeting it often, in things you care about. But most games, calls and streams have no subtitles in the
