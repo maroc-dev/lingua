@@ -404,10 +404,13 @@ def loudest(heard, start, end):
 SAY = """
 import sys
 from PyQt5.QtCore import Qt
-from lingua import settings, voices
+from lingua import settings, speakers, voices
 token, language, text = sys.argv[1:]
-voices.installed = lambda: [(token, "the only voice", {language})]
-class Speaker(voices.Speaker):
+own = token == "darian:clear"
+voices.installed = lambda: [] if own else [(token, "the only voice", {language})]
+speakers.usable = lambda key: own and key == "darian"
+kind = speakers if own else voices
+class Speaker(kind.Speaker):
     def __init__(self, chosen, rate):
         super().__init__(chosen, rate)
         self.chosen = chosen
@@ -419,7 +422,7 @@ class Speaker(voices.Speaker):
         if done:
             print("done", self.chosen, flush=True)
         return done
-voices.Speaker = Speaker
+kind.Speaker = Speaker
 speech = voices.Voices(settings.Settings())
 speech.failed.connect(lambda message: print("failed", flush=True), Qt.DirectConnection)
 print("ready", flush=True)
@@ -431,12 +434,14 @@ sys.stdin.readline()
 
 @pytest.mark.skipif(sys.platform != "win32" or not os.environ.get("LINGUA_SOUND_TESTS"),
                     reason="needs Windows with a sound card and LINGUA_SOUND_TESTS=1")
-@pytest.mark.parametrize("root", [voices.CLASSIC, voices.ONECORE], ids=["classic", "onecore"])
+@pytest.mark.parametrize("root", [voices.CLASSIC, voices.ONECORE, "darian"], ids=["classic", "onecore", "darian"])
 def test_whole_pc_capture_leaves_our_voice_out(root):
     import winsound
 
     token, language = next(((token, sorted(codes)[0]) for token, _, codes in voices.installed()
                             if token.split("\\", 1)[1].startswith(root) and codes), (None, None))
+    if root == "darian" and speakers._library("darian").exists():
+        token, language = "darian:clear", "en"
     if token is None:
         pytest.skip("no such voice installed")
     repo = Path(__file__).resolve().parents[1]

@@ -724,6 +724,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
 
                 start = time.monotonic()
                 await server.speech("START")
+                await asyncio.sleep(0.05)  # more than one tick of the clock of Windows, so their order is sure
                 await server.speech("START", SECOND)
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
