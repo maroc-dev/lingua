@@ -69,6 +69,7 @@ class ControlCenter(QWidget):
     def open_page(self, index):
         list(self.pages.values())[index].opened()
         self._pages.setCurrentIndex(index)
+        self._nav.button(index).setChecked(True)  # other windows open pages too
 
     def _update_found(self, version, notes):
         self._new = version, notes

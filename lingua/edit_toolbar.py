@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (
 )
 
 from lingua import models, theme
+from lingua.engine import PAUSED
 from lingua.identity import app_name
 from lingua.widgets import label
 
@@ -75,7 +76,7 @@ class EditToolbar(QFrame):
 
     def sync(self):
         source = self.overlay.source
-        locked, paused = source.locked, self.overlay._paused
+        locked, paused = source.locked, self.overlay.state == PAUSED
         color = self.palette().color(QPalette.WindowText).name()
         muted = self.palette().color(QPalette.Disabled, QPalette.WindowText).name()
         if self._states.get(self.grip) != (color, muted, locked):

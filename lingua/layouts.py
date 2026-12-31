@@ -111,8 +111,10 @@ class Layouts(QObject):
         qt.screenAdded.connect(self._watch_screen)
         for signal in (qt.screenAdded, qt.screenRemoved, qt.primaryScreenChanged):
             signal.connect(self._settle.start)
+        self._raise = QTimer(self, singleShot=True, interval=150)  # a game may put itself on top while it comes forward
+        self._raise.timeout.connect(lambda: [overlay.bring_up() for overlay in app.overlays.values()])
         self.arrange()
-        self._watch_apps()
+        self.watch_front()
 
     @property
     def active(self):
@@ -132,6 +134,7 @@ class Layouts(QObject):
                 for profile in self.profiles if profile.shortcut}
 
     def close(self):
+        self._raise.stop()
         self._unhook()
 
     def get(self, name):
@@ -304,7 +307,7 @@ class Layouts(QObject):
             self._front = None
 
     def _changed(self):
-        self._watch_apps()
+        self.watch_front()
         self.app.set_hotkeys()
         self.app.save()
         self.changed.emit()
@@ -325,9 +328,15 @@ class Layouts(QObject):
         elif self._hook:
             logger.warning("the foreground hook could not be removed")
 
-    def _watch_apps(self):
-        """The Windows foreground event, and no hook at all while no profile has a program."""
-        wanted = any(profile.apps for profile in self.profiles)
+    def _came_to_front(self, path):
+        """Another window came to the front. path: its program, "" when Windows does not tell."""
+        self.foreground(path)
+        self._raise.start()  # above it, if it is always on top too. Once, so nothing fights
+
+    def watch_front(self):
+        """The Windows foreground event, and none at all while no subtitles are shown and no profile has a program."""
+        wanted = (any(profile.apps for profile in self.profiles)
+                  or any(overlay.isVisible() for overlay in self.app.overlays.values()))
         if sys.platform != "win32" or wanted == bool(self._hook):
             return
         if not wanted:
@@ -341,8 +350,8 @@ class Layouts(QObject):
             pid = wintypes.DWORD()
             user.GetWindowThreadProcessId(window, ctypes.byref(pid))
             identity = process_identity(pid.value)
-            if identity:  # later, so Qt is not entered from inside the hook
-                QTimer.singleShot(0, lambda: self.foreground(identity["path"]))
+            path = identity["path"] if identity else ""
+            QTimer.singleShot(0, lambda: self._came_to_front(path))  # later, so Qt is not entered from inside the hook
         kind = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG,
                                   wintypes.DWORD, wintypes.DWORD)
         user.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, kind, wintypes.DWORD,
@@ -356,4 +365,4 @@ class Layouts(QObject):
         if self._hook:
             self._callback = callback  # kept, or Windows would call freed memory
         else:
-            logger.warning("the foreground hook could not be set, so apps do not switch layouts")
+            logger.warning("the foreground hook could not be set, so apps can cover the subtitles")

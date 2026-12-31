@@ -31,7 +31,8 @@ class Preview(QWidget):
         painter.setBrush(scene)
         painter.drawRoundedRect(self.rect(), 10, 10)
         draw_card(painter, self.rect().adjusted(10, 10, -10, -10), self.sample, EVERYTHING, self._picture,
-                  [Subtitle("", "Let's explore this castle.", "この城を探検しよう。", 0)])
+                  [Subtitle("", "Let's explore this castle.", "この城を探検しよう。", 0,
+                            words=((0, 2), (2, 3), (3, 4), (4, 9)))])
 
 
 class SettingsPage(QWidget):

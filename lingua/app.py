@@ -10,10 +10,10 @@ from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import lingua
-from lingua import settings, theme
+from lingua import settings, source_menu, theme
 from lingua.dictionary import Dictionary
 from lingua.discord import Discord
-from lingua.engine import PAUSED, STOPPED, Engine
+from lingua.engine import STOPPED, Engine
 from lingua.history import History
 from lingua.hotkeys import Hotkeys, parse
 from lingua.identity import Identities, app_name
@@ -116,6 +116,8 @@ class App(QObject):
         overlay.changed.connect(self._show_names)  # the toolbar turns names on and off
         overlay.asked.connect(lambda what: self._overlay_asked(source, what))
         overlay.word_clicked.connect(lambda *clicked: self.popup.show_word(*clicked, source.id))
+        overlay.toggled.connect(lambda: self.layouts.watch_front())
+        overlay.menu_wanted.connect(lambda where: source_menu.popup(self, source, overlay, where))
         overlay.set_editing(self.editing)
 
     def _read(self, source, original, translated):
@@ -151,9 +153,7 @@ class App(QObject):
         if state == STOPPED:
             self.identities.forget(source_id)
         if source_id in self.overlays:
-            self.overlays[source_id].set_paused(state == PAUSED)
-            if state == STOPPED:
-                self.overlays[source_id].clear()  # or a new start would put its website above these words
+            self.overlays[source_id].set_state(state)
 
     def _show_identity(self, source_id):
         if source_id in self.overlays:
@@ -173,6 +173,12 @@ class App(QObject):
             self.window.dashboard.rebuild()
             if session:
                 self.engine.start(source)
+
+    def start_source(self, source):
+        """Start means the user wants to see the subtitles, also when they were hidden before."""
+        if not source.visible:
+            self.set_visible([source], True)
+        self.engine.start(source)
 
     def add_source(self):
         self._edit(None)
@@ -195,7 +201,7 @@ class App(QObject):
         self.overlays[source.id].identify()
         self.overlays[source.id].clear()  # what is there came from the previous app or language
         self.window.dashboard.rebuild()
-        self.engine.start(source)
+        self.start_source(source)
 
     edit_source = _edit
 
@@ -233,8 +239,11 @@ class App(QObject):
     def remove_source(self, source):
         self.engine.stop(source.id)
         self.identities.forget(source.id)
-        self.overlays.pop(source.id).deleteLater()
+        overlay = self.overlays.pop(source.id)
+        overlay.close()
+        overlay.deleteLater()
         self.settings.sources.remove(source)
+        self.layouts.watch_front()
         self.save()
         self.window.dashboard.rebuild()
 
@@ -247,7 +256,13 @@ class App(QObject):
         self.window.dashboard.rebuild()
 
     def toggle_visible(self):
-        self.set_visible(self.settings.sources, not any(source.visible for source in self.settings.sources))
+        """Every press does something the user sees, so only sources that are running decide the direction."""
+        running = [source for source in self.settings.sources
+                   if self.editing or self.overlays[source.id].state != STOPPED]
+        if running:
+            self.set_visible(self.settings.sources, not any(source.visible for source in running))
+        else:
+            self.tray.showMessage("No subtitles to show", "Open Lingua and press Start.")
 
     def toggle_editing(self):
         self.editing = not self.editing

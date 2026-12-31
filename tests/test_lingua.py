@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt5.QtCore import QRect
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QPoint, QRect
+from PyQt5.QtGui import QContextMenuEvent
+from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox
 
 from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, translate, window
 from lingua.pages import dashboard
@@ -387,6 +388,8 @@ def test_dashboard_shows_what_a_source_is_doing(qt):
     assert board.cards[key].status.text() == "Listening"
     board.cards[key].show_state(engine.FAILED, "No sound card")
     assert board.cards[key].detail.text() == "No sound card"
+    board.cards[key].show_state(engine.WAITING, "not open")
+    assert board.cards[key].detail.text() == "Waiting for Discord"
 
 
 def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):
@@ -477,12 +480,78 @@ def test_saved_source_opens_again_and_its_controls_follow_it(qt, monkeypatch):
     lingua.toggle_editing()
     lingua.engine.status.emit(source.id, engine.PAUSED, "")
     assert box._toolbar.pause.accessibleName() == "Resume"
-    card._fill_menu()
-    actions = {action.text(): action for action in card._menu.actions()}
-    actions["Lock"].trigger()
+    def actions():
+        card._fill_menu()
+        return {action.text(): action for action in card._menu.actions() if action.text()}
+    assert list(actions()) == ["Resume", "Stop", "Hide subtitles", "Lock", "Quick settings", "Mark words",
+                               "Click without edit mode", "Earlier subtitles", "Change…", "Remove"]
+    actions()["Lock"].trigger()
     before = box.geometry()
     lingua.change_look("font_size", 48)
     assert source.locked and box.geometry() == before
     lingua.toggle_editing()
-    card._fill_menu()
-    assert "Quick settings" not in [action.text() for action in card._menu.actions()]
+    actions()["Mark words"].trigger()
+    actions()["Click without edit mode"].trigger()
+    assert not source.look.show_words and not source.click_through and actions()["Click without edit mode"].isChecked()
+    opened = []
+    monkeypatch.setattr(lingua.popup, "show_word", lambda *args: opened.append(args))
+    actions()["Earlier subtitles"].trigger()
+    assert opened[0][:2] == ("", -1) and opened[0][-1] == source.id
+    actions()["Unlock"].trigger()
+    source.learn = "de"
+    assert not source.locked and "Mark words" not in actions()
+
+
+def right_click(widget, point):
+    QApplication.sendEvent(widget, QContextMenuEvent(QContextMenuEvent.Mouse, point, widget.mapToGlobal(point)))
+
+
+def test_right_click_opens_the_same_menu_and_removing_asks_first(qt, monkeypatch):
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Game", locked=True)]))
+    lingua = app.App(qt)
+    source, = lingua.settings.sources
+    box, asked, menus = lingua.overlays[source.id], [], []
+    monkeypatch.setattr(QMenu, "popup", lambda self, where: menus.append(self))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: asked.append(args) or answer)
+    lingua.toggle_editing()
+    right_click(box._toolbar.lock, QPoint(5, 5))
+    right_click(box, QPoint(40, 60))
+    lingua.window.show()
+    right_click(lingua.window.dashboard.cards[source.id], QPoint(5, 5))
+    texts = [[action.text() for action in menu.actions()] for menu in menus]
+    lingua.window.open_page(2)
+    assert lingua.window._nav.checkedId() == 2
+    assert len(texts) == 3 and texts[0] == texts[1] == texts[2] and "Start" in texts[0]
+    remove = menus[1].actions()[-1]
+    answer = QMessageBox.No
+    remove.trigger()
+    assert lingua.settings.sources == [source] and asked[0][-1] == QMessageBox.No
+    answer = QMessageBox.Yes
+    remove.trigger()
+    assert not lingua.settings.sources and not lingua.overlays and not box.isVisible()
+    lingua.window.close()
+
+
+def test_every_press_of_the_shortcut_is_visible_and_start_shows_a_hidden_source(qt, monkeypatch):
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Game"), settings.Source("Chat", visible=False)]))
+    lingua = app.App(qt)
+    started, told = [], []
+    monkeypatch.setattr(lingua.engine, "start", started.append)
+    monkeypatch.setattr(lingua.tray, "showMessage", lambda *args: told.append(args))
+    game, chat = lingua.settings.sources
+    lingua.toggle_visible()
+    assert told and game.visible and not chat.visible  # nothing is running, so nothing would change on the screen
+    lingua.window.dashboard.cards[chat.id].start.click()
+    assert chat.visible and started == [chat]
+    lingua.engine.status.emit(chat.id, engine.LISTENING, "")
+    chat_box = lingua.overlays[chat.id]
+    assert chat_box.isVisible() and not lingua.overlays[game.id].isVisible()
+    lingua.set_visible([chat], False)
+    lingua.toggle_visible()  # the other one is not hidden, but it does not run
+    assert chat_box.isVisible()
+    lingua.toggle_visible()
+    assert not chat_box.isVisible()
+    lingua.toggle_visible()
+    assert chat_box.isVisible() and len(told) == 1
+    lingua.engine.status.emit(chat.id, engine.STOPPED, "")
+    assert not chat_box.isVisible()

@@ -5,15 +5,14 @@ import time
 import psutil
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QHBoxLayout, QMenu, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QHBoxLayout, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
-from lingua import engine, theme
+from lingua import engine, source_menu, theme
 from lingua.models import LANGUAGES
+from lingua.overlay import STATES, waiting_for
 from lingua.settings import MAX_SOURCES
 from lingua.widgets import Card, label
 
-STATES = {engine.STARTING: "Loading", engine.WAITING: "Waiting", engine.LISTENING: "Listening",
-          engine.PAUSED: "Paused", engine.FAILED: "Problem"}
 SPEAKING = -45  # dBFS
 
 
@@ -24,7 +23,7 @@ class SourceCard(Card):
         picture = label()
         picture.setPixmap(app.identities.line_icon(source, accent, 22))
         self.status, self.detail = label(), label(kind="muted")
-        self.start = QPushButton("Start", clicked=lambda: app.engine.start(source))
+        self.start = QPushButton("Start", clicked=lambda: app.start_source(source))
         self.start.setAccessibleDescription(f"Start {source.name}")
         gear = QPushButton(QIcon(theme.line_icon("settings")), "", accessibleName=f"Options for {source.name}")
         gear.setObjectName("gear")
@@ -50,7 +49,7 @@ class SourceCard(Card):
         self._say(STATES.get(state, ""), self.app.colors["error"] if state == engine.FAILED else self.accent)
         detail = f"{LANGUAGES[self.source.listen]} → {LANGUAGES[self.source.learn]}"
         if state == engine.WAITING:
-            detail = f"Starts when {self.source.name} opens"
+            detail = waiting_for(self.source)
         elif state == engine.FAILED:
             detail = message
         elif not self.source.visible:
@@ -71,27 +70,11 @@ class SourceCard(Card):
             self._say("Active" if level > SPEAKING else "Listening", self.accent)
 
     def _fill_menu(self):
-        app, source, menu = self.app, self.source, self._menu
-        menu.clear()
-        if self.state == engine.PAUSED:
-            menu.addAction("Resume", lambda: app.engine.pause(source.id, False))
-        elif self.state == engine.LISTENING:
-            menu.addAction("Pause", lambda: app.engine.pause(source.id, True))
-        if self.state != engine.STOPPED:
-            menu.addAction("Stop", lambda: app.engine.stop(source.id))
-        menu.addAction("Hide subtitles" if source.visible else "Show subtitles",
-                       lambda: app.set_visible([source], not source.visible))
-        if app.editing:
-            overlay = app.overlays[source.id]
-            menu.addAction("Unlock" if source.locked else "Lock", overlay.toggle_locked)
-            menu.addAction("Quick settings", overlay.toggle_quick_settings)
-        menu.addSeparator()
-        menu.addAction("Change…", lambda: app.edit_source(source))
-        menu.addAction("Remove", self._remove)
+        source_menu.fill(self._menu, self.app, self.source, self.app.window)
 
-    def _remove(self):
-        if QMessageBox.question(self, "Lingua", f"Remove {self.source.name} and its subtitle settings?") == QMessageBox.Yes:
-            self.app.remove_source(self.source)
+    def contextMenuEvent(self, event):
+        """A right click, or the menu key while something on the card has the focus."""
+        source_menu.popup(self.app, self.source, self.app.window, event.globalPos())
 
 
 def slot(app):

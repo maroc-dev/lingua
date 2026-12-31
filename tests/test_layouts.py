@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import pytest
 from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QWidget
 
-from lingua import app, hotkeys, layouts, overlay, settings
+from lingua import app, engine, hotkeys, layouts, overlay, settings
 from lingua.pages.layouts import LayoutsPage
 from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
 
@@ -223,6 +223,52 @@ def test_the_foreground_hook_exists_only_while_a_profile_has_an_app(lingua):
     assert lingua.layouts._hook
     lingua.layouts.remove_app("Gaming", sys.executable)
     assert lingua.layouts._hook is None
+
+
+def test_another_window_in_front_brings_the_shown_boxes_up_once(lingua, monkeypatch):
+    game, chat = lingua.overlays.values()
+    game.set_state(engine.LISTENING)
+    raised = []
+    monkeypatch.setattr(QApplication, "activeWindow", lambda: None)
+    for box in (game, chat):
+        monkeypatch.setattr(box, "raise_", lambda box=box: raised.append(box))
+    lingua.layouts._came_to_front("C:/other.exe")
+    lingua.layouts._came_to_front("")  # Windows does not name every program
+    QTest.qWait(500)
+    assert raised == [game] and not lingua.layouts._raise.isActive()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the foreground event is Windows only")
+def test_the_foreground_hook_exists_while_a_box_is_shown(lingua):
+    box = next(iter(lingua.overlays.values()))
+    box.set_state(engine.LISTENING)
+    assert lingua.layouts._hook
+    box.set_state(engine.STOPPED)
+    assert lingua.layouts._hook is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the order of windows is Windows only")
+def test_a_box_comes_above_another_window_that_is_always_on_top(lingua, monkeypatch):
+    monkeypatch.setattr(QApplication, "activeWindow", lambda: None)
+    user = ctypes.windll.user32
+    user.GetWindow.restype, user.GetWindow.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]
+    box = next(iter(lingua.overlays.values()))
+    box.set_state(engine.LISTENING)
+    other = QWidget(None, Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+    other.show()
+    other.raise_()
+
+    def above():
+        """The windows between the box and the top, nearest first."""
+        window, found = int(box.winId()), []
+        while window := user.GetWindow(window, 3):
+            found.append(window)
+        return found
+    assert int(other.winId()) in above()
+    before = user.GetForegroundWindow()
+    box.bring_up()
+    assert int(other.winId()) not in above() and user.GetForegroundWindow() == before
+    other.close()
 
 
 def test_a_failed_save_keeps_the_older_file_whole_and_says_so_in_the_tray(lingua, monkeypatch):

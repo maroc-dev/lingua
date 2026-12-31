@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
@@ -17,6 +18,18 @@ from pywinauto import Desktop, keyboard, mouse
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 EXE, DATA = LOCAL / "Programs" / "Lingua" / "Lingua.exe", LOCAL / "Lingua"
+# A plain window over the whole screen, so every other colour in the place of the subtitles is theirs.
+COLOUR = (255, 0, 255)
+BACKDROP = """
+import sys, tkinter
+root = tkinter.Tk()
+root.title("Lingua test backdrop")
+root.configure(background="#%02X%02X%02X")
+root.attributes("-fullscreen", True, "-topmost", True)
+root.update()
+root.attributes("-topmost", sys.argv[1] == "topmost")
+root.mainloop()
+""" % COLOUR
 SPEECH = Path(__file__).parent / "data" / "en.wav"
 user32 = ctypes.WinDLL("user32")
 user32.FindWindowW.restype = user32.WindowFromPoint.restype = user32.GetAncestor.restype = wintypes.HWND
@@ -58,6 +71,46 @@ def rect(handle):
     return result.left, result.top, result.right, result.bottom
 
 
+def grab(handle):
+    return ImageGrab.grab(rect(handle), all_screens=True).convert("RGB")
+
+
+def changed(before, after):
+    """The share of the pixels that are different."""
+    return sum(max(abs(a - b) for a, b in zip(*pair)) > 24
+               for pair in zip(before.getdata(), after.getdata())) / (before.width * before.height)
+
+
+@contextmanager
+def backdrop(topmost=False):
+    """The plain window behind the subtitles, clicked last, the way a game is."""
+    process = subprocess.Popen([sys.executable, "-c", BACKDROP, "topmost" if topmost else "normal"])
+    try:
+        window = wait("the backdrop opens", lambda: user32.FindWindowW(None, "Lingua test backdrop"), 30)
+        time.sleep(1)
+        mouse.click(coords=(20, 20))
+        wait("the backdrop is in front", lambda: user32.GetForegroundWindow() == window, 10)
+        time.sleep(1)
+        yield
+    finally:
+        process.kill()
+        process.wait()
+
+
+def check_drawn(where, shots, topmost=False):
+    """IsWindowVisible also says yes for a window that is covered or was never drawn, so look at the screen itself."""
+    ImageGrab.grab(all_screens=True).save(shots / f"{where}.png")
+    handle = wait(f"the box has a window: {where}", overlay, 10)
+    with backdrop(topmost):
+        ImageGrab.grab(all_screens=True).save(shots / f"{where}-over-a-window.png")
+        pixels = list(grab(handle).getdata())
+        card = sum(max(pixel) < 90 for pixel in pixels)
+        text = sum(min(pixel) > 130 for pixel in pixels)
+        assert card > 3000 and text > 50, f"the box is not on the screen, {where}: {card} card and {text} text pixels"
+        assert user32.GetForegroundWindow() != handle, "the box must not take the keyboard"
+        step(f"on the screen: {where}, {card} card and {text} text pixels")
+
+
 def takes_clicks(handle):
     """Whether a click in the middle of the subtitles lands on them or on the app below."""
     left, top, right, bottom = rect(handle)
@@ -69,6 +122,10 @@ def running():
     return [p for p in psutil.process_iter(["exe"]) if p.info["exe"] and Path(p.info["exe"]) == EXE]
 
 
+def menus():
+    return Desktop(backend="win32").windows(process=running()[0].pid, class_name_re="Qt.*Popup.*")
+
+
 def main(setup, shots):
     def picture(name):
         ImageGrab.grab(all_screens=True).save(shots / f"{name}.png")
@@ -77,7 +134,8 @@ def main(setup, shots):
     subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=300)
     size = sum(file.stat().st_size for file in EXE.parent.rglob("*") if file.is_file())
     step(f"installed, {size / 1e6:.0f} MB on disk")
-    script = f"$p = New-Object Media.SoundPlayer '{SPEECH}'; while ($true) {{ $p.PlaySync(); Start-Sleep 1 }}"
+    script = (f"$p = New-Object Media.SoundPlayer '{SPEECH}'; $p.Load(); "
+              "[Console]::Out.WriteLine('now'); while ($true) { $p.PlaySync(); Start-Sleep 1 }")
     player = None
     try:
         subprocess.Popen([EXE])
@@ -87,14 +145,19 @@ def main(setup, shots):
         started = time.monotonic()
         form.child_window(title="Download and start", control_type="Button").click_input()
         window = find("Lingua")
-        window.child_window(title_re="Listening|Active", control_type="Text").wait("exists", timeout=300)
+        window.child_window(title_re="Listening|Active", control_type="Text").wait("exists", timeout=1800)  # about 810 MB
         step(f"downloaded and listening after {time.monotonic() - started:.0f} s")
         picture("2-listening")
+        check_drawn("2a-before-the-first-subtitle", shots)
 
-        player = subprocess.Popen(["powershell", "-NoProfile", "-Command", script])
-        started = time.monotonic()
-        handle = wait("a subtitle appears", overlay, 60)
-        step(f"first subtitle {time.monotonic() - started:.1f} s after the sound started")
+        handle = wait("the small card", overlay, 10)
+        with backdrop():
+            before = grab(handle)
+            player = subprocess.Popen(["powershell", "-NoProfile", "-Command", script], stdout=subprocess.PIPE)
+            player.stdout.readline()  # PowerShell itself takes a second or more to start
+            started = time.monotonic()
+            wait("a subtitle takes the place of the small card", lambda: changed(before, grab(handle)) > 0.3, 60)
+            step(f"first subtitle {time.monotonic() - started:.1f} s after the sound started")
         time.sleep(1)
         picture("3-subtitle")
         assert user32.GetWindowLongW(handle, -20) & 0x8, "subtitles must stay on top"
@@ -117,12 +180,24 @@ def main(setup, shots):
         mouse.move(coords=(middle[0] - 90, middle[1] - 150))
         mouse.release(coords=(middle[0] - 90, middle[1] - 150))
         picture("4-editing")
+        mouse.right_click(coords=(middle[0] - 90, middle[1] - 150))
+        wait("the menu opens", menus, 10)
+        picture("4a-menu")
+        keyboard.send_keys("{ESC}")
+        wait("the menu closes", lambda: not menus(), 10)
         after = rect(handle)
         assert after[0] < before[0] and after[1] < before[1], f"dragging did nothing: {before} {after}"
         wait("the new place is saved", lambda: json.loads(
             (DATA / "settings.json").read_text(encoding="utf-8"))["sources"][0]["place"]["y"] < 0.75, 5)
         keyboard.send_keys("^%e")
         wait("clicks pass through again", lambda: overlay() and not takes_clicks(overlay()), 30)
+        check_drawn("4b-after-edit-mode", shots)
+        check_drawn("4c-above-a-window-that-is-always-on-top", shots, topmost=True)
+
+        step("10 s without sound")
+        player.kill()
+        time.sleep(10)
+        check_drawn("4d-10-s-after-the-sound", shots)
 
         for number, name in enumerate(("Languages", "Settings"), 5):
             window.child_window(title=name, found_index=0).click_input()
@@ -138,7 +213,8 @@ def main(setup, shots):
         assert not overlay(), "hidden subtitles came back by themselves"
         assert window.child_window(title_re="Listening|Active", control_type="Text").exists(), "hiding stopped the source"
         keyboard.send_keys("^%h")
-        wait("the subtitles return", overlay, 30)
+        wait("the subtitles return", overlay, 5)
+        check_drawn("6a-after-hide-and-show", shots)
 
         step("a second start only opens the window")
         subprocess.run([EXE], check=True, timeout=30)

@@ -12,6 +12,7 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from lingua.edit_toolbar import TOOLBAR_HEIGHT, EditToolbar, QuickSettings
+from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING
 from lingua.settings import Place
 from lingua.theme import THEMES
 
@@ -20,9 +21,17 @@ SMALLEST = QSize(260, 116)
 PAD = 13
 CARD = THEMES["dark"]
 EDGE = CARD["accents"][0]
+MARKS = QColor(EDGE), QColor(CARD["muted"])  # taking turns below the words
+for _mark in MARKS:
+    _mark.setAlphaF(0.75)
 # Chinese and Japanese share characters that each language draws differently.
 GLYPHS = {"ja": "Yu Gothic UI", "zh": "Microsoft YaHei UI", "ko": "Malgun Gothic"}
+STATES = {STARTING: "Starting", WAITING: "Waiting", LISTENING: "Listening", PAUSED: "Paused", FAILED: "Problem"}
 ALIGN = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}
+
+
+def waiting_for(source):
+    return f"Waiting for {source.custom_name or source.name}"
 
 
 def to_rect(place: Place, screens, primary) -> QRect:
@@ -70,6 +79,16 @@ def _shape(text, font, width, align):
     return layout, y
 
 
+def _row(font, language):
+    """The height of one row in this language. Its letters can come from another, taller font."""
+    return _shape({"ja": "あ", "zh": "中", "ko": "가"}.get(language, "x"), font, 1000, "left")[1]
+
+
+def _units(text, index):
+    """Qt counts UTF-16 units. Word lookups and marks take Python character indices."""
+    return len(text[:index].encode("utf-16-le")) // 2
+
+
 @dataclass
 class Text:
     layout: QTextLayout
@@ -78,25 +97,63 @@ class Text:
     sentence: str
     language: str
     offset: int = 0
+    marks: tuple = ()  # (line, rectangle, colour) below each word
+    first: int = 0  # lines before this one have rolled away
+    top: float = 0  # of the row, which for a word with a reading is above the word
+
+    def lines(self):
+        return [self.layout.lineAt(i) for i in range(self.first, self.layout.lineCount())]
 
     def hit(self, point):
         if not self.language:
             return None
         local = point - self.pos
-        for i in range(self.layout.lineCount()):
-            line = self.layout.lineAt(i)
+        for line in self.lines():
             if line.naturalTextRect().contains(local):
                 cursor = line.xToCursor(local.x(), QTextLine.CursorOnCharacter)
                 if cursor < line.textStart() + line.textLength():
-                    # Qt counts UTF-16 units. Word lookups take Python character indices.
                     start = len(self.layout.text().encode("utf-16-le")[:2 * cursor].decode("utf-16-le", "ignore"))
                     index = self.offset + start
                     if index < len(self.sentence) and self.sentence[index] not in "\r\n":
                         return self.sentence, index, self.language
         return None
 
+    def mark(self, words):
+        """A thin line below each word. It lies in the space under the letters, so none of them moves."""
+        text, marks = self.layout.text(), []
+        for number, (start, end) in enumerate(words):
+            start, end = start - self.offset, end - self.offset
+            if end <= 0 or start >= len(text):
+                continue
+            begins, ends = _units(text, max(0, start)), _units(text, end)
+            for i in range(self.layout.lineCount()):
+                line = self.layout.lineAt(i)
+                first, last = max(begins, line.textStart()), min(ends, line.textStart() + line.textLength())
+                if first >= last:
+                    continue
+                # A word over several pieces, each with its own reading, gets one line without holes.
+                left = 0 if start < 0 and first == 0 else line.cursorToX(first)[0] + (first == begins and start >= 0)
+                goes_on = end > len(text) and i == self.layout.lineCount() - 1
+                right = line.width() if goes_on else line.cursorToX(last)[0] - (last == ends)
+                thick = max(1, round(self.layout.font().pixelSize() / 16))
+                marks.append((i, QRectF(left, line.y() + ceil(line.height()) - thick, max(1, right - left), thick),
+                              MARKS[number % 2]))
+        self.marks = tuple(marks)
+        return self
 
-def _ruby(sentence, pieces, font, small, width, align, y, color, language):
+
+def _roll(blocks, start, bottom, room):
+    """Let the first rows go until the rest fits, so the newest words are always there. The last row stays."""
+    tops = sorted({block.top + line.y() for block in blocks for line in block.lines()})
+    cut = next((top for top in tops if bottom - top <= room), tops[-1])
+    for block in blocks:
+        block.first = sum(block.top + line.y() < cut for line in block.lines())
+        block.pos -= QPointF(0, cut - start)
+        block.top -= cut - start
+    return [block for block in blocks if block.lines()], bottom - (cut - start)
+
+
+def _ruby(sentence, pieces, words, font, small, width, align, y, color, language):
     reading_metrics, metrics = QFontMetricsF(small), QFontMetricsF(font)
     rows, row, used = [], [], 0
     offset = 0
@@ -128,12 +185,20 @@ def _ruby(sentence, pieces, font, small, width, align, y, color, language):
         height = ceil(metrics.height())
         for base, reading, depth, rise, size, offset in row:
             if rise:
-                blocks.append(Text(reading, QPointF(x, top - rise), muted, "", ""))
-            blocks.append(Text(base, QPointF(x, top), color, sentence, language, offset))
+                blocks.append(Text(reading, QPointF(x, top - rise), muted, "", "", top=y))
+            blocks.append(Text(base, QPointF(x, top), color, sentence, language, offset, top=y).mark(words))
             height = max(height, depth)
             x += size
         y = top + height + 2
     return blocks, y
+
+
+@dataclass
+class Hint:
+    """Stands in for a subtitle, with something to say about the box."""
+    translated: str
+    original = ""
+    speaker, readings, words, original_words, line = None, (), (), (), 0
 
 
 @dataclass
@@ -145,66 +210,119 @@ class Header:
 
 
 class CardLayout:
-    def __init__(self, area, source, name, lines, editing):
+    """Where everything on a card goes. before: the layout of the same sentence with fewer words."""
+
+    def __init__(self, area, source, name, lines, editing, state=LISTENING, before=None):
         self.look, self.editing = source.look, editing
         self.width = max(1, area.width() - 2 * PAD)
         self.icon = max(16, min(28, round(self.look.font_size * 0.9)))
         self.header_font = _font(max(13, min(18, self.look.font_size * 0.65)), "en", self.look.font_family)
         top = PAD + (TOOLBAR_HEIGHT if editing else 0)
-        room = area.height() - PAD
-        if not lines:
-            hint = "Overlay locked" if source.locked else "Drag to move"
-            lines = [("", hint, None, ())]
-        while True:
-            headers, text, height = self._content(source, name, lines, top, 1, True)
-            if height <= room or len(lines) == 1:
-                break
-            lines = lines[1:]
-        if height > room:
-            for scale, originals in ((0.85, True), (0.7, True), (0.7, False)):
-                headers, text, height = self._content(source, name, lines, top, scale, originals)
-                if height <= room:
-                    break
-        self.headers, self.text = headers, text
-        height = min(area.height(), height + PAD)
-        self.card = QRect(area)
-        if not editing:
-            self.card.setTop(area.bottom() + 1 - height)
+        self.headers, self.text, self.avatars = [], [], {}
+        self.count, self.rolled, self.card = len(lines), bool(before and before.rolled), QRect(area)
+        if editing and (not lines or not source.visible):
+            hint = ("Hidden. Click the eye above to show it." if not source.visible else
+                    "Overlay locked" if source.locked else "Drag to move")
+            self._fit(source, name, [Hint(hint)], top, area.height() - PAD)
+        elif lines:
+            self._fit(source, name, lines[-before.count:] if before else lines, top, area.height() - PAD)
+        else:
+            self._wait(source, name, state, area, top)
+        if lines and not editing:
+            height = self.bottom + PAD
+            if lines[-1].line:  # a sentence that still grows has its room from the start, so the card stays as it is
+                height = max(height, self._reserve(source) + PAD, before.card.height() if before else 0)
+            self.card.setTop(area.bottom() + 1 - min(area.height(), height))
         self.origin = QPointF(self.card.topLeft() + QPoint(PAD, 0))
         self.clip = QRectF(self.card.adjusted(PAD, top, -PAD, -PAD))
         self.avatars = {header.speaker.avatar: _avatar(header.speaker.avatar, self.icon)
-                        for header in headers if header.speaker and header.speaker.avatar}
+                        for header in self.headers if header.speaker and header.speaker.avatar}
 
-    def _content(self, source, name, lines, y, scale, originals):
+    def _wait(self, source, name, state, area, top):
+        """The small card between two sentences, where the next one will appear."""
+        metrics, x = QFontMetrics(self.header_font), self.icon + 8
+        said = waiting_for(source) if state == WAITING else f" · {STATES.get(state, '')}"
+        if state != WAITING:
+            said = metrics.elidedText(name, Qt.ElideRight, self.width - x - metrics.horizontalAdvance(said)) + said
+        said = metrics.elidedText(said, Qt.ElideRight, self.width - x)
+        self.headers = [Header(top, said, None, x)]
+        self.card.setTop(area.bottom() + 1 - self.icon - 2 * PAD)
+        width = min(area.width(), metrics.horizontalAdvance(said) + 1 + x + 2 * PAD)
+        slack = area.width() - width
+        self.card.moveLeft(area.left() + {"center": slack // 2, "right": slack}.get(self.look.align, 0))
+        self.card.setWidth(width)
+
+    def _fit(self, source, name, lines, top, room):
+        live = lines[-1].line
+        while (height := self._content(source, name, lines, top)) > room and len(lines) > 1:
+            lines = lines[1:]
+        self.count = len(lines)
+        if height > room:
+            self.rolled = bool(live)
+            for scale, originals in (((1, True),) if live else ()) + ((0.85, True), (0.7, True), (0.7, False)):
+                height = self._content(source, name, lines, top, scale, originals, room if live else 0)
+                if height <= room:
+                    break
+        self.bottom = height
+
+    def _fonts(self, source, scale):
         look = self.look
-        big = _font(look.font_size * scale, source.learn, look.font_family, QFont.DemiBold)
-        small = _font(look.font_size * scale * 0.68, source.listen, look.font_family)
-        ruby = _font(look.font_size * scale * 0.48, source.learn, look.font_family)
+        return (_font(look.font_size * scale, source.learn, look.font_family, QFont.DemiBold),
+                _font(look.font_size * scale * 0.68, source.listen, look.font_family),
+                _font(look.font_size * scale * 0.48, source.learn, look.font_family))
+
+    def _reserve(self, source):
+        """The bottom of the newest sentence once it has two rows of each language, which is about where one ends."""
+        look, (big, small, ruby) = self.look, self._fonts(source, 1)
+        big, small, ruby = _row(big, source.learn), _row(small, source.listen), _row(ruby, source.learn)
+        above = ruby + 2 if look.show_reading and source.learn in ("ja", "zh") else 0
+        return self.start + 2 * (big + above) + 2 + (2 * small + 2) * look.show_original
+
+    def _content(self, source, name, lines, y, scale=1, originals=True, room=0):
+        look = self.look
+        big, small, ruby = self._fonts(source, scale)
         translated_color, muted = QColor(look.text_color), QColor(CARD["muted"])
-        mixed = len({speaker.id if speaker else None for _, _, speaker, _ in lines}) > 1
-        headers, text = [], []
-        for i, (original, translated, speaker, readings) in enumerate(lines):
-            if mixed or (i == 0 and (speaker or not self.editing)):
+        speakers = [line.speaker if source.speakers else None for line in lines]
+        mixed = len({speaker.id if speaker else None for speaker in speakers}) > 1
+        self.headers, self.text = [], []
+        for i, (line, speaker) in enumerate(zip(lines, speakers)):
+            original, translated = line.original, line.translated
+            if mixed or (i == 0 and (speaker or not (self.editing or self.rolled))):
                 title = f"{speaker.name} · Discord" if speaker else "Unknown speaker · Discord" if mixed else name
                 x = self.icon + 8 + (self.icon + 7 if speaker else 0)
                 title = QFontMetrics(self.header_font).elidedText(title, Qt.ElideRight, max(0, self.width - x))
-                headers.append(Header(y, title, speaker, x))
+                self.headers.append(Header(y, title, speaker, x))
                 y += self.icon + 5
-            if look.show_reading and readings and "".join(piece for piece, _ in readings) == translated:
-                blocks, y = _ruby(translated, readings, big, ruby, self.width, look.align, y, translated_color,
-                                  source.learn)
-                text.extend(blocks)
+            self.start = y
+            words = (line.words, line.original_words) if look.show_words else ((), ())
+            above = []
+            if look.show_reading and line.readings and "".join(piece for piece, _ in line.readings) == translated:
+                above, y = _ruby(translated, line.readings, words[0], big, ruby, self.width, look.align, y,
+                                 translated_color, source.learn)
             elif translated:
                 layout, height = _shape(translated, big, self.width, look.align)
-                text.append(Text(layout, QPointF(0, y), translated_color, translated, source.learn))
+                language = "" if isinstance(line, Hint) else source.learn
+                above = [Text(layout, QPointF(0, y), translated_color, translated, language, top=y).mark(words[0])]
                 y += height + 2
+            elif line.line:  # the translation comes a moment later, and must not push the original down
+                y += _row(big, source.learn) + 2
+            middle, below = y, []
             if originals and look.show_original and original:
                 layout, height = _shape(original, small, self.width, look.align)
-                text.append(Text(layout, QPointF(0, y), muted, original, source.listen))
+                below = [Text(layout, QPointF(0, y), muted, original, source.listen, top=y).mark(words[1])]
                 y += height + 2
+            if room and below and y > room:
+                below, y = _roll(below, middle, y, room - middle)
+            if room and above and y > room:
+                height = y - middle
+                above, bottom = _roll(above, self.start, middle, room - height - self.start)
+                for block in below:
+                    block.pos -= QPointF(0, middle - bottom)
+                y = bottom + height
+            self.text += above + below
             if i < len(lines) - 1:
                 y += 5
-        return headers, text, y
+        return y
 
     def hit(self, point):
         if self.clip.contains(QPointF(point)):
@@ -214,23 +332,44 @@ class CardLayout:
                     return match
         return None
 
-    def paint(self, painter, picture, visible):
+    def parts(self):
+        """Everything drawn on the card, by row, to find what an update changed."""
+        found = {(header.y, self.icon, header.text, header.speaker) for header in self.headers}
+        for block in self.text:
+            text, look = block.layout.text().encode("utf-16-le"), (block.layout.font().key(), block.color.name())
+            for i, line in enumerate(block.lines(), block.first):
+                start, y = 2 * line.textStart(), block.pos.y() + line.y()
+                marks = tuple((rect.getRect(), color.name()) for row, rect, color in block.marks if row == i)
+                x = block.pos.x() + line.naturalTextRect().x()
+                found.add((y, line.height(), text[start:start + 2 * line.textLength()], x, look, marks))
+        return found
+
+    def changed(self, before):
+        """The rectangles to draw again when this takes the place of before."""
+        return [QRectF(self.card.x(), self.origin.y() + part[0], self.card.width(), part[1]).toAlignedRect()
+                .adjusted(0, -2, 0, 2) for part in self.parts() ^ before.parts()]
+
+    def paint(self, painter, picture, clickable=False):
         painter.save()
         painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         shade = QColor(CARD["page"])
-        shade.setAlphaF(max(0.35, self.look.background_opacity) if self.editing else self.look.background_opacity)
+        # Windows hands clicks on a fully clear spot to the app below
+        lowest = 0.35 if self.editing else 0.01 if clickable else 0
+        shade.setAlphaF(max(lowest, self.look.background_opacity))
         painter.setBrush(shade)
         painter.setPen(QPen(QColor(EDGE), 1.5) if self.editing else Qt.NoPen)
         painter.drawRoundedRect(QRectF(self.card).adjusted(1, 1, -1, -1), 14, 14)
-        painter.setClipRect(self.clip)
-        if self.editing and not visible:
-            painter.setOpacity(0.45)
+        painter.setClipRect(self.clip, Qt.IntersectClip)
         painter.translate(self.origin)
         for header in self.headers:
             self._paint_header(painter, picture, header)
         for block in self.text:
+            for i, rect, color in block.marks:
+                if i >= block.first:
+                    painter.fillRect(rect.translated(block.pos), color)
             painter.setPen(block.color)
-            block.layout.draw(painter, block.pos)
+            for line in block.lines():
+                line.draw(painter, block.pos)
         painter.restore()
 
     def _paint_header(self, painter, picture, header):
@@ -273,20 +412,18 @@ def _avatar(path, size):
     return avatar
 
 
-def _content(source, lines):
-    return [(line.original, line.translated, getattr(line, "speaker", None) if source.speakers else None,
-             getattr(line, "readings", ())) for line in lines]
-
-
-def draw_card(painter, area, source, name, picture, lines, editing=False):
+def draw_card(painter, area, source, name, picture, lines):
     """Draw the card in the settings preview using the overlay's layout."""
-    CardLayout(area, source, name, _content(source, lines), editing).paint(painter, picture, source.visible)
+    CardLayout(area, source, name, lines, False).paint(painter, picture)
 
 
 class Overlay(QWidget):
     changed = pyqtSignal()  # place, look or name: save it
     asked = pyqtSignal(str)  # "pause" and "hide" toggle, "restart" after another language, "change" opens the form
-    word_clicked = pyqtSignal(str, int, str, QPoint)  # sentence, character in it, language, point on the screen
+    # sentence, character in it or -1 for no word, language, point on the screen
+    word_clicked = pyqtSignal(str, int, str, QPoint)
+    toggled = pyqtSignal()  # came to the screen or left it
+    menu_wanted = pyqtSignal(QPoint)
 
     def __init__(self, source, identities):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -295,9 +432,10 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.NoFocus)
         self.source, self.identities, self.editing = source, identities, False
-        self._toolbar, self._settings, self._paused = None, None, False
+        self._toolbar, self._settings, self.state = None, None, STOPPED
         self._layout_key, self._layout = None, None
         self._lines = []  # (time it expires, subtitle), oldest first
+        self._newest = None  # stays after its time on screen, for a click on the small card
         self._site = None  # the website last confirmed for these lines, "" for none we know, None before any answer
         self._grab = None
         self._expiry = QTimer(self, singleShot=True)
@@ -364,10 +502,33 @@ class Overlay(QWidget):
         site = self.identities.confirmed(self.source)
         if site is not None or not self._lines:
             self._site = site
-        self._lines.append((time.monotonic() + self.source.look.seconds, subtitle))
+        # Lines are numbered in the order they were said. The last words of one can come after the next one began.
+        number, same = subtitle.line, False
+        at = len(self._lines)
+        if number:
+            at = next((i for i, (_, old) in enumerate(self._lines) if old.line >= number), at)
+            same = at < len(self._lines) and self._lines[at][1].line == number
+        self._lines[at:at + same] = [(time.monotonic() + self.source.look.seconds, subtitle)]
+        self._newest = self._lines[-1][1]
         self.refresh()
+        if not same:
+            self.bring_up()
+
+    def bring_up(self):
+        """Above other windows that are always on top. It never takes the keyboard. Called once for each sentence or
+        window change, so two programs that both want to be on top do not fight."""
+        if self.isVisible() and not QApplication.activePopupWidget() and not QApplication.activeWindow():
+            self.raise_()  # for a window that stays on top Qt asks Windows for the top of those, without activating it
+
+    def open_sentence(self, where):
+        """The newest sentence without a chosen word, which also leads to the earlier ones."""
+        newest = self._newest
+        text = newest.translated or newest.original if newest else ""
+        language = self.source.learn if not newest or newest.translated else self.source.listen
+        self.word_clicked.emit(text, -1, language, where)
 
     def clear(self):
+        self._newest = None
         self._lines.clear()
         self.refresh()
 
@@ -375,8 +536,6 @@ class Overlay(QWidget):
         if editing == self.editing:
             return
         self.editing, self._grab = editing, None
-        # Changing a window flag hides the window. refresh() shows it again if it should be visible.
-        self.setWindowFlag(Qt.WindowTransparentForInput, not editing)
         if editing:
             now = time.monotonic()
             self._lines = [line for line in self._lines if line[0] > now]
@@ -395,15 +554,17 @@ class Overlay(QWidget):
             self._lines = [(until, subtitle) for _, subtitle in self._lines]
         self.refresh()
 
-    def set_paused(self, paused):
-        self._paused = paused
-        if self._toolbar:
-            self._toolbar.sync()
+    def set_state(self, state):
+        """What the engine says about the source, for the small card and the toolbar."""
+        self.state = state
+        if state == STOPPED:
+            self.clear()  # or a new start would put its website above these words
+        else:
+            self.refresh()
 
     def toggle_locked(self):
         self.source.locked = not self.source.locked
-        self._toolbar.sync()
-        self.update()
+        self.refresh()
         self.changed.emit()
 
     def toggle_quick_settings(self):
@@ -420,7 +581,7 @@ class Overlay(QWidget):
 
     def quick_setting_changed(self, field):
         if field == "language":
-            self._lines.clear()
+            self.clear()
         if field == "font_size":
             self.grow()
         if field in ("custom_name", "custom_icon"):
@@ -430,20 +591,39 @@ class Overlay(QWidget):
         self.changed.emit()
 
     def refresh(self):
-        """Redraw. An empty overlay is hidden completely, so it costs a game nothing."""
+        """Bring the window in line with the source. Without subtitles a small card waits, which costs a game nothing:
+        nothing is drawn and no timer runs until something changes. A hidden or stopped source has no window at all."""
         if not self.editing:
             now = time.monotonic()
             self._lines = [line for line in self._lines if line[0] > now]
         self._lines = self._lines[-max(1, self.source.look.lines):]
-        self.setVisible(self.editing or bool(self.source.visible and self._lines))
+        clicks = self.editing or not self.source.click_through
+        if clicks == bool(self.windowFlags() & Qt.WindowTransparentForInput):
+            self.setWindowFlag(Qt.WindowTransparentForInput, not clicks)  # this hides the window
+        shown = self.editing or bool(self.source.visible and (self._lines or self.state != STOPPED))
+        if shown != self.isVisible():
+            self.setVisible(shown)
+            self.bring_up()
+            self.toggled.emit()
         if self._toolbar:
             self._toolbar.sync()
-        self.update()
+        if shown:
+            self._redraw()
         if self._lines and self.source.visible and not self.editing:
             deadline = min(until for until, _ in self._lines)
             self._expiry.start(max(0, ceil((deadline - time.monotonic()) * 1000)))
         else:
             self._expiry.stop()
+
+    def _redraw(self):
+        """Ask for a new drawing of only what is different."""
+        key, before = self._layout_key, self._layout
+        card = self._card()
+        if not key or key[0] != self._layout_key[0] or card.card != before.card:
+            self.update()
+        elif card is not before:
+            for rect in card.changed(before):
+                self.update(rect)
 
     def _expire(self):
         self.refresh()
@@ -457,18 +637,23 @@ class Overlay(QWidget):
         self._size_toolbar()
 
     def _card(self):
-        source = self.source
-        key = (self.size(), self.devicePixelRatioF(), self.editing, source.locked, source.learn, source.listen,
-               source.speakers, tuple(vars(source.look).values()), tuple(subtitle for _, subtitle in self._lines))
+        source, lines = self.source, [subtitle for _, subtitle in self._lines]
+        # The state shows only on the small card, so a change of it draws nothing below a subtitle.
+        frame = (self.size(), self.devicePixelRatioF(), self.editing, source.visible, source.locked, source.learn,
+                 source.listen, source.speakers, source.click_through, tuple(vars(source.look).values()))
+        key = frame, None if lines else (self.state, source.custom_name, source.name), tuple(lines)
         if key != self._layout_key:
-            self._layout = CardLayout(self.rect(), source, self._name,
-                                      _content(source, [subtitle for _, subtitle in self._lines]), self.editing)
+            before = None
+            if lines and lines[-1].line and self._layout_key and self._layout_key[0] == frame:
+                old = self._layout_key[2]
+                before = self._layout if old and old[-1].line == lines[-1].line else None
+            self._layout = CardLayout(self.rect(), source, self._name, lines, self.editing, self.state, before)
             self._layout_key = key
         return self._layout
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        self._card().paint(painter, self._picture, self.source.visible)
+        self._card().paint(painter, self._picture, not self.source.click_through)
         if self.editing and not self.source.locked:
             painter.setPen(QPen(QColor(EDGE), 1.5))
             corner = self.rect().bottomRight() - QPoint(7, 7)
@@ -476,7 +661,7 @@ class Overlay(QWidget):
                 painter.drawLine(corner - QPoint(step, 0), corner - QPoint(0, step))
 
     def mousePressEvent(self, event):
-        if self.editing and event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and (self.editing or not self.source.click_through):
             corner = self.rect().bottomRight() - event.pos()
             resizing = corner.x() < HANDLE and corner.y() < HANDLE
             self._grab = (resizing, event.globalPos(), self.geometry(), False)
@@ -486,7 +671,7 @@ class Overlay(QWidget):
         delta = point - start
         moving = moving or delta.manhattanLength() >= QApplication.startDragDistance()
         self._grab = resizing, start, rect, moving
-        if moving and not self.source.locked:
+        if moving and self.editing and not self.source.locked:
             if resizing:
                 self.resize(max(SMALLEST.width(), rect.width() + delta.x()),
                             max(SMALLEST.height(), rect.height() + delta.y()))
@@ -505,7 +690,13 @@ class Overlay(QWidget):
             if moving and self.geometry() != start:
                 self.move_to(self.geometry())
                 self.changed.emit()
-            elif not moving and self._lines:
+            elif not moving:
                 match = self._card().hit(event.pos())
                 if match:
                     self.word_clicked.emit(*match, event.globalPos())
+                elif not self.editing:
+                    self.open_sentence(event.globalPos())
+
+    def contextMenuEvent(self, event):
+        if self.editing:
+            self.menu_wanted.emit(event.globalPos())
