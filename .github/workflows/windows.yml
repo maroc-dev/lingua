@@ -1,0 +1,243 @@
+name: Windows
+on:
+  pull_request:  # never pull_request_target, which would give code from a fork the secrets
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}  # there, each merge gets its release
+# The rules of main ask for the first three jobs by name. None of them may need another: a skipped check counts as passed.
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Only ruff, with its version and hashes from requirements.txt.
+      - run: |
+          sed -n '/^ruff==/,/[^\\]$/p' requirements.txt > "$RUNNER_TEMP/ruff.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/ruff.txt"
+      - run: ruff check .
+  build:
+    name: Tests and installer
+    runs-on: windows-latest
+    timeout-minutes: 90  # with building CTranslate2, which happens only after a change of its script
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      # The official CTranslate2 contains parts of Intel and NVIDIA that must not be in the installer. Lingua's own build takes
+      # its place for the tests too. Kept before them, so a run with a failed test does not build it again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ctranslate2
+        with:
+          path: build/ctranslate2
+          key: ctranslate2-cp312-${{ hashFiles('installer/build_ctranslate2.py') }}
+      - run: python installer/build_ctranslate2.py
+        if: steps.ctranslate2.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.ctranslate2.outputs.cache-hit != 'true'
+        with:
+          path: build/ctranslate2
+          key: ctranslate2-cp312-${{ hashFiles('installer/build_ctranslate2.py') }}
+      - run: python -m pip install --no-index --no-deps --force-reinstall --find-links build/ctranslate2 ctranslate2
+      - run: python installer/fetch_whisper.py
+      - run: python installer/build_voices.py
+      - run: python installer/build_tinyasr.py
+      # A virtual sound card, so the tests can play and record real audio.
+      - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759 # main of 2026-12-29, 4 commits after v1.0.6
+      - name: Let Windows keep a dump of a program that crashes
+        run: |
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key DumpFolder C:\dumps
+          Set-ItemProperty $key DumpType 1 -Type DWord
+      - run: python -m pytest -q -rs
+        env:
+          LINGUA_SOUND_TESTS: "1"
+      # Discord forbids application IDs in public code. Without the secret, as for a fork, the installer has none.
+      - name: Add Lingua's Discord application ID
+        if: ${{ !cancelled() }}
+        shell: python
+        env:
+          DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
+        run: |
+          import os, sys
+          sys.path.insert(0, os.getcwd())
+          from lingua.discord import BUILT_IN, valid_client_id
+          value = os.environ["DISCORD_APP_ID"].strip()
+          if value and not valid_client_id(value):
+              print("::error::The secret DISCORD_APP_ID is not a Discord application ID. It must be only digits.")
+              sys.exit(1)
+          if value:
+              BUILT_IN.write_text(value, encoding="ascii")
+          print("The installer gets Lingua's ID." if value else "No DISCORD_APP_ID secret, so the installer has no ID.")
+      # The number of the run makes every build newer than the ones before. It starts at 1 again if this file is renamed.
+      - name: Give this build its version
+        id: version
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import os, pathlib, re, sys
+          file = pathlib.Path("lingua/__init__.py")
+          text, found = re.subn(r'^VERSION = "(\d+\.\d+\.\d+)"$', rf'VERSION = "\1.{os.environ["GITHUB_RUN_NUMBER"]}"',
+                                file.read_text(encoding="utf-8"), flags=re.M)
+          if found != 1:
+              sys.exit("::error::lingua/__init__.py needs one line VERSION with three numbers.")
+          file.write_text(text, encoding="utf-8")
+          version = re.search(r'^VERSION = "(.+)"$', text, re.M)[1]
+          print("This is Lingua", version)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+      # A failed test does not stop the installer check, so one run shows everything. The run still fails.
+      - run: pyinstaller --noconfirm installer/lingua.spec
+        if: ${{ !cancelled() }}
+      - name: Build the installer
+        if: ${{ !cancelled() }}
+        run: |
+          $version = python -c "import lingua; print(lingua.VERSION)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" installer\Lingua.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Installer: {0:N0} MB" -f ((Get-Item dist\Lingua-Setup.exe).Length / 1MB)
+          "Lingua's Discord ID is inside: {0}" -f (Test-Path dist\Lingua\_internal\lingua\assets\discord-app-id.txt)
+      - name: Start the process for the graphics card from the built program
+        if: ${{ !cancelled() }}
+        run: python -m pytest -q -rs tests/test_windows_second.py
+        env:
+          LINGUA_EXE: ${{ github.workspace }}\dist\Lingua\Lingua.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Lingua-Setup
+          path: dist/Lingua-Setup.exe
+      - name: Install, use and uninstall it like a person would
+        if: ${{ !cancelled() }}
+        run: python tests/windows_e2e.py dist/Lingua-Setup.exe screenshots
+      - name: Show where a program crashed
+        if: ${{ !cancelled() }}
+        run: |
+          $dumps = Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue
+          foreach ($dump in $dumps) {
+            "== $($dump.Name)"
+            & "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -z $dump.FullName -c ".lastevent; .ecxr; kn 100; ~*k 40; q" `
+              -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
+          }
+          if ($dumps) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+  # A job of its own, so the files for the software graphics card never touch the machine that builds the installer.
+  graphics:
+    name: Graphics card
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python installer/fetch_whisper.py
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\downloads
+          key: mesa-26.2.5-vulkan-1.4.370.0-ggml-tiny-q5_1
+      # GitHub's machines have no graphics card. Mesa's lavapipe is one made of software.
+      - name: Install a software graphics card and a tiny speech model
+        run: |
+          $ErrorActionPreference = "Stop"
+          $downloads = "$env:RUNNER_TEMP\downloads"
+          New-Item -ItemType Directory -Force $downloads | Out-Null
+          $files = @(
+            @("mesa.7z", "https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z",
+              "997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2"),
+            @("vulkan.zip", "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan-runtime-components.zip",
+              "c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f"),
+            @("ggml-tiny-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
+              "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"))
+          foreach ($file in $files) {
+            $name, $url, $sha256 = $file
+            if (-not (Test-Path "$downloads\$name")) {
+              curl.exe --fail --silent --show-error --location --retry 3 --output "$downloads\$name" $url
+              if ($LASTEXITCODE) { throw "$name could not be downloaded." }
+            }
+            if ((Get-FileHash "$downloads\$name" -Algorithm SHA256).Hash -ne $sha256) {
+              Remove-Item "$downloads\$name"
+              throw "$name is not the pinned file."
+            }
+          }
+          7z x -y "-o$env:RUNNER_TEMP\mesa" "$downloads\mesa.7z" x64\vulkan_lvp.dll x64\lvp_icd.x86_64.json
+          if ($LASTEXITCODE) { throw "Mesa could not be unpacked." }
+          7z e -y "-o$env:RUNNER_TEMP\vulkan" "$downloads\vulkan.zip" "VulkanRT-X64-1.4.370.0-Components\x64\vulkan-1.dll"
+          if ($LASTEXITCODE) { throw "The Vulkan loader could not be unpacked." }
+          Copy-Item "$env:RUNNER_TEMP\vulkan\vulkan-1.dll" "$env:SystemRoot\System32"
+          # Like a real driver. The loader ignores environment variables in a process with administrator rights.
+          New-Item -Force HKLM:\SOFTWARE\Khronos\Vulkan\Drivers | Out-Null
+          New-ItemProperty HKLM:\SOFTWARE\Khronos\Vulkan\Drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
+          "LINGUA_TINY_WHISPER=$downloads\ggml-tiny-q5_1.bin" >> $env:GITHUB_ENV
+      - run: python -m pytest -q -rs tests/test_second.py tests/test_windows_second.py
+  # Every merge into main that changes what people get. No code of the repository runs here, because this job may write.
+  release:
+    name: Release
+    needs: [lint, build, graphics]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Compared with the newest release, also a withdrawn one (a pre-release), so taking a bad change back is new too.
+      # GitHub lists 300 files at most. An older run that is started again has none, because the release is ahead of it.
+      - name: Look for changes that people get
+        id: look
+        run: |
+          new=true
+          last=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
+          if [ -n "$last" ]; then
+            new=$(gh api "repos/$GH_REPO/compare/$last...$GITHUB_SHA" --jq '
+              (.files | length >= 300) or any(.files[] | .filename, .previous_filename // empty;
+                test("^(docs|tests|tools|\\.github)/|^(README|CONTRIBUTING|CODE_OF_CONDUCT|PRIVACY|SECURITY)\\.md$|^(pyproject\\.toml|\\.gitignore)$") | not)')
+          fi
+          echo "Last release: ${last:-none}. Something new for people: $new"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.look.outputs.new == 'true'
+        with:
+          name: Lingua-Setup
+      # With a file, gh makes a draft, uploads and only then publishes, so nobody ever sees a release without its file.
+      # lingua/update.py looks for exactly this file name and at most four digits in each part of the version.
+      - name: Publish the release
+        if: steps.look.outputs.new == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if ! [[ $VERSION =~ ^[0-9]{1,4}(\.[0-9]{1,4}){3}$ ]]; then
+            echo "::error::The build has no usable version."
+            exit 1
+          fi
+          gh release create "v$VERSION" Lingua-Setup.exe --target "$GITHUB_SHA" --generate-notes --title "Lingua $VERSION"

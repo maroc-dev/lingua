@@ -1,0 +1,513 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..4341471 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -46,6 +46,7 @@ mod compat;
+ mod context;
+ mod fbank;
+ mod kernels;
++mod lingua;
+ pub mod lid;
+ mod model;
+ #[cfg(feature = "c-api")]
+diff --git a/src/lingua.rs b/src/lingua.rs
+new file mode 100644
+index 0000000..41e5190
+--- /dev/null
++++ b/src/lingua.rs
+@@ -0,0 +1,99 @@
++//! What Lingua needs of the recognizer: words as they are said, and one pass over a whole sentence. The caller decides
++//! where sentences end, so there is no voice detector here and no session.
++#![allow(unsafe_code)]
++
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use crate::model::{Model, Stream, Token};
++use crate::text::EOU_TOKEN;
++
++/// A piece of text and the frame of 40 ms it was heard at.
++#[repr(C)]
++pub struct Piece {
++    id: u32,
++    frame: u32,
++}
++
++/// Writes the pieces to `out` and returns their number, -1 when something went wrong.
++unsafe fn give(work: impl FnOnce() -> Vec<Token>, out: *mut Piece, room: usize) -> i32 {
++    let Ok(found) = catch_unwind(AssertUnwindSafe(work)) else { return -1 };
++    let mut n = 0;
++    for k in found.iter().filter(|k| k.id != EOU_TOKEN).take(room) {
++        // SAFETY: the caller has `room` places at `out`.
++        unsafe { out.add(n).write(Piece { id: k.id, frame: k.frame }) };
++        n += 1;
++    }
++    n as i32
++}
++
++/// The recognizer from the bytes of a .tzf file, which are copied. Null when they are not one.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_open(data: *const u8, len: usize) -> *mut Model {
++    // SAFETY: the caller passes `len` bytes.
++    let data = unsafe { std::slice::from_raw_parts(data, len) };
++    match catch_unwind(|| Model::from_bytes(data)) {
++        Ok(Ok(mut m)) => {
++            if m.zap.is_some() {
++                m.chunk = 32; // 640 ms like Chinese. With the 320 ms of the file Japanese has many more mistakes
++            }
++            Box::into_raw(Box::new(m))
++        }
++        _ => std::ptr::null_mut(),
++    }
++}
++
++/// Only after all its streams.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_close(m: *mut Model) {
++    // SAFETY: m is from lingua_open.
++    drop(unsafe { Box::from_raw(m) });
++    crate::pool::clear();
++}
++
++/// The number of a language, as in "en" or "zh" for "zh-Hans", or -1.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_language(m: *const Model, code: *const std::ffi::c_char) -> i32 {
++    // SAFETY: m is from lingua_open, code ends with a zero.
++    let (m, code) = unsafe { (&*m, std::ffi::CStr::from_ptr(code)) };
++    m.langs.iter().position(|l| l.code.split('-').next().map(str::as_bytes) == Some(code.to_bytes())).map_or(-1, |k| k as i32)
++}
++
++/// The text of a piece as UTF-8 and its length in `len`. "▁" stands for a space. Valid until lingua_close.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_piece(m: *const Model, id: u32, len: *mut usize) -> *const u8 {
++    // SAFETY: m is from lingua_open, len is a place for a number.
++    unsafe {
++        let text = (&(*m).pieces).get(id as usize).map_or("", String::as_str);
++        *len = text.len();
++        text.as_ptr()
++    }
++}
++
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_stream(m: *const Model, language: u32) -> *mut Stream<'static> {
++    // SAFETY: m is from lingua_open and is closed after the stream.
++    let m: &'static Model = unsafe { &*m };
++    Box::into_raw(Box::new(m.stream(language as usize)))
++}
++
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_stream_close(s: *mut Stream<'static>) {
++    // SAFETY: s is from lingua_stream.
++    drop(unsafe { Box::from_raw(s) });
++}
++
++/// More sound of a stream, 16 kHz. The pieces that are new.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_hear(s: *mut Stream<'static>, sound: *const f32, len: usize, out: *mut Piece, room: usize) -> i32 {
++    // SAFETY: s is from lingua_stream and used by one thread at a time, sound has len numbers.
++    unsafe { give(|| (*s).accept(std::slice::from_raw_parts(sound, len)), out, room) }
++}
++
++/// Everything said in a piece of sound that is complete.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lingua_hear_whole(m: *const Model, language: u32, sound: *const f32, len: usize, out: *mut Piece, room: usize) -> i32 {
++    // SAFETY: m is from lingua_open, sound has len numbers.
++    let n = unsafe { give(|| (*m).full(std::slice::from_raw_parts(sound, len), language as usize, 1, true, None), out, room) };
++    crate::pool::clear(); // its buffers are much bigger than those of a stream
++    n
++}
+diff --git a/src/model.rs b/src/model.rs
+index d9b2588..d8aeff4 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1327,7 +1327,7 @@ pub struct Model {
+     embed: Option<Embed>,
+     stacks: Vec<Stack>,
+     out_down: Vec<f32>,
+-    zap: Option<crate::zapformer::ZapEncoder>,
++    pub(crate) zap: Option<crate::zapformer::ZapEncoder>,
+     lang_vec: Vec<Vec<f32>>,
+     /// tinyasr 4: per-language vector added to the decoder output (empty in older files), so the language code
+     /// reaches the joiner at every step and not only the encoder input
+@@ -1842,7 +1842,7 @@ impl Model {
+     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
+     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+         if let Some(z) = &self.zap {
+-            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            return z.encode(feats, t, &self.lang_vec[lang], 0, &mut Default::default());
+         }
+         let Some(emb) = &self.embed else {
+             return (Vec::new(), 0);
+@@ -2546,7 +2546,7 @@ pub struct Stream<'m> {
+     /// Encoder output of every chunk so far (frames x 512), kept when `keep_enc` is set (tests).
+     pub keep_enc: bool,
+     pub enc: Vec<f32>,
+-    zap_feats: Vec<f32>, // sliding fbank window for Zapformer live streaming
++    past: crate::zapformer::Past,
+ }
+ 
+ impl<'m> Stream<'m> {
+@@ -2586,7 +2586,7 @@ impl<'m> Stream<'m> {
+             finished: false,
+             keep_enc: false,
+             enc: Vec::new(),
+-            zap_feats: Vec::new(),
++            past: Default::default(),
+         }
+     }
+ 
+@@ -2639,33 +2639,11 @@ impl<'m> Stream<'m> {
+         let m = self.m;
+         let win = self.window();
+         if let Some(z) = &m.zap {
+-            // Sliding causal chunked window for Zapformer live streaming (memory-bounded to ~left_context + chunk)
+-            let step = 2 * m.chunk;
+-            let max_f = 2 * (m.left + m.chunk) + 16;
+-            if self.zap_feats.is_empty() {
+-                self.zap_feats.extend_from_slice(&feats[..win * BINS]);
+-            } else {
+-                let tail_start = (win - step) * BINS;
+-                self.zap_feats.extend_from_slice(&feats[tail_start..win * BINS]);
+-                let cur_f = self.zap_feats.len() / BINS;
+-                if cur_f > max_f {
+-                    self.zap_feats.drain(..(cur_f - max_f) * BINS);
+-                }
+-            }
+-            let nf = self.zap_feats.len() / BINS;
+-            let (enc, te) = z.encode(&self.zap_feats, nf, &m.lang_vec[self.lang], m.chunk, m.left);
+-            let out_step = (m.chunk / 2).max(1);
+-            let take = out_step.min(te);
+-            if take == 0 {
+-                return Vec::new();
+-            }
+-            let off = (te - take) * z.enc_dim;
+-            let slice = &enc[off..te * z.enc_dim];
++            let (enc, te) = z.encode(feats, win, &m.lang_vec[self.lang], m.left, &mut self.past);
+             if self.keep_enc {
+-                self.enc.extend_from_slice(slice);
++                self.enc.extend_from_slice(&enc);
+             }
+-            let frame0 = (self.chunks * out_step) as u32;
+-            return m.greedy(slice, take, self.lang, &mut self.dec, frame0);
++            return m.greedy(&enc, te, self.lang, &mut self.dec, (self.chunks * te) as u32);
+         }
+         let Some(emb) = &m.embed else {
+             return Vec::new();
+diff --git a/src/zapformer.rs b/src/zapformer.rs
+index 7a54c72..c1ae83c 100644
+--- a/src/zapformer.rs
++++ b/src/zapformer.rs
+@@ -152,13 +152,12 @@ impl CausalSeqNorm {
+         Ok(Self { scale, offset, ballast_frames, ballast_sum })
+     }
+ 
+-    fn apply(&self, x: &mut [f32], d: usize) {
++    fn apply(&self, x: &mut [f32], d: usize, seen: usize, sum: &mut f32) {
+         let inv_d = 1.0 / d as f32;
+-        let mut run = self.ballast_sum;
+         for (t, row) in x.chunks_exact_mut(d).enumerate() {
+-            let s = crate::kernels::sum_sq(row);
+-            run += s * inv_d;
+-            let len = self.ballast_frames + (t + 1) as f32;
++            *sum += crate::kernels::sum_sq(row) * inv_d;
++            let run = self.ballast_sum + *sum;
++            let len = self.ballast_frames + (seen + t + 1) as f32;
+             let mult = self.scale * (len / run.max(1e-12)).sqrt() + self.offset;
+             for v in row.iter_mut() {
+                 *v *= mult;
+@@ -379,6 +378,35 @@ impl ZapFfn {
+     }
+ }
+ 
++/// What a layer keeps of the sound before: a stream goes on from it instead of hearing its left context again.
++#[derive(Clone, Default)]
++struct Kept {
++    qkp: Vec<f32>,    // of the frames attention looks back at
++    values: Vec<f32>, // the same frames
++    conv: Vec<f32>,   // frames before the first one of the convolution
++    sums: [Vec<f32>; 2], // of the weighted means in the attention and in the convolution
++    power: f32,
++}
++
++/// Everything before the next chunk of a stream. An empty one stands for the start of the sound.
++#[derive(Default)]
++pub struct Past {
++    feats: Vec<f32>,
++    seen: usize, // frames at 50 Hz
++    layers: Vec<Vec<Kept>>,
++    bases: Vec<Option<Packed>>,
++}
++
++/// `kept` and the new rows behind it. Afterwards `kept` has the last `most` of them.
++fn join(kept: &mut Vec<f32>, new: &[f32], most: usize) -> Vec<f32> {
++    let mut all = any(kept.len() + new.len());
++    all[..kept.len()].copy_from_slice(kept);
++    all[kept.len()..].copy_from_slice(new);
++    kept.clear();
++    kept.extend_from_slice(&all[all.len() - most.min(all.len())..]);
++    all
++}
++
+ struct ZapConv {
+     in_proj: Linear,
+     dw_w: Vec<f32>, // kernel x dim (tap-major)
+@@ -400,7 +428,7 @@ impl ZapConv {
+         })
+     }
+ 
+-    fn forward(&self, x: &[f32], t: usize) -> Vec<f32> {
++    fn forward(&self, x: &[f32], t: usize, seen: usize, kept: &mut Kept) -> Vec<f32> {
+         let d = self.dim;
+         let k = self.kernel;
+         let left_pad = k - 1;
+@@ -424,22 +452,26 @@ impl ZapConv {
+         sigmoid_inplace(&mut y_gate);
+ 
+         // Causal depthwise conv1d + causal weighted mean, then multiply by y_gate
++        let before = kept.conv.len() / d;
++        let all = join(&mut kept.conv, &x_part, left_pad * d);
++        give(core::mem::replace(&mut x_part, all));
+         let mut h = any(t * d);
+-        let mut cumsum = vec![0.0f32; d];
++        let cumsum = &mut kept.sums[1];
++        cumsum.resize(d, 0.0);
+         for i in 0..t {
+-            let cur = &x_part[i * d..(i + 1) * d];
++            let cur = &x_part[(before + i) * d..(before + i + 1) * d];
+             for c in 0..d {
+                 cumsum[c] += cur[c];
+             }
+-            let inv_n = 1.0 / (i + 1) as f32;
++            let inv_n = 1.0 / (seen + i + 1) as f32;
+             let dst = &mut h[i * d..(i + 1) * d];
+             // tap j in 0..k reads time (i + j - left_pad); valid when i + j >= left_pad
+-            let j0 = left_pad.saturating_sub(i);
++            let j0 = left_pad.saturating_sub(before + i);
+             taps(
+                 dst,
+                 None,
+                 (j0..k).map(|j| {
+-                    let ti = i + j - left_pad;
++                    let ti = before + i + j - left_pad;
+                     (&self.dw_w[j * d..(j + 1) * d], &x_part[ti * d..(ti + 1) * d])
+                 }),
+             );
+@@ -494,20 +526,25 @@ impl ZapAttn {
+         x_vg: &[f32],
+         t: usize,
+         dim: usize,
+-        basis_p: &Packed, // packed (2*t - 1) x (2*NUM_FREQS)
+-        chunk_s: usize, // 0 = full context, >0 = chunk size at this stack's rate
+-        left_chunks: usize,
++        basis_p: &Packed, // packed (2*(left + t) - 1) x (2*NUM_FREQS)
++        left: usize, // most frames before the first one to look back at, at this stack's rate
++        seen: usize,
++        kept: &mut Kept,
+     ) -> Vec<f32> {
+         let (h, qd, pd, vd) = (self.heads, self.qd, self.pd, self.vd);
+         let qdim = h * qd;
+         let vdim = h * vd;
+         let qkp_dim = 2 * qdim + h * pd;
+-        let n_lags = 2 * t - 1;
++        let n_lags = 2 * (left + t) - 1;
+ 
+         let mut xq = copy(x_qkp);
+         self.in_norm.apply(&mut xq, dim);
+-        let qkp = self.qkp_in_proj.apply(&xq, t);
++        let new = self.qkp_in_proj.apply(&xq, t);
+         give(xq);
++        let before = kept.qkp.len() / qkp_dim;
++        let tk = before + t;
++        let qkp = join(&mut kept.qkp, &new, left * qkp_dim);
++        give(new);
+ 
+         // Precompute rel_w_basis = rel_w @ basis.T: (h * pd) x n_lags
+         let rwb = gemm(&self.rel_w, h * pd, basis_p, None);
+@@ -533,16 +570,19 @@ impl ZapAttn {
+ 
+         // Causal weighted mean over gated v_all
+         let mut wm = any(t * vdim);
+-        let mut cumsum = vec![0.0f32; vdim];
++        let cumsum = &mut kept.sums[0];
++        cumsum.resize(vdim, 0.0);
+         for i in 0..t {
+             let vrow = &v_all[i * vdim..(i + 1) * vdim];
+             let wrow = &mut wm[i * vdim..(i + 1) * vdim];
+-            let inv_n = 1.0 / (i + 1) as f32;
++            let inv_n = 1.0 / (seen + i + 1) as f32;
+             for c in 0..vdim {
+                 cumsum[c] += vrow[c];
+                 wrow[c] = cumsum[c] * inv_n * self.wm_w[c];
+             }
+         }
++        let all = join(&mut kept.values, &v_all, left * vdim);
++        give(core::mem::replace(&mut v_all, all));
+ 
+         // Per-head Q, K*scale, P, V -> attention -> out_v (t x vdim)
+         let k_scale = 1.0 / (qd as f32).sqrt();
+@@ -553,7 +593,7 @@ impl ZapAttn {
+             let mut qh = any(t * qd);
+             let mut ph = any(t * pd);
+             for i in 0..t {
+-                let row = &qkp[i * qkp_dim..(i + 1) * qkp_dim];
++                let row = &qkp[(before + i) * qkp_dim..(before + i + 1) * qkp_dim];
+                 let qs = &row[hi * qd..(hi + 1) * qd];
+                 let qd_dst = &mut qh[i * qd..(i + 1) * qd];
+                 for c in 0..qd {
+@@ -562,39 +602,24 @@ impl ZapAttn {
+                 ph[i * pd..(i + 1) * pd].copy_from_slice(&row[2 * qdim + hi * pd..2 * qdim + (hi + 1) * pd]);
+             }
+ 
+-            // scores = (qh * k_scale) @ kh^T: (t x t)
+-            let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
++            // scores = (qh * k_scale) @ kh^T: (t x tk)
++            let mut scores = gemm_attn_qk(&qh, t, &qkp, tk, qd, qkp_dim, qdim + hi * qd);
+ 
+             // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags)
+             let rwb_h = &rwb[hi * pd * n_lags..(hi + 1) * pd * n_lags];
+             let rwb_p = Packed::from_cols(rwb_h, pd, n_lags);
+             let pos_all = gemm(&ph, t, &rwb_p, None);
+ 
+-            // Add strided pos_scores, apply chunk mask if streaming, softmax each row
++            // Add strided pos_scores, softmax each row
+             for i in 0..t {
+-                let srow = &mut scores[i * t..(i + 1) * t];
+-                let prow = &pos_all[i * n_lags + (t - 1 - i)..i * n_lags + (t - 1 - i) + t];
+-                let (lo_j, hi_j) = if chunk_s > 0 {
+-                    let tc = i / chunk_s;
+-                    let lo_c = tc.saturating_sub(left_chunks);
+-                    (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
+-                } else {
+-                    (0, t)
+-                };
+-                if lo_j == 0 && hi_j == t {
+-                    for j in 0..t {
+-                        srow[j] += prow[j];
+-                    }
+-                } else {
+-                    for j in 0..t {
+-                        srow[j] = if j < lo_j || j >= hi_j { -1000.0 } else { srow[j] + prow[j] };
+-                    }
+-                }
++                let srow = &mut scores[i * tk..(i + 1) * tk];
++                let prow = &pos_all[i * n_lags + (left + t - 1 - before - i)..][..tk];
++                add(srow, prow);
+                 crate::kernels::softmax_inplace(srow);
+             }
+ 
+-            // out_h = scores (t x t) @ vh (t x vd)
+-            let oh = gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
++            // out_h = scores (t x tk) @ vh (tk x vd)
++            let oh = gemm_attn_wv(&scores, t, tk, &v_all, vd, vdim, hi * vd);
+             out_h.copy_from_slice(&oh);
+             give(oh);
+ 
+@@ -639,8 +664,9 @@ impl ZapLayer {
+         t: usize,
+         dim: usize,
+         basis_p: &Packed,
+-        chunk_s: usize,
+-        left_chunks: usize,
++        left: usize,
++        seen: usize,
++        kept: &mut Kept,
+     ) {
+         let src_orig = copy(src);
+ 
+@@ -650,13 +676,13 @@ impl ZapLayer {
+         give(f1);
+ 
+         // self_attn(src_pre_ff1 = src_orig, src)
+-        let sa = self.attn.forward(&src_orig, src, t, dim, basis_p, chunk_s, left_chunks);
++        let sa = self.attn.forward(&src_orig, src, t, dim, basis_p, left, seen, kept);
+         add(src, &sa);
+         give(sa);
+ 
+         // optional conv + ff2
+         if let Some(conv) = &self.conv {
+-            let cv = conv.forward(src, t);
++            let cv = conv.forward(src, t, seen, kept);
+             add(src, &cv);
+             give(cv);
+             if let Some(ff2) = &self.ff2 {
+@@ -672,7 +698,7 @@ impl ZapLayer {
+         }
+         give(src_orig);
+ 
+-        self.norm.apply(src, dim);
++        self.norm.apply(src, dim, seen, &mut kept.power);
+         for v in src.iter_mut() {
+             *v = v.clamp(-5.0, 5.0);
+         }
+@@ -690,11 +716,12 @@ struct ZapStack {
+ }
+ 
+ impl ZapStack {
+-    fn forward(&self, x_full: &mut [f32], t_pad: usize, d0: usize, chunk_size: usize, left_chunks: usize) {
++    fn forward(&self, x_full: &mut [f32], t_pad: usize, d0: usize, left: usize, seen: usize, kept: &mut Vec<Kept>, basis: &mut Option<Packed>) {
+         let t = t_pad / self.ds;
+         let full_dim = d0 * self.ds;
+         let dim = self.dim;
+-        let chunk_s = if chunk_size >= self.ds { chunk_size / self.ds } else { 0 };
++        let (left, seen) = (left / self.ds, seen / self.ds);
++        kept.resize(self.layers.len(), Kept::default());
+ 
+         // Zero-copy downsample_by: x_full (t_pad x d0) is ALREADY row-major (t x (ds * d0))!
+         let mut src = self.proj.apply(x_full, t);
+@@ -706,10 +733,9 @@ impl ZapStack {
+             src[i] *= isc;
+         }
+ 
+-        let basis = angular_freq_basis(t);
+-        let basis_p = Packed::from_rows(&basis, 2 * t - 1, 2 * NUM_FREQS);
++        let basis_p = basis.get_or_insert_with(|| Packed::from_rows(&angular_freq_basis(left + t), 2 * (left + t) - 1, 2 * NUM_FREQS));
+         for (l, layer) in self.layers.iter().enumerate() {
+-            layer.forward(&mut src, t, dim, &basis_p, chunk_s, left_chunks);
++            layer.forward(&mut src, t, dim, basis_p, left, seen, &mut kept[l]);
+             let rl = self.residual_scales[l + 1];
+             for (b, &s) in bypass.iter_mut().zip(&src) {
+                 *b += rl * s;
+@@ -823,12 +849,25 @@ impl ZapEncoder {
+     }
+ 
+     /// Encode fbank features `(t x 80)` -> `(t_out x enc_dim)`.
+-    /// `chunk_size == 0` runs full-context; `chunk_size > 0` runs causal chunked streaming with `left_frames`.
+-    pub fn encode(&self, feats: &[f32], t: usize, lang_vec: &[f32], chunk_size: usize, left_frames: usize) -> (Vec<f32>, usize) {
++    /// With `left_frames` they are the next window of a stream: 2 * chunk new ones and 13 that the next window has again.
++    /// Every window of a stream has the same length, and a chunk is a multiple of `ds_max`.
++    pub fn encode(&self, feats: &[f32], t: usize, lang_vec: &[f32], left_frames: usize, past: &mut Past) -> (Vec<f32>, usize) {
+         if t < 7 || feats.len() < t * 80 || lang_vec.len() != self.d0 {
+             return (Vec::new(), 0);
+         }
+-        let (mut e, tc) = self.embed.forward(feats, t);
++        let (mut e, tc) = if left_frames > 0 {
++            // ConvNeXt sees 3 rows on both sides: those before are heard again, those after come with the next window
++            let before = past.feats.len() / 80;
++            let all = join(&mut past.feats, feats, 19 * 80);
++            past.feats.truncate(6 * 80);
++            let (mut e, tc) = self.embed.forward(&all, before + t);
++            give(all);
++            e.drain(..before / 2 * self.d0);
++            e.truncate((tc - before / 2 - 3) * self.d0);
++            (e, tc - before / 2 - 3)
++        } else {
++            self.embed.forward(feats, t)
++        };
+         if tc == 0 {
+             return (Vec::new(), 0);
+         }
+@@ -845,10 +884,12 @@ impl ZapEncoder {
+             }
+         }
+ 
+-        let left_chunks = if chunk_size > 0 { left_frames / chunk_size } else { 0 };
+-        for st in &self.stacks {
+-            st.forward(&mut e, t_pad, d0, chunk_size, left_chunks);
++        past.layers.resize(self.stacks.len(), Vec::new());
++        past.bases.resize_with(self.stacks.len(), || None);
++        for ((st, kept), basis) in self.stacks.iter().zip(&mut past.layers).zip(&mut past.bases) {
++            st.forward(&mut e, t_pad, d0, left_frames, past.seen, kept, basis);
+         }
++        past.seen += tc;
+ 
+         // Output downsample_by(out_ds) + truncate to ceil(tc / out_ds) + out_norm
+         let t_out = tc.div_ceil(self.out_ds);

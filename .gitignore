@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+.models/
+lingua/assets/discord-app-id.txt
+build/
+dist/
+.swarm/
+docs/swarm/

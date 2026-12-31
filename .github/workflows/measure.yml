@@ -1,0 +1,61 @@
+name: Measure
+run-name: Measure with ${{ inputs.what }}
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to measure. Each has a machine where nothing else runs.
+        type: choice
+        required: true
+        options:
+          - measure_overlays.py
+          - measure_game.py models --sources 4
+          - measure_game.py models --sources 1 --check processor
+          - measure_speech.py models
+          - measure_accuracy.py
+          - measure_ctranslate2.py build/own
+permissions:
+  contents: read
+jobs:
+  accuracy:
+    if: inputs.what == 'measure_accuracy.py'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [en, zh, ja, ko, ru, pt, de]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install sherpa-onnx==2.0.4 faster-whisper==1.2.1 soundfile
+      - run: python tools/measure_accuracy.py ${{ matrix.language }}
+  measure:
+    if: inputs.what != 'measure_accuracy.py'
+    runs-on: windows-latest
+    timeout-minutes: 90  # with building CTranslate2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      # Lingua's own CTranslate2 next to the official one, to compare both.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: startsWith(inputs.what, 'measure_ctranslate2.py')
+        id: ctranslate2
+        with:
+          path: build/ctranslate2
+          key: ctranslate2-cp312-${{ hashFiles('installer/build_ctranslate2.py') }}
+      - run: python installer/build_ctranslate2.py
+        if: startsWith(inputs.what, 'measure_ctranslate2.py') && steps.ctranslate2.outputs.cache-hit != 'true'
+      - if: startsWith(inputs.what, 'measure_ctranslate2.py')
+        run: python -m pip install --no-index --no-deps --target build/own --find-links build/ctranslate2 ctranslate2
+      - run: python tools/${{ inputs.what }}
