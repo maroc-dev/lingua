@@ -566,6 +566,7 @@ class Discord(QObject):
                             await self._listen(rpc, http, user_id)
                     except TimeoutError:
                         if expiry.expired():
+                            token.renew = 0  # the clock that measured this can run a little ahead of time.time()
                             delay = _RETRY
                             continue
                         raise
