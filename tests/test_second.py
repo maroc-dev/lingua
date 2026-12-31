@@ -504,7 +504,8 @@ def test_lingua_opens_once_and_takes_the_other_process_with_it(tmp_path):
 @pytest.mark.parametrize("language", sorted(models.LANGUAGES))
 def test_better_takes_the_corrected_sentence(language):
     kept = [checked for live, checked in PAIRS[language] if better(live, checked, language) != checked]
-    assert kept == [checked for _, checked in PAIRS[language] if "11426" in checked]  # said were 11, 4, 2 and 6
+    # Said were 11, 4, 2 and 6. And the live model wrote ninety for 4892, which is another number.
+    assert kept == [checked for _, checked in PAIRS[language] if "11426" in checked or "4892 m Höhe" in checked]
 
 
 @pytest.mark.parametrize("language", ["en", "ja", "zh"])
@@ -622,7 +623,7 @@ def test_a_sentence_the_model_skipped_is_heard_once_more_without_the_next_one():
 
     def hear(line, *answers):
         heard = []
-        ears = SimpleNamespace(hear=lambda sound, language: heard.append(len(sound) / second.RATE) or answers[len(heard) - 1])
+        ears = SimpleNamespace(hear=lambda sound, language, over: heard.append(len(sound) / second.RATE) or answers[len(heard) - 1])
         return second.hear_again(ears, line, "en"), heard
     right = "They built a bridge over the river."
     assert hear(line(" In spring"), right) == (right, [5])
@@ -632,6 +633,49 @@ def test_a_sentence_the_model_skipped_is_heard_once_more_without_the_next_one():
     assert hear(line(" In spring"), "") == ("", [5])
     assert hear(line(""), "Thank you.") == (line("").text, [5])  # noise, or music at the end
     assert hear(line(" In spring"), line("").text) == (line("").text, [5])
+
+
+@pytest.mark.parametrize("language, said, numbers, others", [
+    ("en", "seventeen sixty seven", "17 67 1767", "84 7 1700"), ("en", "Attack from behind", "", "123"),
+    ("en", "one hundred and five dogs, two million", "105 2 2000000", "100 5 1002"), ("en", "It costs 100 dollars", "100", "1 00"),
+    ("en", "the twenty first of often nine", "21 9", "20 1 10"), ("en", "two point five", "2 5", "25"),
+    ("en", "eleven fours and two sixes", "2", "26 1126"), ("en", "one two three", "123 12 1", "6"),
+    ("en", "the fourth, the fifth, the sixth, the seventh", "4 5 6 7", "40 50 60 70"),
+    ("en", "in the forties, sixties and eighties, the seventieth", "40 60 80 70", "4 6 8 7"),
+    ("de", "siebzehnhundertsieben und sechzig", "1767", "1707 60"), ("de", "im achtzehnten Jahrhundert", "18", "8 10 100"),
+    ("de", "viertausendachthundertzweiundneunzig Meter", "4892 4", "92"), ("de", "Tor einundzwanzig", "21", "12 20"),
+    ("de", "sechs und dreißig hundertsechzehn Teilnehmer, fünfzehnhundert", "36 116 1500", "3616 3600"),
+    ("pt", "vinte e um a vinte", "21 20", "1 2120"), ("pt", "cento e oito pratos", "108", "100 8"),
+    ("pt", "o sexto, a sétima, o oitavo, a nona", "6 7 8 9", ""), ("ru", "двадцать четвёртый, сороковой", "24 40", "20 4"),
+    ("ru", "четыре тысячи восемьсот девяносто два метра", "4892", "92 800"), ("ru", "семьдесят ранов", "70", "7 10"),
+    ("ja", "千九百七十八年の約七千、三十分", "1978 7000 30", "78 3"), ("zh", "二 十 一 比 二 十", "21 20", "2 1"),
+    ("ko", "이백만년 백십육명의 십팔세기", "2000000 116 18", "16 8")])
+def test_a_number_only_stands_for_the_words_that_mean_it(language, said, numbers, others):
+    found = second._numbers(said, language)
+    assert set(numbers.split()) <= found and not found & set(others.split()), found
+
+
+@pytest.mark.parametrize("live, checked, shown", [
+    ("The cost is 100 dollars.", "The cost is 1.00 dollars.", False), ("Attack from behind.", "Attack 123.", False),
+    ("We will all attack them from behind now", "We will all attack them 123 now", False), ("Gate twelve", "Gate 21", False),
+    ("The cost is five thousand dollars", "The cost is 5,000 dollars.", True), ("Gate twenty one", "Gate 21", True)])
+def test_no_digits_show_that_nobody_said(live, checked, shown):
+    assert (better(live, checked, "en") == checked) == shown
+
+
+@pytest.mark.parametrize("language, live, checked, more", [
+    ("en", "Move to the bridge.", "Move to the bridge, stop.", True), ("en", "Move to the bridge", "No, move to the bridge", True),
+    ("en", "Move to the brid", "Move to the bridge.", False), ("en", "take the bird gate", "Take the third gate.", False),
+    ("en", "run nao", "Run now!", False), ("en", "Go in", "Go in no", True), ("ja", "橋で待って", "橋で待ってる", True),
+    ("ja", "端で待ってる。", "橋で待ってる。", False), ("en", "go", "...", False)])
+def test_new_words_at_the_edge_of_a_sentence_are_found(language, live, checked, more):
+    assert second.added(live, checked, language) == more
+
+
+def test_a_question_that_nobody_wants_any_more_is_never_asked(start):
+    ears = start("silent")
+    asked = ears._helper._last
+    assert ears.hear(SOUND, "en", lambda: True) == "" and ears._helper._last == asked
 
 
 def test_better_takes_digits_for_number_words():
@@ -649,6 +693,7 @@ def test_better_takes_digits_for_number_words():
      "and encouragement sent to her."),
     ("zh", "木轮在1767年第一条全铁轨道问世,然后", "最终木轮在", "1767 年第一条全铁轨道问世，", "然后", "1767年第一条全铁轨道问世,"),
     ("ja", "着く。橋の近くで待ってる。急いで", "もうすぐ着く。", "橋の近くで待ってる。", "急い", "橋の近くで待ってる。"),
+    ("ja", "協定が結ばれれば10年間にわたる", "協定が結われれば", "十年間にわたる", "", "10年間にわたる"),
     ("de", "", "Komm", "Lauf weg!", "", ""), ("ru", "!", "", "Беги!", "", "")])
 def test_only_the_words_of_the_sentence_itself_are_taken(language, heard, before, line, after, own):
     assert second.own_part(heard, before, line, after, language) == own

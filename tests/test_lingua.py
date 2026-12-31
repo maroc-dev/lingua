@@ -428,7 +428,7 @@ def test_the_number_of_threads_reaches_every_model_and_never_exceeds_the_pc(qt, 
     lingua.engine.sessions = {source.id: SimpleNamespace(source=source, paused=source is game, stop=lambda: None)
                               for source in (game, chat)}
     lingua.use_threads(1, 2)
-    assert (lingua.engine.recognizer._threads, lingua.engine.translator._threads) == (1, 2) and began == ["Chat"]
+    assert (lingua.engine.recognizer._threads, lingua.engine.translator._threads) == (1, 2) and not began
     lingua.use_speech_model("base")
     assert lingua.engine.recognizer.config.cpu_threads == 1
     first = []
@@ -447,6 +447,10 @@ def test_a_late_translation_only_goes_to_the_history_and_the_words_are_forgotten
     assert not lingua.overlays[source.id]._lines and [line.original for line in lingua.history.lines] == ["late"]
     lingua._show_subtitle(engine.Subtitle(source.id, "now", "jetzt", 1.0, line=2))
     assert len(lingua.overlays[source.id]._lines) == 1 and not forgotten
+    lingua.window.dashboard.latency = 1.0
+    lingua._show_subtitle(engine.Subtitle(source.id, "set aside", "weggelegt", engine.STALE_SECONDS - 0.1, line=3, late=True))
+    assert len(lingua.overlays[source.id]._lines) == 1 and lingua.window.dashboard.latency == 1.0
+    assert [line.late for line in lingua.history.lines] == [False, False, True]
     lingua.history.clear()
     assert forgotten
 

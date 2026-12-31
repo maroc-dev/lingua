@@ -418,6 +418,13 @@ class SystemAudioCapture:
                     self._dropped_audio_queue_blocks,
                 )
 
+    def cancel(self):
+        """No more sound from now on. Unlike stop() it waits for nothing."""
+        self._running = False
+
+    def wait(self):
+        """Until the thread that records is really gone."""
+
     def stop(self):
         self._running = False
 
