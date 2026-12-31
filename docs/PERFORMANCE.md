@@ -97,8 +97,8 @@ What it costs, on the development computer under Linux (16 threads, graphics bui
 | Graphics card | 1.4 to 1.7 s | 4.2 s | 135 MB, and about 0.9 GB on the card |
 
 On a busy computer the graphics card needed up to 8 s. A sentence that is not ready after 4 s keeps its live words, and Lingua
-then waits 20 s before it tries again. It never starts while a translation is still waiting. The loss of frames in a game has
-not been measured with this turned on.
+then waits 20 s before it tries again. It never starts while a translation is still waiting. What a game loses with this
+turned on is [further down](#with-hear-each-sentence-again).
 
 # What a game loses
 
@@ -111,14 +111,16 @@ as they go and with normal priority. One game uses every thread of the PC, the o
 `--game 6,12` says. Lingua runs with its real models, translation, dictionary and subtitle box. Only the recording is
 replaced, by people who talk without a pause.
 It downloads about 0.8 GB of models the first time. `python tools/measure_game.py D:\models` keeps them for the next time.
-`--sources 4` measures up to four sources that talk at once.
+`--sources 4` measures up to four sources that talk at once. `--check processor` or `--check graphics` turns "Hear each
+sentence again" on, and counts the processor time and memory of its own process too. It downloads one more model of 0.6
+to 0.7 GB.
 
 A loss that the game alone also shows against itself is marked as noise. Close other programs until that spread is well
 below the budget, or the table says nothing.
 
-**The budget for the average frames is not met on the PCs measured here.** One source that talks costs 3 to 6% of them on
-eight real cores and 3 to 18% on two, instead of at most 3%. The slowest one percent stayed within its 5% with a game on every thread,
-but not in each run with a game on half of them. "Noise" means that the game alone varies by as much. Bold is over the budget.
+**The budget for the average frames is not met on the PCs measured here.** One source that talks costs 3 to 7% of them on
+eight real cores and 3 to 18% on two, instead of at most 3%. On two real cores the slowest one percent stayed within its 5%
+with a game on every thread, but not in each run with a game on half of them. On eight it lost up to 19%. "Noise" means that the game alone varies by as much. Bold is over the budget.
 
 ### Windows, two real cores
 
@@ -163,8 +165,9 @@ Nothing of what was missing had reached the history by the end of that minute. A
 
 **If that happens on your PC, open Languages and choose "Subtitles first" next to "When your PC is fully busy".** The words
 then came after 0.7 instead of 4.3 seconds. It costs the game 9.0% instead of 4.2% of its average frames and 7.7% instead of
-2.2% of its slowest one percent. This was measured in turns of 6 seconds, not for a whole minute. A frame limit in the game
-that leaves some processor time free should help as well, but that was not measured.
+2.2% of its slowest one percent. Those numbers come from turns of 6 seconds. For a whole minute it was measured on
+[eight real cores](#16-logical-processors-eight-real-cores), where it brought almost all words back. A frame limit in the
+game that leaves some processor time free should help as well, but that was not measured.
 
 ### 16 logical processors, eight real cores
 
@@ -184,10 +187,56 @@ the one of Windows. Other programs ran at the same time. The rows come from two 
 | | 1 source that talks | **-5.2%** | 2.9% | 0.83 cores | 0.84 s / 1.07 s |
 | | 2 sources that talk | **-15.2%** | 2.9% | 1.93 cores | 0.95 s / 1.20 s |
 
+One source for 60 seconds without a pause, on the same laptop in another run:
+
+| | Speech with words on the screen | with a translation | Words / translation after | Processor |
+|---|---|---|---|---|
+| no game | all | all | 0.65 s / 0.75 s | 0.37 cores |
+| game on 16 of 16 threads | **22 of about 60 s** | 22 s | 5.65 s / 6.60 s | 0.61 cores |
+| the same with "Subtitles first" | 59 s | 60 s | 0.98 s / 1.23 s | 1.05 cores |
+
+The frames of the game were not counted in that minute.
+
+### With "Hear each sentence again"
+
+The same laptop, one source that talks without a pause. "Off" was measured again right before, so the three can be compared.
+In brackets is the noise of that run. Below it a loss says nothing.
+
+| Game | Hear each sentence again | Average frames | Slowest 1% | Processor | Heard again / given up |
+|---|---|---|---|---|---|
+| 4 threads | off | **-4.2%** (0.8) | -4.6%, noise (9.6) | 0.45 cores | |
+| | processor | **-5.2%** (1.1) | **-17.1%** (7.8) | 0.69 cores | 12 / 0 |
+| | graphics card | **-26.5%** (1.0) | **-62.8%** (1.1) | 0.73 cores | 16 / 0 |
+| 8 threads | off | **-7.3%** (1.1) | **-18.7%** (6.9) | 0.59 cores | |
+| | processor | **-10.1%** (1.8) | **-17.4%** (5.8) | 0.93 cores | 11 / 0 |
+| | graphics card | **-21.0%** (1.3) | **-43.0%** (3.1) | 0.78 cores | 10 / 2 |
+| 12 threads | off | **-7.2%** (0.4) | **-17.7%** (1.9) | 0.88 cores | |
+| | processor | **-9.5%** (2.3) | **-20.8%** (7.6) | 1.30 cores | 14 / 0 |
+| | graphics card | **-17.8%** (1.3) | **-34.3%** (10.0) | 1.08 cores | 7 / 2 |
+
+**On the processor** it costs 1 to 3 percent of the average frames on top, not much more than the noise, and memory grows
+from 1.2 to 2.5 GB. With a game on 4 threads the slowest one percent got worse too, with the larger games it did not.
+
+**On a graphics card that is built into the processor, leave it off while you play.** This game draws nothing and still
+lost 18 to 27%. The card (Radeon 680M) shares the memory, power and cooling of the processor, which is the likely reason,
+but that was not tested. **What a real game loses on the graphics card is not in these numbers.** It needs the card for
+itself, so expect it to lose more on a card like this one. A card of its own was not measured at all.
+
+When a game needs every thread, hearing again hardly happens with "Game first". In one minute without a pause:
+
+| | Processor: heard again / given up | Graphics card: heard again / given up |
+|---|---|---|
+| no game | 12 / 0 | 14 / 0 |
+| game on 16 of 16 threads, "Game first" | 1 / 0 | 1 / 0 |
+| the same with "Subtitles first" | 10 / 0 | 1 / 2 |
+
+The other sentences keep their live words. Windows was not measured with this turned on.
+
 ## What Lingua does about it
 
 - With "Game first", speech and translation only get the processor time that everything else leaves free. The window, the
-  subtitles and the recording keep their priority. The window was held up for 10 ms at most.
+  subtitles and the recording keep their priority. The window was held up for 10 ms at most, and for 24 ms while sentences
+  were heard again.
 - Each step of the speech model stays on one thread. With a second one Lingua needed 0.79 instead of 0.45 cores
   without a game, measured in two separate runs.
 - It does not choose processors itself. Keeping the model on one real core was measured on eight cores: with one source the
@@ -197,7 +246,8 @@ the one of Windows. Other programs ran at the same time. The rows come from two 
 
 ## What this cannot show
 
-- The graphics card. The game draws nothing.
+- The graphics card. The game draws nothing, so what a real game loses on it is missing everywhere here, above all when
+  sentences are heard again on that card.
 - What the Windows desktop does when a transparent window lies above a game. That can cost frames of its own, above all
   when it takes the game out of its direct way to the screen.
 - What real game engines do: their own thread priorities, frame limits, anti-cheat, exclusive full screen.
