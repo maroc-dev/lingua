@@ -4,6 +4,7 @@ import threading
 import time
 import wave
 import weakref
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1090,6 +1091,83 @@ def test_late_sound_and_what_was_understood_of_it_expire_together(qt, monkeypatc
     while session._late:
         session._hear_late()
     assert heard == ["new"]
+
+
+@pytest.mark.parametrize("share", [0.3, 0.5, 0.7, 0.9])
+def test_a_slow_model_wastes_nothing_and_every_word_comes_once(qt, monkeypatch, share):
+    """Two minutes without a pause, for a model that can only calculate this share of it. The clock moves with its work."""
+    clock, end = [1000.0], 1120
+
+    class Slow(Speech):
+        def hear(self, stream, sound):
+            before, found = self.sounds, super().hear(stream, sound)
+            clock[0] += (self.sounds - before) * 0.56 / (share if clock[0] < end else 5)
+            return found
+
+    def rest(seconds):
+        clock[0] += max(seconds, 0.001)
+        return over()
+
+    def over():
+        return clock[0] > end + 40
+
+    def arrived():
+        blocks = []
+        while sound and sound[0][1] <= clock[0]:
+            blocks.append(sound.popleft())
+        return blocks
+
+    def hear(session, line):
+        for at, word in enumerate(line.text.split() if line.final else ()):
+            words.append((line.began + at * 0.6, word))
+            in_time.append(clock[0] < end)
+    names, words, in_time, late_words = [f" w{number}." for number in range(1, 45)], [], [], []
+    numbers = [at // 6 % 44 + 1 if at % 6 < 4 and at < 1200 else 0 for at in range(1220)]  # a word every 0.6 s
+    sound = deque((np.full(4410, round(number * 655.36), "<i2").tobytes(), 1000 + (at + 1) / 10)
+                  for at, number in enumerate(numbers))
+    lingua = engine.Engine("live")
+    lingua.recognizer, lingua.hear = Slow(names, after=1), hear
+    lingua.hear_late = lambda session, line: line.final and late_words.extend(
+        (line.began + at * 0.6, word) for at, word in enumerate(line.text.split()))
+    session = engine.Session(settings.Source("a"), lingua)
+    for listener in (session._listener, session._late_listener):
+        listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    session._stop = SimpleNamespace(is_set=over, wait=rest)
+    session._listen(SimpleNamespace(start=lambda: None, waiting_blocks=arrived, health_error=lambda: None, last_level_dbfs=0))
+    lingua.close()
+    assert sum(in_time) >= 0.75 * share * 200
+    # What waited for the quiet moment at the end and was not too old by then is there as well.
+    recent = [name.strip() for at, name in enumerate(names * 5) if 1000 + at * 0.6 >= end - 45][:75]
+    assert late_words and [word for at, word in sorted(words + late_words) if at > end - 45.3] == recent
+
+
+def test_a_little_sound_from_long_ago_is_not_heard_twice(running):
+    """An app that sends nothing instead of silence, while the model was busy."""
+    now = time.monotonic()
+    waited = [[(np.full(4410, round(number * 655.36), "<i2").tobytes(), now - ago + at / 10)
+               for number, ago in ((1, 8), (3, 1)) for at in range(4)]]
+    Capture.made.waiting_blocks = lambda: waited.pop() if waited else []
+    wait(running.qt, lambda: any(item.final and "three" in item.original for item in running.shown))
+    time.sleep(0.3)
+    running.qt.processEvents()
+    assert " ".join(item.original for item in running.shown if item.final).split() == ["one", "three"]
+
+
+def test_a_slow_model_still_brings_late_speech_that_expires_meanwhile(qt, monkeypatch):
+    lingua, heard, clock = engine.Engine("live"), [], [2000.0]
+    lingua.recognizer = Speech([" one", " two", " three"])
+    lingua.hear_late = lambda session, line: line.final and heard.append(line.text)
+    session = engine.Session(settings.Source("a"), lingua)
+    session._late_listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    session._late.extend((np.full(BLOCK, at // 10 % 2 * (at // 20 % 3 + 1) / 50, np.float32), 1940 + at / 10, (0, 3000))
+                         for at in range(600))
+    while session._late:
+        session._hear_late()
+        clock[0] += 0.14  # for a tenth of a second
+    lingua.close()
+    assert heard
 
 
 def test_pause_ends_the_recording_at_once_and_the_thread_counts_until_it_is_gone(running):

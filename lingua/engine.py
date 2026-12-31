@@ -28,10 +28,11 @@ from voxgo.runtime.events import EventBus, TranscriptReady
 from voxgo.runtime.priority import let_game_first, model_threads
 from voxgo.translation.base import TranslationConfig
 
-AROUND_CUT = 10  # blocks of sound on both sides of a cut that both listeners hear, since each one writes the edge badly
+AROUND_CUT = 10  # blocks of sound on both sides of a cut that the late listener hears too, since it writes the edge badly
 BEHIND_SECONDS = 6  # of sound that waits for the model, after which it goes on with what is said now
 STALE_SECONDS = 10  # a subtitle later than this no longer matches what is on screen, only the history still gets it
 FORGET_SECONDS = 60  # a finished sentence waits no longer for a busy translator, since nothing said is kept for long
+AHEAD_SECONDS = 10  # of late sound that go as well when it expires while it is heard, or a slow model only starts again
 RETRY_SECONDS = 2
 WORTH_SECONDS = 4  # after its end a sentence may change for this long, later nobody looks at it any more
 CHANGE_SECONDS = 0.3  # without another change before the model for it loads
@@ -205,8 +206,8 @@ class Session:
         """What is said now comes first. Sound the model did not get to in time waits for a quiet moment."""
         capture.start()
         self._status(LISTENING)
-        listener, last = self._listener, 0
-        waiting, late = deque(), self._late  # waiting: (sound, arrival)
+        listener, last, skip = self._listener, 0, 0  # skip: when the first sound arrived that is set aside, 0 for none
+        waiting, late, heard = deque(), self._late, deque(maxlen=AROUND_CUT * 2)  # waiting and heard: (sound, arrival)
         listener.forget()
         to_model = soxr.ResampleStream(self.audio.sample_rate, RATE, 1, dtype="float32")
         while not self._stop.wait(0 if waiting or late else 0.05):
@@ -217,11 +218,15 @@ class Session:
             now, self.working = time.monotonic(), bool(waiting)
             if blocks:
                 last, self.level = now, capture.last_level_dbfs
-            if waiting and waiting[-1][1] - waiting[0][1] > BEHIND_SECONDS:
-                self._set_aside(waiting)
+            if not skip and waiting and waiting[-1][1] - waiting[0][1] > BEHIND_SECONDS:
+                skip = waiting[quietest(waiting, 1, AROUND_CUT * 2)][1]
             self._expire()
             while waiting and not self._stop.is_set():
-                listener.hear(*waiting.popleft())
+                if skip and waiting[0][1] >= skip:
+                    self._set_aside(heard, waiting)
+                    skip = 0
+                heard.append(waiting.popleft())
+                listener.hear(*heard[-1])
                 if not fault:
                     break
             if self.working and not waiting:
@@ -232,33 +237,30 @@ class Session:
             if last and not waiting and (fault or now - last > 0.7):  # some apps send nothing at all instead of silence
                 listener.pause(to_model.resample_chunk(np.zeros(0, np.float32), last=True))
                 to_model.clear()
+                heard.clear()
                 last, self.level = 0, -120.0
             if fault:
                 raise fault
 
-    def _set_aside(self, waiting):
-        """Everything but the last second waits for a quiet moment. Around both cuts the time decides which listener a
-        word belongs to, so it comes once and whole."""
-        listener, first = self._listener, 0.0
-        for _ in range(quietest(waiting, 1, AROUND_CUT)):
-            sound, first = waiting.popleft()
-            listener.hear(sound, first)
-        before, blocks = list(listener.recent), list(waiting)
-        listener.owns = listener.owns[0], first
-        for sound, arrived in blocks[:AROUND_CUT]:
-            listener.hear(sound, arrived)
-        listener.pause()
-        cut = quietest(blocks, len(blocks) - AROUND_CUT * 3 // 2, len(blocks) - AROUND_CUT)
-        last = blocks[cut - 1][1] if cut else first
-        self._late.extend((sound, arrived, (first, last)) for sound, arrived in before + blocks[:cut + AROUND_CUT])
-        listener.owns = last, float("inf")
+    def _set_aside(self, heard, waiting):
+        """Everything but the last seconds waits for a quiet moment. The live listener just goes on after it, because a slow
+        model has no time to hear anything twice. The late one also hears what is around, and the time decides which
+        words are its own."""
+        before, blocks = list(heard), list(waiting)
+        cut = quietest(blocks, len(blocks) - AROUND_CUT * 5 // 2, len(blocks) - AROUND_CUT)
+        if not cut:  # an app that sends no silence: long ago, but only a little
+            return
+        owns = self._listener.skip(), blocks[cut - 1][1]
+        self._late.extend((sound, arrived, owns) for sound, arrived in before + blocks[:cut + AROUND_CUT])
+        heard.clear()
         waiting.clear()
-        waiting.extend(blocks[max(0, cut - AROUND_CUT):])
+        waiting.extend(blocks[cut:])
 
     def _expire(self):
         """What the late listener already took is older than all that waits, so it goes together with the first of it."""
         late, old = self._late, time.monotonic() - FORGET_SECONDS
         if late and late[0][1] < old:
+            old += AHEAD_SECONDS if self._late_listener.recent else 0
             while late and late[0][1] < old:
                 late.popleft()
             self._late_listener.forget()

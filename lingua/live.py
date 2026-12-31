@@ -165,6 +165,18 @@ class Listener:
             block, self._rest = self._rest[:BLOCK], self._rest[BLOCK:]
             self._block(block, arrived - len(self._rest) / RATE)
 
+    def skip(self):
+        """Some sound is left out here, so the sentence ends with the words there are. The next stream starts right behind it,
+        because a slow model has no time to hear anything twice. Returns when the words began that this one did not get."""
+        since = self.recent[0][1] - 0.1 if self.recent else self._arrived
+        self._rest = self._rest[:0]
+        self.recent.clear()
+        if self._stream:
+            self._finish(flush=False)
+            since = self._moment(self._heard) + APART
+            self._open()
+        return since
+
     def pause(self, sound=np.zeros(0, np.float32)):
         """No more sound comes for now, this was the last. The model only writes the last word once silence follows."""
         silence, self._end = np.zeros(BLOCK * (PAUSE + 1), np.float32), self._arrived
@@ -192,10 +204,13 @@ class Listener:
             self._finish(flush=False)  # nothing was said in the second that the next stream hears again
             self._begin()
 
-    def _begin(self):
+    def _open(self):
         self._stream = self._speech.stream(self._language)
         self._length = self._heard = 0.0  # seconds since the last pause, and of the last word
         self._clock = deque(maxlen=1200)  # (second, arrival) of the last two minutes
+
+    def _begin(self):
+        self._open()
         missing = BEFORE - len(self.recent)
         if missing:
             self._feed(np.zeros(BLOCK * missing, np.float32), self.recent[0][1] - 0.1)
