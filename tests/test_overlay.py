@@ -113,7 +113,7 @@ def hide(box):
 
 
 def test_quick_settings_apply_and_language_options_follow_installed_models(box, monkeypatch, qt, tmp_path):
-    monkeypatch.setattr(models, "installed", lambda key: key in ("opus-en-zh", "fugumt-en-ja", "opus-zh-en"))
+    monkeypatch.setattr(models, "installed", lambda key: key in ("opus-en-zh", "fugumt-en-ja", "opus-zh-en", "dictionary-zh"))
     box.add(caption(box))
     box.set_editing(True)
     box.toggle_quick_settings()
@@ -132,7 +132,8 @@ def test_quick_settings_apply_and_language_options_follow_installed_models(box, 
     language.setCurrentIndex(0)
     language.activated.emit(0)
     assert (box.source.learn, box.source.model, asked, box._lines) == ("zh", "opus-en-zh", ["restart"], [])
-    assert checks["Readings"].isVisible()
+    assert panel.reading.isVisible() and panel.reading.text() == "Pinyin above words"
+    assert "like qiáo above 桥" in panel.about_reading.text()
     for name, value in (("Text size", 48), ("Background", 40), ("Lines", 3), ("Seconds", 12)):
         numbers[name].setValue(value)
     assert (box.source.look.font_size, box.source.look.background_opacity,
@@ -141,7 +142,7 @@ def test_quick_settings_apply_and_language_options_follow_installed_models(box, 
     combos["Text alignment"].setCurrentIndex(2)
     assert box.source.look.font_family and box.source.look.align == "right"
     checks["Speaker names"].click()
-    checks["Readings"].click()
+    panel.reading.click()
     checks["Original words"].click()
     assert not box.source.speakers and box.source.look.show_reading and not box.source.look.show_original
 
@@ -177,7 +178,15 @@ def test_non_discord_popup_hides_speaker_and_unsupported_readings(box):
     box.set_editing(True)
     box.toggle_quick_settings()
     checks = {widget.accessibleName(): widget for widget in box._settings.findChildren(QCheckBox)}
-    assert "Speaker names" not in checks and not checks["Readings"].isVisible()
+    assert "Speaker names" not in checks and not box._settings.reading.isVisible()
+    assert not box._settings.about_reading.isVisible()
+
+
+def test_readings_say_when_their_dictionary_is_missing(box):
+    box.set_editing(True)
+    box.toggle_quick_settings()
+    assert box._settings.reading.text() == "Furigana above kanji"
+    assert "Needs the Japanese dictionary" in box._settings.about_reading.text()
 
 
 @pytest.mark.parametrize("alignment", ["left", "center", "right"])

@@ -171,8 +171,9 @@ class QuickSettings(QDialog):
         self._number("Lines", "lines", 1, 4)
         self._number("Seconds", "seconds", 2, 20, " s")
         self._check("Original words", look, "show_original")
-        self.reading = self._check("Readings", look, "show_reading")
-        self.reading.setVisible(source.learn in ("ja", "zh"))
+        self.reading, self.about_reading = self._check("", look, "show_reading"), label(kind="muted", wrap=True)
+        self.form.addRow(self.about_reading)
+        self._name_reading()
         if app_name(source.path).lower().startswith("discord"):
             self._check("Speaker names", source, "speakers")
 
@@ -256,6 +257,20 @@ class QuickSettings(QDialog):
         self.form.addRow(check)
         return check
 
+    def _name_reading(self):
+        """What people who learn the language call it, with an example, or why nothing would show."""
+        language = self.source.learn
+        name, example = {"ja": ("Furigana above kanji", "はし above 橋"),
+                         "zh": ("Pinyin above words", "qiáo above 桥")}.get(language, ("", ""))
+        self.reading.setText(name)
+        self.reading.setAccessibleName(name)
+        about = (f"Shows how to say each word, like {example}" if models.installed(models.dictionary_key(language)) else
+                 f"Needs the {models.LANGUAGES[language]} dictionary. Download it under Dictionaries")
+        self.about_reading.setText(about)
+        self.reading.setAccessibleDescription(about)
+        for part in (self.reading, self.about_reading):
+            part.setVisible(bool(name))
+
     def _set(self, field, value, target=None):
         target = self.source.look if target is None else target
         if getattr(target, field) != value:
@@ -268,7 +283,7 @@ class QuickSettings(QDialog):
             self.overlay.asked.emit("change")
         elif choice != (self.source.learn, self.source.model):
             self.source.learn, self.source.model = choice
-            self.reading.setVisible(self.source.learn in ("ja", "zh"))
+            self._name_reading()
             self.overlay.quick_setting_changed("language")
             self.overlay.asked.emit("restart")
 
