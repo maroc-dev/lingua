@@ -200,15 +200,15 @@ class _RPC:
                         dispatch(response)
                     continue
                 if response["cmd"] != cmd:
-                    raise _ProtocolError
+                    raise _ProtocolError(cmd)
+                data = response["data"]
                 if response.get("evt") == "ERROR":
-                    data = _object(response["data"])
-                    if type(data.get("code")) is not int:
-                        raise _ProtocolError
+                    if type(_object(data).get("code")) is not int:
+                        raise _ProtocolError(cmd)
                     raise _Refused(_reason(data["code"], data.get("message")))
-                if event and response.get("evt") != event:
-                    raise _ProtocolError
-                return response["data"]
+                if event and _object(data).get("evt") != event:  # Discord names a subscribed event inside data
+                    raise _ProtocolError(f"{cmd} {event}")
+                return data
 
 
 def _dpapi(data, protect):
@@ -306,8 +306,8 @@ async def _token_request(http, client_id, **form):
     lifetime = result.get("expires_in")
     scope = result.get("scope")
     if (result.get("token_type") != "Bearer" or type(lifetime) is not int or not 0 < lifetime <= 31 * 86400
-            or not isinstance(scope, str) or scope.split() != [_SCOPE]):
-        raise _ProtocolError
+            or not isinstance(scope, str) or _SCOPE not in scope.split()):
+        raise _ProtocolError("token")
     now = time.time()
     return _Token(_credential(result.get("access_token")), _credential(result.get("refresh_token")),
                   now + lifetime, now + lifetime - min(60, lifetime / 2))
@@ -572,8 +572,9 @@ class Discord(QObject):
                 except _Refused as error:
                     raise _Denied("Discord refused voice access. Check your application and connect again.",
                                   error) from None
-                except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError,
-                        _ProtocolError):
+                except _ProtocolError as error:  # its text is only a command name
+                    self._set_status(f"Discord sent an answer Lingua does not know. Trying again. ({str(error) or 'unknown'})")
+                except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
                     self._set_status("Waiting for Discord. Open the desktop app.")
                 finally:
                     self._reset_voice()
@@ -596,9 +597,10 @@ class Discord(QObject):
     @staticmethod
     async def _authenticate(rpc, token):
         result = _object(await rpc.call("AUTHENTICATE", {"access_token": token.access}))
-        if result.get("scopes") != [_SCOPE]:
-            raise _ProtocolError
-        return _id(_object(result.get("user")).get("id"))
+        scopes, user = result.get("scopes"), result.get("user")
+        if not isinstance(scopes, list) or _SCOPE not in scopes or not isinstance(user, dict):
+            raise _ProtocolError("AUTHENTICATE")
+        return _id(user.get("id"))
 
     async def _listen(self, rpc, http, self_id):
         channel = None

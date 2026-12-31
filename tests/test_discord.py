@@ -52,7 +52,7 @@ class FakeDiscord:
                     continue
                 assert opcode == 1
                 command, args = request["cmd"], request["args"]
-                data, event = {}, request.get("evt")
+                data, event, answer = {}, request.get("evt"), None  # Discord sets the outer evt only for errors
                 if command == "AUTHORIZE":
                     assert args["client_id"] == APP
                     assert args["scopes"] == ["rpc.voice.read"]
@@ -60,22 +60,25 @@ class FakeDiscord:
                     assert args["code_challenge_method"] == "S256"
                     self.approvals.append(args)
                     if self.deny:
-                        data, event = {"code": 4008, "message": "foreign-message-must-not-leak"}, "ERROR"
+                        data = {"code": 4008, "message": "foreign-message-must-not-leak"}
+                        answer = "ERROR"
                     else:
                         data = {"code": "local-test-code"}
                 elif command == "AUTHENTICATE":
                     self.authentications.append(args["access_token"])
-                    data = {"user": {"id": ME}, "scopes": ["rpc.voice.read"]}
+                    data = {"user": {"id": ME}, "scopes": ["identify", "rpc.voice.read"]}
                 elif command == "GET_SELECTED_VOICE_CHANNEL":
                     assert args == {}
                     data = {"id": self.channel, "voice_states": self.users} if self.channel else None
                 elif command == "SUBSCRIBE":
                     self.subscriptions.add((event, args.get("channel_id")))
+                    data = {"evt": event}
                 elif command == "UNSUBSCRIBE":
                     self.subscriptions.remove((event, args.get("channel_id")))
+                    data = {"evt": event}
                 else:
                     raise AssertionError(f"Unexpected command {command}")
-                await self.write(1, {"cmd": command, "evt": event, "nonce": request["nonce"], "data": data})
+                await self.write(1, {"cmd": command, "evt": answer, "nonce": request["nonce"], "data": data})
         except (EOFError, OSError):
             pass
         except Exception as error:
