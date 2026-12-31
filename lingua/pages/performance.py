@@ -4,18 +4,18 @@ import statistics
 import time
 
 import psutil
-from PyQt5.QtCore import QTimer
-from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from lingua import models
-from lingua.widgets import Card, label
+from lingua.widgets import Figures, Panel, Row, clear, heading, label, section
 
 RECENT = 30  # subtitles per source that count
 SLOW = 3.0  # seconds, the usual delay above which the subtitles feel behind the speech
 
 
 def seconds(value):
-    return f"{value:.1f}s" if value is not None else "–"
+    return f"{value:.1f} s" if value is not None else "–"
 
 
 def delays(history, source_id, since):
@@ -36,26 +36,20 @@ class Performance(QWidget):
 
     def __init__(self, app):
         super().__init__()
-        self.app, self.values, self._running, self._before = app, [], None, None
+        self.app, self._running, self._before = app, None, None
         self._process = psutil.Process()
         app.identities.changed.connect(self._forget)
         self._timer = QTimer(self, interval=1000)
         self._timer.timeout.connect(self.show_numbers)
-        stats = QHBoxLayout()
-        for name in ("Processor", "Memory"):
-            card, value = Card(), label("–", "value")
-            card.grid.addWidget(label(name, "muted"), 0, 0)
-            card.grid.addWidget(value, 1, 0)
-            stats.addWidget(card)
-            self.values.append(value)
+        numbers = Figures("Processor", "Memory")
+        self.values = numbers.values
         self._rows = QVBoxLayout()
-        self._rows.setSpacing(12)
         self.hint = label(kind="muted", wrap=True)
+        self.hint.setContentsMargins(0, 16, 0, 0)
         page = QVBoxLayout(self)
-        page.setSpacing(12)
-        page.addWidget(label(self.title, "title"))
-        page.addLayout(stats)
-        page.addWidget(label("Time from speech to subtitle", "section"))
+        page.addWidget(heading(self.title))
+        page.addWidget(numbers)
+        page.addWidget(section("Time from speech to subtitle"))
         page.addLayout(self._rows)
         page.addWidget(self.hint)
         page.addStretch()
@@ -78,9 +72,9 @@ class Performance(QWidget):
         now = time.monotonic(), time.process_time()
         if self._before and now[0] > self._before[0]:  # the Windows clock moves in steps of about 16 ms
             wall, used = now[0] - self._before[0], now[1] - self._before[1]
-            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.1f}%")  # the way Task Manager counts
+            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
         self._before = now
-        self.values[1].setText(f"{self._process.memory_info().rss / 1e6:.0f} MB")
+        self.values[1].setText(models.size_text(self._process.memory_info().rss))
         app = self.app
         sessions = app.engine.sessions
         running = [source for source in app.settings.sources if source.id in sessions]
@@ -107,29 +101,31 @@ class Performance(QWidget):
 
     def _build(self, running):
         self._numbers = []
-        while self._rows.count():
-            old = self._rows.takeAt(0).widget()
-            old.hide()
-            old.deleteLater()
+        clear(self._rows)
         if not running:
-            self._rows.addWidget(label("Start a source on the Dashboard to see its numbers here.", "muted", wrap=True))
+            self._rows.addWidget(label("Start a source on the Dashboard to see its numbers here", "muted", wrap=True))
+            return
+
+        def columns(texts, kind):
+            result, row = [label(text, kind) for text in texts], QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(16)
+            for part in result:
+                part.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                part.setFixedWidth(64)
+                line.addWidget(part)
+            return row, result
+        names = "Last", "Usual", "Slowest"
+        head = Row("Source", columns(names, "muted")[0], kind="muted")
+        head.setMinimumHeight(36)
+        table = Panel(head)
         for source in running:
-            card, numbers = Card(), []
-            accent = self.app.colors["accents"][self.app.settings.sources.index(source)]  # as on the Dashboard
-            picture = label()
-            picture.setPixmap(self.app.identities.line_icon(source, accent, 22))
-            title = QHBoxLayout()
-            title.setSpacing(10)
-            title.addWidget(picture)
-            title.addWidget(label(self.app.identities.name(source), "name"), 1)
-            card.grid.addLayout(title, 0, 0, 1, 3)
-            for column, name in enumerate(("Last", "Usual", "Slowest")):
-                value = label("–", "value")
-                value.setAccessibleName(f"{name} for {self.app.identities.name(source)}")
-                cell = QGridLayout()
-                cell.addWidget(label(name, "muted"), 0, 0)
-                cell.addWidget(value, 1, 0)
-                card.grid.addLayout(cell, 1, column)
-                numbers.append(value)
-            self._rows.addWidget(card)
+            row, numbers = columns("–––", "")
+            name, picture = self.app.identities.name(source), label()
+            picture.setPixmap(self.app.identities.picture(source, 20))
+            for part, value in zip(names, numbers):
+                value.setAccessibleName(f"{part} for {name}")
+            table.add(Row(name, row, lead=picture))
             self._numbers.append(numbers)
+        self._rows.addWidget(table)

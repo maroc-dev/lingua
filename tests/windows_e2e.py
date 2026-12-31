@@ -105,7 +105,7 @@ def check_drawn(where, shots, topmost=False):
         ImageGrab.grab(all_screens=True).save(shots / f"{where}-over-a-window.png")
         pixels = list(grab(handle).getdata())
         card = sum(max(pixel) < 90 for pixel in pixels)
-        text = sum(min(pixel) > 130 for pixel in pixels)
+        text = sum(pixel[1] > 130 for pixel in pixels)  # the backdrop has no green, words being said may have no blue
         assert card > 3000 and text > 50, f"the box is not on the screen, {where}: {card} card and {text} text pixels"
         assert user32.GetForegroundWindow() != handle, "the box must not take the keyboard"
         step(f"on the screen: {where}, {card} card and {text} text pixels")
@@ -150,7 +150,7 @@ def main(setup, shots):
         started = time.monotonic()
         form.child_window(title="Download and start", control_type="Button").click_input()
         window = find("Lingua")
-        window.child_window(title_re="Listening|Active", control_type="Text").wait("exists", timeout=1800)  # about 810 MB
+        window.child_window(title_re="Listening|Speaking", control_type="Text").wait("exists", timeout=1800)  # about 810 MB
         step(f"downloaded and listening after {time.monotonic() - started:.0f} s")
         picture("2-listening")
         check_drawn("2a-before-the-first-subtitle", shots)
@@ -230,7 +230,7 @@ def main(setup, shots):
         wait("the subtitles hide", lambda: not overlay(), 5)
         time.sleep(8)
         assert not overlay(), "hidden subtitles came back by themselves"
-        assert window.child_window(title_re="Listening|Active", control_type="Text").exists(), "hiding stopped the source"
+        assert window.child_window(title_re="Listening|Speaking", control_type="Text").exists(), "hiding stopped the source"
         keyboard.send_keys("^%h")
         wait("the subtitles return", overlay, 5)
         check_drawn("6a-after-hide-and-show", shots)

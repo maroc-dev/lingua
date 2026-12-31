@@ -1,11 +1,11 @@
 """Discord connection controls for Settings."""
 from PyQt5.QtCore import QRegularExpression, Qt
 from PyQt5.QtGui import QRegularExpressionValidator
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton
+from PyQt5.QtWidgets import QHBoxLayout, QLabel, QLineEdit
 
 from lingua import REPOSITORY
 from lingua.discord import built_in_id, valid_client_id
-from lingua.widgets import Card, label
+from lingua.widgets import Panel, Row, button, label
 
 
 def _linked(text, name):
@@ -16,13 +16,12 @@ def _linked(text, name):
     return result
 
 
-class DiscordCard(Card):
+class DiscordCard(Panel):
     def __init__(self, app):
         super().__init__()
         self.app = app
         self.built_in = bool(built_in_id())
         self.own = bool(app.settings.discord_client_id)  # the own-ID part is open
-        self.status = label(kind="muted", wrap=True)
         self.note = label("Discord will ask for your permission. It may ask a second time, for general access to the Discord "
                           "app. Lingua only reads who is in your voice channel and who speaks.", "muted", wrap=True)
         self.guide = _linked(
@@ -38,23 +37,19 @@ class DiscordCard(Card):
         self.field = label("Application &ID")
         self.field.setBuddy(self.client_id)
         privacy = _linked(f'<a href="https://github.com/{REPOSITORY}/blob/main/PRIVACY.md">Privacy</a>', "Privacy")
-        self.choice = QPushButton(clicked=self._choose)
-        self.choice.setObjectName("gear")  # the quiet button style
-        self.action = QPushButton("Connect", clicked=self._toggle)
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(0, 6, 0, 0)
-        buttons.setSpacing(12)
-        buttons.addWidget(privacy, 1)
-        buttons.addWidget(self.choice)
-        buttons.addWidget(self.action)
-        self.grid.addWidget(label("Speaker names"), 0, 0, 1, 2)
-        self.grid.addWidget(self.status, 1, 0, 1, 2)
-        self.grid.addWidget(self.note, 2, 0, 1, 2)
-        self.grid.addWidget(self.guide, 3, 0, 1, 2)
-        self.grid.addWidget(self.field, 4, 0)
-        self.grid.addWidget(self.client_id, 4, 1)
-        self.grid.addLayout(buttons, 5, 0, 1, 2)
-        self.grid.setColumnStretch(1, 1)
+        self.choice, self.action = button("", self._choose, kind="quiet"), button("Connect", self._toggle)
+        names = self.add(Row("Speaker names", self.choice, self.action))
+        self.status = names.detail
+        self.say = names.say
+        own = QHBoxLayout()
+        own.setSpacing(16)
+        own.addWidget(self.field)
+        own.addWidget(self.client_id, 1)
+        about = self.add(Row())
+        about.name.hide()
+        about.texts.setSpacing(8)
+        for number, part in enumerate((self.note, self.guide, own, privacy), 1):
+            (about.texts.insertLayout if part is own else about.texts.insertWidget)(number, part)
         self.client_id.textChanged.connect(self._typed)
         self.client_id.returnPressed.connect(self._toggle)
         app.discord.changed.connect(self._changed)
@@ -73,7 +68,7 @@ class DiscordCard(Card):
         status, active, stopping, _ = self.app.discord.state()
         action, text = "Disconnect" if active else "Connect", self.client_id.text()
         own = self.own or not self.built_in
-        self.status.setText(status)
+        self.say(status if ". " in status else status.removesuffix("."))
         self.action.setText(action)
         self.action.setAccessibleName(f"{action} Discord")
         self.client_id.setEnabled(not active)
@@ -82,6 +77,7 @@ class DiscordCard(Card):
         self.guide.setVisible(own and not active)
         self.note.setVisible(not active)
         self.choice.setText("Use Lingua's ID" if own else "Use my own ID")
+        self.choice.setAccessibleName(self.choice.text())
         self.choice.setVisible(self.built_in and not active)
         self.action.setEnabled(not stopping and (active or not own or valid_client_id(text)
                                                  or (self.built_in and not text)))

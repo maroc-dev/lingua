@@ -14,6 +14,7 @@ from PyQt5.QtGui import QContextMenuEvent
 from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox
 
 from lingua import app, engine, hotkeys, identity, models, overlay, settings, source_dialog, theme, translate, window
+from lingua.history import History
 from lingua.pages import dashboard
 from lingua.paths import asset
 from voxgo.audio.process_loopback import root_process
@@ -312,8 +313,8 @@ def test_source_names_and_icons():
 def test_every_icon_the_app_uses_exists():
     code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (identity, theme, source_dialog, dashboard))
     names = {*identity.KINDS, *re.findall(r'line_icon\("([a-z0-9-]+)"', code), *re.findall(r'"icons/([a-z0-9-]+)\.svg"', code),
-             "monitor-speaker", "gamepad-2", *(page.icon for page in window.PAGES)}
-    assert "plus" in names and "check" in names
+             "monitor-speaker", "gamepad-2", "check", "check-dark", "x", *(page.icon for page in window.PAGES)}
+    assert "plus" in names and "chevron-up" in names
     for name in names:
         assert asset(f"icons/{name}.svg").is_file(), name
 
@@ -393,15 +394,15 @@ def test_the_live_model_brings_room_for_a_second_sentence(qt, monkeypatch):
 
 def test_dashboard_shows_what_a_source_is_doing(qt, monkeypatch):
     fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
-                           colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),
-                           identities=identity.Identities(),
+                           colors=theme.palette("dark"), engine=SimpleNamespace(sessions={}), editing=False,
+                           identities=identity.Identities(), history=History(),
                            add_source=lambda: None, toggle_editing=lambda: None)
     key, board = fake.settings.sources[0].id, dashboard.Dashboard(fake)
     assert not board.cards[key].start.isHidden()
     board.cards[key].show_state(engine.LISTENING)
     board.cards[key].show_level(-20)
     card = board.cards[key]
-    assert card.status.text() == "Active" and card.start.isHidden() and card.bar.value() > 50
+    assert card.status.text() == "Speaking" and card.start.isHidden() and card.bar.value() > 50
     monkeypatch.setattr(dashboard.time, "monotonic", lambda: 7.0)
     board.show_numbers()
     board.show_numbers()  # twice in one step of the Windows clock
@@ -409,9 +410,9 @@ def test_dashboard_shows_what_a_source_is_doing(qt, monkeypatch):
     board.cards[key].show_level(-58)
     assert board.cards[key].status.text() == "Listening"
     board.cards[key].show_state(engine.FAILED, "No sound card")
-    assert board.cards[key].detail.text() == "No sound card"
+    assert board.cards[key].said.text() == board.cards[key].said.hint == "No sound card"
     board.cards[key].show_state(engine.WAITING, "not open")
-    assert board.cards[key].detail.text() == "Waiting for Discord"
+    assert board.cards[key].said.text() == "Waiting for Discord" and board.cards[key].said.hint == "not open"
 
 
 def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):
@@ -483,7 +484,7 @@ def test_four_sources_stack_like_a_list_and_are_saved(qt, monkeypatch):
         boxes = [lingua.overlays[source.id].geometry() for source in lingua.settings.sources]
         return all(above.bottom() < below.top() for below, above in zip(boxes, boxes[1:]))
     assert stacked()
-    assert not lingua.window.dashboard.add.isEnabled()
+    assert lingua.window.dashboard.add is None
     lingua.change_look("font_size", 30)
     assert lingua.overlays[lingua.settings.sources[0].id].height() > overlay.SMALLEST.height() and stacked()
     lingua.save()

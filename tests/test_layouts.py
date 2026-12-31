@@ -205,9 +205,9 @@ def test_a_shortcut_row_takes_the_pressed_keys(lingua, monkeypatch):
 def test_page_shows_a_card_for_every_profile(lingua):
     page = LayoutsPage(lingua)
     assert list(page.cards) == ["Gaming", "Cinema", "Communication", "Custom"]
-    assert page.cards["Custom"].state.text() == "Active"
+    assert page.cards["Custom"].state.text() == "In use"
     page.cards["Cinema"].state.click()
-    assert lingua.layouts.active == "Cinema" and page.cards["Cinema"].state.text() == "Active"
+    assert lingua.layouts.active == "Cinema" and page.cards["Cinema"].state.text() == "In use"
     page.cards["Cinema"]._fill_menu()
     assert all(action.text() for action in page.cards["Cinema"]._menu.actions() if not action.isSeparator())
 
@@ -527,8 +527,8 @@ def test_a_shortcut_is_written_once_windows_took_it(lingua, monkeypatch):
     writes = []
     monkeypatch.setattr(lingua, "save", lambda: writes.append(lingua.settings.hide_hotkey))
     hide = ShortcutRows(lingua).findChildren(ShortcutRow)[1]
-    assert "Another program" in change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+K", hide._store) and not writes
-    assert not change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+Alt+J", hide._store) and writes == ["Ctrl+Alt+J"]
+    assert "Another program" in change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+K", hide.button._store) and not writes
+    assert not change_shortcut(lingua, "Ctrl+Alt+H", "Ctrl+Alt+J", hide.button._store) and writes == ["Ctrl+Alt+J"]
 
 
 def test_saved_shortcuts_that_collide_are_cleared_or_get_a_default(data):

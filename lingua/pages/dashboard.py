@@ -4,70 +4,165 @@ import time
 
 import psutil
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QHBoxLayout, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtGui import QColor, QPainter
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from lingua import engine, source_menu, theme
-from lingua.models import LANGUAGES
+from lingua.identity import kind
+from lingua.models import LANGUAGES, size_text
 from lingua.overlay import STATES, waiting_for
 from lingua.settings import MAX_SOURCES
-from lingua.widgets import Card, label
+from lingua.widgets import Elided, Figures, button, clear, heading, label
 
 SPEAKING = -45  # dBFS
+HEIGHT = 84
 
 
-class SourceCard(Card):
-    def __init__(self, app, source, accent):
+class Meter(QProgressBar):
+    """How loud a source is, as five bars."""
+    BARS = 5, 9, 14, 10, 6
+
+    def __init__(self, colors, name):
+        super().__init__(textVisible=False, accessibleName=name)
+        self.colors, self.speaking = colors, False
+        self.setFixedSize(23, 14)
+
+    def paintEvent(self, event):
+        painter, quiet = QPainter(self), QColor(self.colors["text"])
+        quiet.setAlphaF(0.26)
+        for number, full in enumerate(self.BARS):
+            height = max(3, round(full * min(1, self.value() / 60))) if self.speaking else 3
+            painter.fillRect(5 * number, (self.height() - height) // 2, 3, height,
+                             QColor(self.colors["ink"]) if self.speaking else quiet)
+
+
+class SourceCard(QFrame):
+    def __init__(self, app, source):
         super().__init__()
-        self.app, self.source, self.accent = app, source, accent
-        picture = label()
-        picture.setPixmap(app.identities.line_icon(source, accent, 22))
-        self.status, self.detail = label(), label(kind="muted")
-        self.start = QPushButton("Start", clicked=lambda: app.start_source(source))
+        self.app, self.source, self.line, self.live = app, source, None, None
+        self.setObjectName("card")
+        self.setFixedHeight(HEIGHT)
+        name = app.identities.name(source)
+        self.status, self.hidden = label(kind="muted"), label("Subtitles hidden", "muted")
+        self.hidden.setAlignment(Qt.AlignRight)
+        self.start = button("Start", lambda: app.start_source(source))
         self.start.setAccessibleDescription(f"Start {source.name}")
-        gear = QPushButton(QIcon(theme.line_icon("settings")), "", accessibleName=f"Options for {source.name}")
-        gear.setObjectName("gear")
+        gear = button("", lambda: None, f"Options for {source.name}", "gear", "settings")
         self._menu = QMenu(gear)
         self._menu.aboutToShow.connect(self._fill_menu)
         gear.setMenu(self._menu)
-        self.bar = QProgressBar(textVisible=False, maximumHeight=4, accessibleName=f"Sound level of {source.name}")
-        self.bar.setStyleSheet(f"QProgressBar::chunk {{ background: {accent}; }}")
-        self.grid.addWidget(picture, 0, 0)
-        self.grid.addWidget(label(app.identities.name(source), "name"), 0, 1)
-        self.grid.addWidget(self.status, 0, 2, Qt.AlignRight)
-        self.grid.addWidget(self.start, 0, 2, Qt.AlignRight)
-        self.grid.addWidget(self.detail, 1, 0, 1, 2)
-        self.grid.addWidget(gear, 1, 2, Qt.AlignRight)
-        self.grid.addWidget(self.bar, 2, 0, 1, 3)
-        self.grid.setColumnStretch(1, 1)
+        self.bar = Meter(app.colors, f"Sound level of {source.name}")
+        self.said, self.below = Elided(), Elided(kind="second")
+        who, middle, state, level = QVBoxLayout(), QVBoxLayout(), QVBoxLayout(), QHBoxLayout()
+        for column in (who, middle, state):
+            column.setSpacing(2)
+            column.addStretch()
+        who.addWidget(Elided(name, "name"))
+        who.addWidget(Elided(f"{LANGUAGES[source.listen]} to {LANGUAGES[source.learn]}", "muted"))
+        middle.addWidget(self.said)
+        middle.addWidget(self.below)
+        level.setSpacing(8)
+        level.addStretch()
+        level.addWidget(self.bar)
+        level.addWidget(self.status)
+        state.addLayout(level)
+        state.addWidget(self.start, 0, Qt.AlignRight)
+        state.addWidget(self.hidden)
+        columns = QHBoxLayout(self)
+        columns.setContentsMargins(16, 0, 12, 0)
+        columns.setSpacing(12)
+        columns.addWidget(self._picture())
+        for column, width in ((who, 152), (middle, 0), (state, 108)):
+            column.addStretch()
+            part = QWidget()
+            part.setLayout(column)
+            column.setContentsMargins(0, 0, 0, 0)
+            if width:
+                part.setFixedWidth(width)
+            columns.addWidget(part, not width)
+        columns.addWidget(gear)
         self.show_state(engine.STOPPED)
+
+    def _picture(self):
+        """The program's own icon, or a line icon on a neutral tile."""
+        result, own = QLabel(), self.app.identities.picture(self.source, 40)
+        result.setFixedSize(40, 40)
+        result.setAlignment(Qt.AlignCenter)
+        for name in (kind(self.source.path), "globe"):
+            if own.toImage() == theme.line_icon(name, size=40).toImage():
+                own = theme.line_icon(name, "#FFFFFF", 20)
+                result.setStyleSheet(f"background: {theme.TILE}; border-radius: 8px;")
+                break
+        result.setPixmap(own)
+        return result
 
     def show_state(self, state, message=""):
         self.state, self.message = state, message
         self.start.setVisible(state == engine.STOPPED)
         self.status.setVisible(state != engine.STOPPED)
-        self._say(STATES.get(state, ""), self.app.colors["error"] if state == engine.FAILED else self.accent)
-        detail = f"{LANGUAGES[self.source.listen]} → {LANGUAGES[self.source.learn]}"
-        if state == engine.WAITING:
-            detail = waiting_for(self.source)
-        elif state == engine.FAILED:
-            detail = message
-        elif not self.source.visible:
-            detail += ", subtitles hidden"
-        self.detail.setText(detail)
-        self.detail.setToolTip(message)
+        self.bar.setVisible(state == engine.LISTENING)
+        self.hidden.setVisible(not self.source.visible)
         if state != engine.LISTENING:
             self.bar.setValue(0)
+        self._say(STATES.get(state, ""), "error" if state == engine.FAILED else "second")
+        self._show_middle()
 
     def _say(self, text, color):
         if self.status.text() != text:
             self.status.setText(text)
-            self.status.setStyleSheet(f"color: {color}")
+            self.status.setStyleSheet(f"color: {self.app.colors[color]}")
 
     def show_level(self, level):
         if self.state == engine.LISTENING:
+            speaking = level > SPEAKING
             self.bar.setValue(round(max(0, min(1, (level + 60) / 60)) * 100))
-            self._say("Active" if level > SPEAKING else "Listening", self.accent)
+            if speaking != self.bar.speaking:
+                self.bar.speaking = speaking
+                self.bar.update()
+            self._say("Speaking" if speaking else "Listening", "text" if speaking else "second")
+
+    def show_line(self, line):
+        """The newest finished subtitle, or None."""
+        if line is not self.line:
+            self.line = line
+            if not self.live:
+                self._show_middle()
+
+    def show_live(self, live):
+        """The sentence somebody is still saying, which goes before a finished one, or None."""
+        def words(said):
+            return said and (said.translated, said.original, getattr(said.speaker, "name", ""))
+        before, self.live = self.live, live
+        if words(live) != words(before):
+            self._show_middle()
+
+    def _show_middle(self):
+        """A source that waits or failed says why, any other one shows its last subtitle."""
+        live, colors = self.live, self.app.colors
+        line = self.app.overlays[self.source.id].as_line(live) if live else self.line
+        text, language, original, size, marks = "", "en", "", 14, ()
+        color, problem = colors["text"], self.state in (engine.WAITING, engine.FAILED)
+        if problem:
+            failed = self.state == engine.FAILED
+            text, color = self.message if failed else waiting_for(self.source), colors["error" if failed else "second"]
+        elif line:
+            text, language = (line.translated, line.learn) if line.translated else (line.original, line.listen)
+            original = (f"{line.speaker}: " if line.speaker else "") + line.original if line.translated else ""
+            size = 18 if language in theme.GLYPHS else 15  # their characters have many more strokes
+            if live:
+                color = colors["ink"]
+            if self.source.look.show_words:
+                marks = ((live.words if live.translated else live.original_words) if live
+                         else self.app.dictionary.spans(text, language))
+        for part, words, code, pixels in ((self.said, text, language, size),
+                                          (self.below, original, line.listen if line else "en", 13)):
+            part.setFont(theme.font(pixels, code))
+            part.setText(" ".join(words.split("\n")))
+            part.setVisible(bool(words))
+        self.said.marks = marks
+        if self.said.styleSheet() != f"color: {color}":  # styling is slow and live words come several times a second
+            self.said.setStyleSheet(f"color: {color}")
+        self.said.hint = self.message if problem else ""
 
     def _fill_menu(self):
         source_menu.fill(self._menu, self.app, self.source, self.app.window)
@@ -77,24 +172,52 @@ class SourceCard(Card):
         source_menu.popup(self.app, self.source, self.app.window, event.globalPos())
 
 
-def slot(app):
+def add_card(app):
     """The empty place where the next source goes."""
-    button = QPushButton(clicked=app.add_source, accessibleName="Available slot, add a source", minimumHeight=84)
-    button.setObjectName("slot")
-    row = QHBoxLayout(button)
-    row.setContentsMargins(14, 11, 14, 11)
+    result = button("", app.add_source, "Add a source", "add")
+    result.setFixedHeight(HEIGHT)
+    row = QHBoxLayout(result)
+    row.setContentsMargins(16, 0, 16, 0)
     row.setSpacing(12)
-    plus, text = label(), QVBoxLayout()
-    text.setSpacing(3)
-    text.addStretch()
-    plus.setPixmap(theme.line_icon("plus", size=22))
-    text.addWidget(label("Available slot", "name"))
-    text.addWidget(label("No source selected", "muted"))
-    text.addStretch()
+    plus, texts = QLabel(), QVBoxLayout()
+    plus.setFixedSize(40, 40)
+    plus.setAlignment(Qt.AlignCenter)
+    plus.setPixmap(theme.line_icon("plus", app.colors["second"], 20))
+    plus.setStyleSheet(f"background: {app.colors['card']}; border-radius: 8px;")
+    texts.setSpacing(2)
+    texts.addStretch()
+    title = label("Add a source")
+    title.setFont(theme.font(15))
+    texts.addWidget(title)
+    texts.addWidget(label("A program, a browser or everything you hear", "muted"))
+    texts.addStretch()
     row.addWidget(plus)
-    row.addLayout(text, 1)
-    row.addWidget(label("Inactive", "muted"), 0, Qt.AlignTop)
-    return button
+    row.addLayout(texts, 1)
+    return result
+
+
+class MoveButton(QPushButton):
+    """Its shortcut stands beside the text in a quieter colour."""
+
+    def __init__(self, action):
+        super().__init__(focusPolicy=Qt.TabFocus)
+        self.clicked.connect(lambda: action())
+        self.shortcut = label(kind="muted")
+        self.shortcut.setParent(self)
+        self.shortcut.show()
+
+    def show_text(self, text, shortcut):
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setAccessibleDescription(shortcut)
+        self.shortcut.setText(shortcut)
+        self.shortcut.adjustSize()
+        self.setStyleSheet(f"QPushButton {{ text-align: left; padding-right: {self.shortcut.width() + 24}px; }}")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        size = self.shortcut.size()
+        self.shortcut.move(self.width() - size.width() - 14, (self.height() - size.height()) // 2)
 
 
 class Dashboard(QWidget):
@@ -103,50 +226,45 @@ class Dashboard(QWidget):
     def __init__(self, app):
         super().__init__()
         self.app, self.cards, self.latency = app, {}, None
-        self.edit = QPushButton(clicked=app.toggle_editing)
-        self.add = QPushButton("+ Add source", clicked=app.add_source)
-        head = QHBoxLayout()
-        head.addWidget(label("Audio sources", "title"), 1)
-        head.addWidget(self.edit)
-        head.addWidget(self.add)
-        self._rows, stats, self.values = QVBoxLayout(), QHBoxLayout(), []
-        self._rows.setSpacing(12)
-        for name in ("CPU", "RAM", "Latency"):
-            card, value = Card(), label("–", "value")
-            card.grid.addWidget(label(name, "muted"), 0, 0)
-            card.grid.addWidget(value, 1, 0)
-            stats.addWidget(card)
-            self.values.append(value)
+        self.edit, self.add, self._stale = MoveButton(app.toggle_editing), None, True
+        self._rows, numbers = QVBoxLayout(), Figures("Processor", "Memory", "Delay after the voice")
+        self._rows.setSpacing(8)
+        self.values = numbers.values
         page = QVBoxLayout(self)
-        page.setSpacing(12)
-        page.addLayout(head)
+        page.addWidget(heading("Audio sources", self.edit))
         page.addLayout(self._rows)
+        page.addSpacing(24)
         page.addStretch()
-        page.addLayout(stats)
+        page.addWidget(numbers)
         self._process, self._before = psutil.Process(), None
-        self.show_editing(False)
+        app.history.added.connect(self._changed)
+        app.history.removed.connect(self._removed)
+        self.show_editing()
         self.rebuild()
 
     def opened(self):
         pass
 
     def rebuild(self):
-        states = {key: (card.state, card.message) for key, card in self.cards.items()}
-        while self._rows.count():
-            old = self._rows.takeAt(0).widget()
-            old.hide()
-            old.deleteLater()
-        self.cards = {}
-        for source, accent in zip(self.app.settings.sources, self.app.colors["accents"]):
-            card = self.cards[source.id] = SourceCard(self.app, source, accent)
-            card.show_state(*states.get(source.id, (engine.STOPPED, "")))
+        before = self.cards
+        clear(self._rows)
+        self.cards, self.add, self._stale = {}, None, True
+        for source in self.app.settings.sources:
+            card, old = SourceCard(self.app, source), before.get(source.id)
+            self.cards[source.id] = card
+            if old:
+                card.show_state(old.state, old.message)
+                if old.line and old.line.path == source.path:  # another program must not stand beside these words
+                    card.show_line(old.line)
+                if old.live:
+                    card.show_live(self.app.overlays[source.id].live())
             self._rows.addWidget(card)
-        self.add.setEnabled(len(self.cards) < MAX_SOURCES)
-        if self.add.isEnabled():
-            self._rows.addWidget(slot(self.app))
+        if len(self.cards) < MAX_SOURCES:
+            self.add = add_card(self.app)
+            self._rows.addWidget(self.add)
 
-    def show_editing(self, editing):
-        self.edit.setText("Done moving" if editing else "Move subtitles")
+    def show_editing(self):
+        self.edit.show_text("Done moving" if self.app.editing else "Move subtitles", self.app.settings.edit_hotkey)
 
     def show_levels(self):
         for key, card in self.cards.items():
@@ -154,11 +272,35 @@ class Dashboard(QWidget):
             if session:
                 card.show_level(session.level)
 
+    def _changed(self):
+        self._stale = True
+
+    def _removed(self):
+        """Also while the window is hidden, so it never keeps a subtitle longer than the history does."""
+        for card in self.cards.values():
+            if card.line and self.app.history.gone(card.line):
+                card.show_line(None)
+
+    def show_said(self):
+        """What is being said or was said last. The window asks for it only while it is on the screen."""
+        if self._stale:
+            self._stale = False
+            for key, card in self.cards.items():
+                card.show_line(next((line for line in reversed(self.app.history.lines)
+                                     if (line.source_id, line.path) == (key, card.source.path)), None))
+        for key, card in self.cards.items():
+            card.show_live(self.app.overlays[key].live())
+
+    def drop_live(self):
+        """The window left the screen, so nothing would notice when the box lets go of these words."""
+        for card in self.cards.values():
+            card.show_live(None)
+
     def show_numbers(self):
         now = time.monotonic(), time.process_time()
         if self._before and now[0] > self._before[0]:  # the Windows clock moves in steps of about 16 ms
             wall, used = now[0] - self._before[0], now[1] - self._before[1]
-            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.1f}%")  # the way Task Manager counts
+            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
         self._before = now
-        self.values[1].setText(f"{self._process.memory_info().rss / 1e6:.0f} MB")
-        self.values[2].setText(f"{self.latency:.1f}s" if self.latency else "–")
+        self.values[1].setText(size_text(self._process.memory_info().rss))
+        self.values[2].setText(f"{self.latency:.1f} s" if self.latency else "–")

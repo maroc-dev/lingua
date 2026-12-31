@@ -2,7 +2,6 @@
 import time
 from dataclasses import dataclass
 from math import ceil
-from zlib import crc32
 
 from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
@@ -16,18 +15,15 @@ from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING
 from lingua.history import KEPT, Line
 from lingua.identity import app_name
 from lingua.settings import Place
-from lingua.theme import THEMES
+from lingua.theme import THEMES, TILE
+from lingua.theme import font as _font
 
 HANDLE = 22
 SMALLEST = QSize(260, 116)
 PAD = 13
 CARD = THEMES["dark"]
-EDGE = CARD["accents"][0]
-MARKS = QColor(EDGE), QColor(CARD["muted"])  # taking turns below the words
-for _mark in MARKS:
-    _mark.setAlphaF(0.75)
-# Chinese and Japanese share characters that each language draws differently.
-GLYPHS = {"ja": "Yu Gothic UI", "zh": "Microsoft YaHei UI", "ko": "Malgun Gothic"}
+EDGE = CARD["muted"]
+FAINT = 0.38  # how much of the colour of a word the line below it has
 STATES = {STARTING: "Starting", WAITING: "Waiting", LISTENING: "Listening", PAUSED: "Paused", FAILED: "Problem"}
 ALIGN = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}
 
@@ -58,14 +54,6 @@ def to_place(rect: QRect, screen) -> Place:
     area = screen.availableGeometry()
     return Place(screen.name(), (rect.x() - area.x()) / area.width(), (rect.y() - area.y()) / area.height(),
                  rect.width() / area.width(), rect.height() / area.height())
-
-
-def _font(size, language, family="", weight=QFont.Normal):
-    font = QFont()
-    font.setFamilies(list(filter(None, (family, GLYPHS.get(language), "Segoe UI"))))
-    font.setPixelSize(max(9, round(size)))
-    font.setWeight(weight)
-    return font
 
 
 def _shape(text, font, width, align):
@@ -129,8 +117,9 @@ class Text:
 
     def mark(self, words):
         """A thin line below each word. It lies in the space under the letters, so none of them moves."""
-        text, marks = self.layout.text(), []
-        for number, (start, end) in enumerate(words):
+        text, marks, faint = self.layout.text(), [], QColor(self.color)
+        faint.setAlphaF(FAINT)
+        for start, end in words:
             start, end = start - self.offset, end - self.offset
             if end <= 0 or start >= len(text):
                 continue
@@ -143,10 +132,10 @@ class Text:
                 # A word over several pieces, each with its own reading, gets one line without holes.
                 left = 0 if start < 0 and first == 0 else line.cursorToX(first)[0] + (first == begins and start >= 0)
                 goes_on = end > len(text) and i == self.layout.lineCount() - 1
-                right = line.width() if goes_on else line.cursorToX(last)[0] - (last == ends)
+                right = line.width() if goes_on else line.cursorToX(last)[0] - 2 * (last == ends)
                 thick = max(1, round(self.layout.font().pixelSize() / 16))
                 marks.append((i, QRectF(left, line.y() + ceil(line.height()) - thick, max(1, right - left), thick),
-                              MARKS[number % 2]))
+                              faint))
         self.marks = tuple(marks)
         return self
 
@@ -350,12 +339,13 @@ class CardLayout:
         """Lay it out and return its bottom. room: where the first rows start to roll away."""
         look, lines = self.look, choice.lines
         big, small, ruby = self._fonts(source, choice.scale)
-        translated_color, muted = QColor(look.text_color), QColor(CARD["muted"])
+        muted = QColor(CARD["second"])
         speakers = [line.speaker if source.speakers else None for line in lines]
         mixed = len({speaker.id if speaker else None for speaker in speakers}) > 1
         self.headers, self.text, self.cut = [], [], False
         for i, (line, speaker) in enumerate(zip(lines, speakers)):
             original, translated = line.original, line.translated
+            color = QColor(look.text_color if line.final else look.accent)
             if choice.header and (mixed or (i == 0 and (speaker or not self.editing))):
                 title = f"{speaker.name} · Discord" if speaker else "Unknown speaker · Discord" if mixed else name
                 x = self.icon + 8 + (self.icon + 7 if speaker else 0)
@@ -367,18 +357,20 @@ class CardLayout:
             above = []
             if look.show_reading and line.readings and "".join(piece for piece, _ in line.readings) == translated:
                 above, y = _ruby(translated, line.readings, words[0], big, ruby, self.width, look.align, y,
-                                 translated_color, source.learn)
+                                 color, source.learn)
             elif translated:
                 layout, height = _shape(translated, big, self.width, look.align)
                 language = "" if isinstance(line, Hint) else source.learn
-                above = [Text(layout, QPointF(0, y), translated_color, translated, language, top=y).mark(words[0])]
+                above = [Text(layout, QPointF(0, y), color, translated, language, top=y).mark(words[0])]
                 y += height + 2
             elif line.line and choice.reserve:  # so the translation does not push the original down
                 y += _row(big, source.learn) + 2
             middle, below = y, []
             if i >= len(lines) - choice.originals and look.show_original and original:
                 layout, height = _shape(original, small, self.width, look.align)
-                below = [Text(layout, QPointF(0, y), muted, original, source.listen, top=y).mark(words[1])]
+                alone = not translated and not line.final  # the only words there are, so they carry the accent
+                below = [Text(layout, QPointF(0, y), color if alone else muted, original, source.listen,
+                              top=y).mark(words[1])]
                 y += height + 2
             if room and below and y > room:
                 below, y = _roll(below, middle, y, room - middle)
@@ -424,13 +416,13 @@ class CardLayout:
     def paint(self, painter, picture, clickable=False):
         painter.save()
         painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        shade = QColor(CARD["page"])
+        shade = QColor(CARD["side"])
         # Windows hands clicks on a fully clear spot to the app below
         lowest = 0.35 if self.editing else 0.01 if clickable else 0
         shade.setAlphaF(max(lowest, self.look.background_opacity))
         painter.setBrush(shade)
         painter.setPen(QPen(QColor(EDGE), 1.5) if self.editing else Qt.NoPen)
-        painter.drawRoundedRect(QRectF(self.card).adjusted(1, 1, -1, -1), 14, 14)
+        painter.drawRoundedRect(QRectF(self.card).adjusted(1, 1, -1, -1), 12, 12)
         painter.setClipRect(self.clip, Qt.IntersectClip)
         painter.translate(self.origin)
         for header in self.headers:
@@ -460,14 +452,13 @@ class CardLayout:
                 painter.restore()
             else:
                 painter.setPen(Qt.NoPen)
-                accents = CARD["accents"]
-                painter.setBrush(QColor(accents[crc32(speaker.id.encode()) % len(accents)]))
+                painter.setBrush(QColor(TILE))
                 painter.drawEllipse(avatar_rect)
-                painter.setPen(QColor(CARD["page"]))
+                painter.setPen(QColor(CARD["text"]))
                 painter.setFont(self.header_font)
                 painter.drawText(avatar_rect, Qt.AlignCenter, speaker.name[:1].upper())
         painter.setFont(self.header_font)
-        painter.setPen(QColor(CARD["muted"]))
+        painter.setPen(QColor(CARD["second"]))
         painter.drawText(QRect(header.x, header.y, max(0, self.width - header.x), icon),
                          Qt.AlignVCenter, header.text)
 
@@ -613,7 +604,7 @@ class Overlay(QWidget):
         if self.isVisible() and not QApplication.activePopupWidget() and not QApplication.activeWindow():
             self.raise_()  # for a window that stays on top Qt asks Windows for the top of those, without activating it
 
-    def _said(self, subtitle):
+    def as_line(self, subtitle):
         """What the word window needs to know, as it is on the screen now."""
         source = self.source
         return Line(at=subtitle.at, source_id=source.id, name=source.custom_name or app_name(source.path),
@@ -625,11 +616,21 @@ class Overlay(QWidget):
         """The newest sentence on the screen without a chosen word. Without one the word window finds the last."""
         said = [block.subtitle for block in self._card().text if block.language] if self.isVisible() else []
         if said:
-            line = self._said(said[-1])
+            line = self.as_line(said[-1])
             self.word_clicked.emit(line.translated or line.original, -1, line.learn if line.translated else line.listen,
                                    where, line)
         else:
             self.word_clicked.emit("", -1, "", where, None)
+
+    def live(self):
+        """The sentence somebody is still saying, or None."""
+        newest = self._lines[-1][1] if self._lines else None
+        return newest if newest and not newest.final else None
+
+    def drop_live(self):
+        """Without a sentence that is not finished. The finished ones stay until they were read."""
+        self._lines = [line for line in self._lines if line[1].final]
+        self.refresh()
 
     def clear(self):
         """The numbers stay: words still on their way must not come back under another website."""
@@ -663,6 +664,8 @@ class Overlay(QWidget):
         self.state = state
         if state == STOPPED:
             self.clear()  # or a new start would put its website above these words
+        elif state != LISTENING:
+            self.drop_live()  # nobody hears the rest of it
         else:
             self.refresh()
 
@@ -807,7 +810,7 @@ class Overlay(QWidget):
             elif not moving:
                 match = self._card().hit(event.pos())
                 if match:
-                    self.word_clicked.emit(*match[:3], event.globalPos(), self._said(match[3]))
+                    self.word_clicked.emit(*match[:3], event.globalPos(), self.as_line(match[3]))
                 elif not self.editing:
                     self.open_sentence(event.globalPos())
 

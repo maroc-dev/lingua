@@ -1,47 +1,34 @@
 """Named arrangements of the subtitles."""
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox, QVBoxLayout, QWidget
 
 from lingua import theme
 from lingua.identity import app_name
-from lingua.shortcut_rows import ShortcutRow
-from lingua.widgets import Card, label
+from lingua.shortcut_rows import ShortcutButton
+from lingua.widgets import Panel, Row, button, clear, heading, label
 
 ICONS = {"gaming": "gamepad-2", "cinema": "monitor-speaker", "communication": "headphones", "custom": "sliders-horizontal"}
 
 
-class ProfileCard(Card):
+class ProfileRow(Row):
+    LOW = 64
+
     def __init__(self, page, profile, active):
-        super().__init__()
         self.page, self.profile = page, profile
-        app, colors = page.app, page.app.colors
-        self.setProperty("picked", active)
-        picture = label()
-        picture.setPixmap(theme.line_icon(ICONS[profile.kind], colors["accents"][0] if active else theme.ICON, 22))
-        if active:
-            self.state = label("Active")
-            self.state.setStyleSheet(f"color: {colors['accents'][0]}")
-        else:
-            self.state = QPushButton("Use", clicked=lambda: app.layouts.switch(profile.name))
-            self.state.setAccessibleDescription(f"Use {profile.name}")
-        gear = QPushButton(QIcon(theme.line_icon("settings")), "", accessibleName=f"Options for {profile.name}")
-        gear.setObjectName("gear")
+        app, colors, picture = page.app, page.app.colors, label()
+        picture.setPixmap(theme.line_icon(ICONS[profile.kind], colors["ink" if active else "second"], 20))
+        self.state = label("In use", "accent") if active else button("Use", lambda: app.layouts.switch(profile.name))
+        self.state.setAccessibleDescription(f"Use {profile.name}")
+        self.state.setFixedWidth(52)
+        self.shortcut = ShortcutButton(app, profile.name, profile.shortcut, self._store_shortcut, clearable=True)
+        self.shortcut.setFixedWidth(152)
+        gear = button("", lambda: None, f"Options for {profile.name}", "gear", "settings")
         self._menu = QMenu(gear)
         self._menu.aboutToShow.connect(self._fill_menu)
         gear.setMenu(self._menu)
-        apps = ", ".join(app_name(path) for path in profile.apps)
-        self.apps = label(f"Comes on with {apps}" if apps else "No apps. Add one to switch to it by itself.", "muted",
-                          wrap=True)
-        self.shortcut = ShortcutRow(app, "Shortcut", profile.shortcut, self._store_shortcut, clearable=True)
-        self.shortcut.button.setAccessibleName(f"Shortcut for {profile.name}")
-        self.grid.addWidget(picture, 0, 0)
-        self.grid.addWidget(label(profile.name, "name"), 0, 1)
-        self.grid.addWidget(self.state, 0, 2, Qt.AlignRight)
-        self.grid.addWidget(gear, 0, 3, Qt.AlignRight)
-        self.grid.addWidget(self.apps, 1, 1, 1, 3)
-        self.grid.addWidget(self.shortcut, 2, 1, 1, 3)
-        self.grid.setColumnStretch(1, 1)
+        self.apps = "Comes on with " + ", ".join(app_name(path) for path in profile.apps) if profile.apps else ""
+        super().__init__(profile.name, self.state, self.shortcut, gear, detail=self.apps, lead=picture)
+        self.line.setSpacing(12)
+        self.shortcut.said.connect(lambda text: self.say(text or self.apps, error=bool(text)))
 
     def _store_shortcut(self, text):
         self.page.app.layouts.set_shortcut(self.profile.name, text)
@@ -84,16 +71,13 @@ class LayoutsPage(QWidget):
     def __init__(self, app):
         super().__init__()
         self.app, self.cards = app, {}
-        new = QPushButton("+ New layout", clicked=self._create)
-        head = QHBoxLayout()
-        head.addWidget(label(self.title, "title"), 1)
-        head.addWidget(new)
         self._rows = QVBoxLayout()
-        self._rows.setSpacing(12)
         page = QVBoxLayout(self)
-        page.setSpacing(12)
-        page.addLayout(head)
-        page.addWidget(label("Moving subtitles changes the layout marked Active.", "muted", wrap=True))
+        page.addWidget(heading(self.title, button("New layout", self._create)))
+        hint = label("Moving subtitles changes the layout in use. A layout with an app comes on by itself when that app is "
+                     "in front.", "muted", wrap=True)
+        hint.setContentsMargins(0, 0, 0, 16)
+        page.addWidget(hint)
         page.addLayout(self._rows)
         page.addStretch()
         app.layouts.changed.connect(self.rebuild)
@@ -103,15 +87,11 @@ class LayoutsPage(QWidget):
         self.rebuild()
 
     def rebuild(self):
-        while self._rows.count():
-            old = self._rows.takeAt(0).widget()
-            old.hide()
-            old.deleteLater()
-        layouts = self.app.layouts
-        self.cards = {}
-        for profile in layouts.profiles:
-            self.cards[profile.name] = ProfileCard(self, profile, profile.name == layouts.active)
-            self._rows.addWidget(self.cards[profile.name])
+        clear(self._rows)
+        layouts, rows = self.app.layouts, Panel()
+        self.cards = {profile.name: rows.add(ProfileRow(self, profile, profile.name == layouts.active))
+                      for profile in layouts.profiles}
+        self._rows.addWidget(rows)
 
     def ask_name(self, title, old=""):
         """The new name, or an empty text if the user gave up."""

@@ -1,15 +1,15 @@
 """Controls that exist only while an overlay is being edited."""
 from PyQt5.QtCore import QRect, QSize, Qt
-from PyQt5.QtGui import QColor, QFontDatabase, QGuiApplication, QIcon, QImageReader, QPalette
+from PyQt5.QtGui import QFontDatabase, QGuiApplication, QIcon, QImageReader, QPalette
 from PyQt5.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from lingua import models, theme
 from lingua.engine import PAUSED
 from lingua.identity import app_name
-from lingua.widgets import label
+from lingua.widgets import ask_color, dot, label
 
 TOOLBAR_HEIGHT = 36
 
@@ -25,10 +25,10 @@ class EditToolbar(QFrame):
                 border-top-left-radius: 12px;
                 border-top-right-radius: 12px;
             }
-            QPushButton { padding: 2px; border-radius: 6px; }
+            QPushButton { padding: 0; border-radius: 6px; min-height: 24px; background: transparent; }
         """)
         row = QHBoxLayout(self)
-        row.setContentsMargins(9, 3, 5, 3)
+        row.setContentsMargins(12, 4, 4, 4)
         row.setSpacing(4)
         self.grip = QLabel(accessibleName="Move overlay", toolTip="Drag to move")
         self.app_icon = QLabel()
@@ -105,8 +105,8 @@ class QuickSettings(QDialog):
         self.overlay, self.source = overlay, overlay.source
         source, look = self.source, self.source.look
         panel = QVBoxLayout(self)
-        panel.setContentsMargins(12, 8, 12, 8)
-        panel.setSpacing(6)
+        panel.setContentsMargins(16, 12, 16, 12)
+        panel.setSpacing(8)
         header = QHBoxLayout()
         header.addWidget(label("Quick settings", "section"))
         header.addStretch()
@@ -126,8 +126,8 @@ class QuickSettings(QDialog):
         self.form.setSpacing(4)
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.setStyleSheet("""
-            QComboBox, QPushButton, QLineEdit { padding: 4px 8px; border-radius: 6px; }
-            QSpinBox { padding: 3px 5px; }
+            QComboBox, QPushButton, QLineEdit, QSpinBox { min-height: 24px; padding: 0 8px; }
+            QSpinBox QLineEdit { min-height: 0; padding: 0; }
         """)
 
         language = self._combo("Language", "Subtitle language")
@@ -144,9 +144,14 @@ class QuickSettings(QDialog):
 
         self._number("Text size", "font_size", 14, 48)
         self._number("Background", "background_opacity", 0, 100, "%", 100)
-        self.color = QPushButton(look.text_color, accessibleName="Text colour", autoDefault=False)
-        self.color.clicked.connect(self._choose_color)
-        self._row("Text colour", self.color)
+        self.colors = {}
+        for field, title, name in (("text_color", "Text colour", "Text colour"),
+                                   ("accent", "Being said", "Colour of the words being said")):
+            choose = self.colors[field] = QPushButton(accessibleName=name, autoDefault=False)
+            choose.clicked.connect(lambda _, field=field: self._choose_color(field))
+            choose.setStyleSheet("text-align: left")
+            self._row(title, choose)
+            self._show_color(field)
 
         font = self._combo("Font", "Subtitle font")
         font.addItem("Default", "")
@@ -184,7 +189,7 @@ class QuickSettings(QDialog):
         icons.addWidget(self.reset_icon)
         self.form.addRow(label("Icon"), icons)
 
-        self.icon_error = label("Choose an image that opens.", wrap=True)
+        self.icon_error = label("Choose an image that opens", wrap=True)
         self.icon_error.hide()
         self.form.addRow(self.icon_error)
 
@@ -267,16 +272,17 @@ class QuickSettings(QDialog):
             self.overlay.quick_setting_changed("language")
             self.overlay.asked.emit("restart")
 
-    def _choose_color(self):
-        picker = QColorDialog(QColor(self.source.look.text_color), self)
-        picker.setAttribute(Qt.WA_DeleteOnClose)
+    def _show_color(self, field):
+        color = getattr(self.source.look, field)
+        self.colors[field].setText(f" {color.upper()}")
+        self.colors[field].setIcon(dot(color))
+        self.colors[field].setAccessibleDescription(color)
 
-        def apply(color):
-            self.color.setText(color.name())
-            self._set("text_color", color.name())
-
-        picker.colorSelected.connect(apply)
-        picker.open()
+    def _choose_color(self, field):
+        def use(color):
+            self._set(field, color)
+            self._show_color(field)
+        ask_color(self, getattr(self.source.look, field), use)
 
     def _choose_icon(self):
         picker = QFileDialog(self, "Choose an icon")

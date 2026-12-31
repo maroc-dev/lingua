@@ -1,11 +1,11 @@
 """Choose and try the voices that read words aloud."""
-from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import QComboBox, QPushButton, QSlider, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QComboBox, QSizePolicy, QVBoxLayout, QWidget
 
 from lingua import voices
 from lingua.models import LANGUAGES
-from lingua.widgets import Card, label
+from lingua.widgets import Panel, Row, button, clear, heading, section, slider
 
 SAMPLES = {
     "en": "Excuse me, could you tell me how to get to the station?",
@@ -25,61 +25,44 @@ class Pronunciation(QWidget):
         super().__init__()
         self.app = app
         self._page = QVBoxLayout(self)
-        self._page.setSpacing(10)
 
     def opened(self):
         self.rebuild()  # a voice may have been added in Windows since the last visit
 
     def rebuild(self):
-        while self._page.count():
-            item = self._page.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
-        add, chosen, found = self._page.addWidget, self.app.settings.voices, voices.installed()
-        add(label(self.title, "title"))
-        add(self._speed())
-        add(label("Voices", "section"))
+        clear(self._page)
+        chosen, found, rows, boxes = self.app.settings.voices, voices.installed(), Panel(), []
         for code, language in LANGUAGES.items():
-            card, offered = Card(), voices.choices(found, code)
-            card.grid.addWidget(label(language), 0, 0)
-            card.grid.setColumnStretch(0, 1)
+            offered = voices.choices(found, code)
             if offered:
                 choice = QComboBox(accessibleName=f"{language} voice")
                 for token, name in offered:
                     choice.addItem(name, token)
                 choice.setCurrentIndex(max(0, choice.findData(chosen.get(code))))
                 choice.currentIndexChanged.connect(lambda _, code=code, choice=choice: self._choose(code, choice))
-                card.grid.addWidget(choice, 0, 1)
-                card.grid.setColumnStretch(1, 2)
-                card.grid.addWidget(QPushButton("Try", accessibleName=f"Try the {language} voice",
-                                                clicked=lambda _, code=code: self.app.voices.say(SAMPLES[code], code)), 0, 2)
+                choice.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                boxes.append(choice)
+                rows.add(Row(language, choice, button("Try", lambda code=code: self.app.voices.say(SAMPLES[code], code),
+                                                      f"Try the {language} voice")))
             else:
-                card.grid.addWidget(label(f"To add a {language} voice, open Speech settings and choose Add voices.",
-                                          "muted", wrap=True), 1, 0)
-                card.grid.addWidget(QPushButton("Open Speech settings", accessibleName=f"Add a {language} voice",
-                                                clicked=lambda: QDesktopServices.openUrl(QUrl("ms-settings:speech"))),
-                                    0, 1, 2, 1)
-            add(card)
+                rows.add(Row(language, button("Open Speech settings",
+                                              lambda: QDesktopServices.openUrl(QUrl("ms-settings:speech")),
+                                              f"Add a {language} voice"), detail="No voice yet, choose Add voices there"))
+        for part in (heading(self.title), Panel(Row("Speed", self._speed())), section("Voices"), rows):
+            self._page.addWidget(part)
         self._page.addStretch()
+        widest = max((box.sizeHint().width() for box in boxes), default=0)
+        for box in boxes:  # one width, wide enough for the longest name, and less only in a small window
+            box.setMinimumWidth(160)
+            box.setMaximumWidth(widest)
+            box.view().setMinimumWidth(widest)
 
     def _speed(self):
-        card, rate = Card(), self.app.settings.voice_rate
-        shown = label(f"{rate:.1f}×", "muted")
-        slider = QSlider(Qt.Horizontal, minimum=50, maximum=150, singleStep=10, pageStep=10,
-                         value=round(rate * 100), accessibleName="Speed")
-
         def change(number):
             self.app.settings.voice_rate = number / 100
-            shown.setText(f"{number / 100:.1f}×")
             self.app.save_soon()
-        slider.valueChanged.connect(change)
-        card.grid.addWidget(label("Speed"), 0, 0)
-        card.grid.addWidget(slider, 0, 1)
-        card.grid.addWidget(shown, 0, 2)
-        card.grid.setColumnStretch(0, 1)
-        card.grid.setColumnStretch(1, 2)
-        return card
+        return slider("Speed", 50, 150, round(self.app.settings.voice_rate * 100),
+                      lambda number: f"{number / 100:.1f}×", change, step=10)[0]
 
     def _choose(self, code, choice):
         self.app.settings.voices[code] = choice.currentData()

@@ -4,13 +4,13 @@ from collections import deque
 from itertools import count
 
 from PyQt5.QtCore import QPoint, Qt, QTimer, QUrl
-from PyQt5.QtGui import (QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextImageFormat,
-                         QTextLine)
-from PyQt5.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QTextBrowser,
-                             QVBoxLayout, QWidget)
+from PyQt5.QtGui import (QColor, QFont, QTextBlock, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
+                         QTextImageFormat, QTextLine)
+from PyQt5.QtWidgets import (QApplication, QFrame, QLineEdit, QMessageBox, QTextBrowser, QTextEdit, QVBoxLayout,
+                             QWidget)
 
 from lingua import theme
-from lingua.widgets import label
+from lingua.widgets import button, heading, label
 
 REDRAW = 100  # new lines at once above which drawing everything again is as quick
 
@@ -21,7 +21,9 @@ class Lines(QTextBrowser):
     def __init__(self, page):
         super().__init__(frameShape=QFrame.NoFrame, openLinks=False, accessibleName="Subtitle history")
         self.page = page
+        self.setObjectName("list")
         self.document().setDocumentMargin(12)
+        self.cursorPositionChanged.connect(self._keyboard)
         self.document().setUndoRedoEnabled(False)
         self.setTextInteractionFlags(self.textInteractionFlags() | Qt.TextSelectableByKeyboard)
         self.anchorClicked.connect(lambda url: (page.copy if url.scheme() == "copy" else page.say)(int(url.path())))
@@ -50,6 +52,44 @@ class Lines(QTextBrowser):
             row = layout.lineAt(number)
             if row.y() <= y < row.y() + row.height() and row.x() <= x < row.x() + row.naturalTextWidth():
                 self._word(block, row.xToCursor(x, QTextLine.CursorOnCharacter), event.globalPos())
+
+    def _light(self, block):
+        """Copy and Read aloud stay quiet until the mouse or the keyboard is on their subtitle."""
+        found, serial = [], block.userState() // 2
+        if block.userState() % 2:  # the original below, or a header
+            block = block.previous() if block.userState() > 0 else QTextBlock()
+        part = block.begin()
+        while serial in self.page.drawn and not part.atEnd():
+            piece = part.fragment()
+            if piece.charFormat().isAnchor():
+                look = QTextEdit.ExtraSelection()
+                look.cursor = QTextCursor(self.document())
+                look.cursor.setPosition(piece.position())
+                look.cursor.setPosition(piece.position() + piece.length(), QTextCursor.KeepAnchor)
+                look.format.setForeground(QColor(self.page.app.colors["text"]))
+                look.format.setBackground(QColor(self.page.app.colors["raised"]))
+                found.append(look)
+            part += 1
+        self.setExtraSelections(found)
+
+    def _keyboard(self):
+        self._light(self.textCursor().block() if self.hasFocus() else QTextBlock())
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        self._light(self.cursorForPosition(event.pos()).block())
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._keyboard()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._keyboard()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._keyboard()
 
     def keyPressEvent(self, event):
         cursor = self.textCursor()
@@ -81,10 +121,7 @@ class HistoryPage(QWidget):
         self._newest, self._full, self._colors = None, True, None  # the newest history line looked at
         self.spoken = {}  # language: whether it has a voice, asked again with every full drawing
         self.search = QLineEdit(placeholderText="Search", accessibleName="Search history", clearButtonEnabled=True)
-        self.clear = QPushButton("Clear", clicked=self._clear, accessibleName="Clear history")
-        head = QHBoxLayout()
-        head.addWidget(label(self.title, "title"), 1)
-        head.addWidget(self.clear)
+        self.clear = button("Clear", self._clear, "Clear history")
         self.empty = label(kind="muted", wrap=True)
         self.lines = Lines(self)
         self.lines.setMinimumHeight(240)
@@ -94,10 +131,11 @@ class HistoryPage(QWidget):
         app.history.added.connect(self._added)
         app.history.removed.connect(self._removed)
         page = QVBoxLayout(self)
-        page.setSpacing(12)
-        page.addLayout(head)
-        page.addWidget(label("Subtitles stay here for five minutes and are never saved.", "muted", wrap=True))
+        page.addWidget(heading(self.title, self.clear))
         page.addWidget(self.search)
+        hint = label("Subtitles stay here for five minutes and are never saved", "muted", wrap=True)
+        hint.setContentsMargins(0, 8, 0, 16)
+        page.addWidget(hint)
         page.addWidget(self.empty)
         page.addWidget(self.lines, 1)
         page.addStretch()  # for when the lines are hidden
@@ -166,11 +204,14 @@ class HistoryPage(QWidget):
     def _formats(self):
         colors = self._colors = self.app.colors
         plain, muted, bold, link = QTextCharFormat(), QTextCharFormat(), QTextCharFormat(), QTextCharFormat()
+        for part, size in ((plain, 15), (muted, 13), (bold, 14), (link, 13)):
+            part.setProperty(QTextCharFormat.FontPixelSize, size)
         plain.setForeground(QColor(colors["text"]))
         muted.setForeground(QColor(colors["muted"]))
         bold.setForeground(QColor(colors["text"]))
         bold.setFontWeight(QFont.DemiBold)
-        link.setForeground(QColor(colors["action"]))
+        link.setForeground(QColor(colors["muted"]))
+        link.setFontUnderline(False)
         link.setAnchor(True)
         self._speaker = QTextImageFormat()
         self._speaker.setName("speaker")
@@ -180,8 +221,13 @@ class HistoryPage(QWidget):
         self._speaker.setAnchor(True)
         self._speaker.setToolTip("Read aloud")
         self.lines.document().addResource(QTextDocument.ImageResource, QUrl("speaker"),
-                                          theme.line_icon("volume-2", colors["action"], 16))
+                                          theme.line_icon("volume-2", size=16))
         self._plain, self._muted, self._bold, self._link = plain, muted, bold, link
+
+    def _script(self, look, language):
+        look = QTextCharFormat(look)
+        look.setFontFamilies(theme.font(14, language).families())
+        return look
 
     def _header(self, cursor, line):
         cursor.block().setUserState(-1)
@@ -195,18 +241,18 @@ class HistoryPage(QWidget):
         cursor.insertBlock(QTextBlockFormat())
         cursor.block().setUserState(2 * serial)
         cursor.insertText(speaker(line), self._bold)
-        cursor.insertText(one_block(line.translated), self._plain)
+        cursor.insertText(one_block(line.translated), self._script(self._plain, line.learn))
         self._link.setAnchorHref(f"copy:{serial}")
         cursor.insertText("   ", self._plain)
         cursor.insertText("Copy", self._link)
         if line.translated and self._speaks(line.learn):
             self._speaker.setAnchorHref(f"say:{serial}")
-            cursor.insertText("   ", self._plain)
+            cursor.insertText("\u00a0\u00a0\u00a0", self._plain)  # keeps both on one line
             cursor.insertImage(self._speaker)
         if line.original:
             cursor.insertBlock(QTextBlockFormat())
             cursor.block().setUserState(2 * serial + 1)
-            cursor.insertText(one_block(line.original), self._muted)
+            cursor.insertText(one_block(line.original), self._script(self._muted, line.listen))
         return serial
 
     def render(self):
@@ -290,7 +336,7 @@ class HistoryPage(QWidget):
 
     def _status(self):
         history = self.app.history
-        self.empty.setText("Nothing found." if history.lines else
+        self.empty.setText("Nothing found" if history.lines else
                            "No subtitles now. They appear here while a source is running.")
         self.empty.setVisible(not self._order)
         self.lines.setVisible(bool(self._order))

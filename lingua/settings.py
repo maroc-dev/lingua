@@ -3,6 +3,7 @@ import itertools
 import json
 import math
 import os
+import re
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 
@@ -22,6 +23,7 @@ unreadable = None  # the error, when settings.json is there but could not be rea
 class Look:
     font_size: int = 22
     text_color: str = "#FFFFFF"
+    accent: str = "#F2CF63"  # the words being said, and the picked things in the window of Lingua
     background_opacity: float = 0.85
     lines: int = 2  # with one, live words of the next sentence replace a translation nobody has read yet
     seconds: float = 6.0
@@ -102,6 +104,8 @@ def _build(kind, data):
     result = {}
     for item in fields(kind):
         value = data.get(item.name)
+        if item.name == "accent" and not (isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value)):
+            continue
         if item.name in ("look", "place"):
             result[item.name] = _build({"look": Look, "place": Place}[item.name], value if isinstance(value, dict) else {})
         elif (item.type in (int, float) and isinstance(value, (int, float)) and not isinstance(value, bool)

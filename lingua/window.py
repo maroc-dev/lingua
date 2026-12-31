@@ -1,8 +1,8 @@
 """The main window: a sidebar and its pages."""
 from PyQt5.QtCore import QSize, Qt, QTimer
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
-                             QSystemTrayIcon, QVBoxLayout, QWidget)
+from PyQt5.QtGui import QGuiApplication, QIcon
+from PyQt5.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                             QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from lingua import theme
 from lingua.pages.dashboard import Dashboard
@@ -13,6 +13,7 @@ from lingua.pages.layouts import LayoutsPage
 from lingua.pages.performance import Performance
 from lingua.pages.pronunciation import Pronunciation
 from lingua.pages.settings import SettingsPage
+from lingua.widgets import button
 
 PAGES = (Dashboard, Languages, Dictionaries, Pronunciation, LayoutsPage, HistoryPage, Performance, SettingsPage)
 
@@ -26,33 +27,39 @@ class ControlCenter(QWidget):
         self.setObjectName("window")
         self.setAttribute(Qt.WA_StyledBackground)
         self.setWindowTitle("Lingua")
-        self.resize(800, 680)
-        self._pages, side, self._nav = QStackedWidget(), QVBoxLayout(), QButtonGroup(self)
-        side.setSpacing(6)
+        room = QGuiApplication.primaryScreen().availableGeometry().size() - QSize(16, 40)  # the frame Windows adds
+        self.resize(QSize(920, 564).boundedTo(room))
+        self._pages, self._nav = QStackedWidget(), QButtonGroup(self)
+        side = QWidget(objectName="side")
+        side.setAttribute(Qt.WA_StyledBackground)
+        side.setFixedWidth(184)
+        rows = QVBoxLayout(side)
+        rows.setContentsMargins(8, 12, 8, 12)
+        rows.setSpacing(4)
+        self.update_button = button("", self._update)
+        self.update_button.hide()  # until there is a newer Lingua
         self.pages = {}
         for kind in PAGES:
             if not kind.ready:
                 continue
             index, page = len(self.pages), kind(app)
             self.pages[kind] = page
-            if index:  # the dashboard always fits, the others can grow longer than the window
-                page.setObjectName("page")
-                page.layout().setContentsMargins(0, 0, 10, 0)
-                self._pages.addWidget(QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame))
-                self._pages.widget(index).setWidget(page)
-            else:
-                page.layout().setContentsMargins(0, 0, 0, 0)
-                self._pages.addWidget(page)
-            icon = QIcon(theme.line_icon(kind.icon))
-            icon.addPixmap(theme.line_icon(kind.icon, "#818CF8"), QIcon.Normal, QIcon.On)
-            button = QPushButton(icon, kind.title, checkable=True, checked=not index, iconSize=QSize(18, 18))
-            button.setObjectName("nav")
-            self._nav.addButton(button, index)
-            side.addWidget(button)
-        side.addStretch()
-        self.update_button = QPushButton(clicked=self._update)
-        self.update_button.hide()  # until there is a newer Lingua
-        side.addWidget(self.update_button)
+            page.setObjectName("page")
+            page.layout().setContentsMargins(24, 24, 24, 24)
+            page.layout().setSpacing(0)
+            area = QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame, focusPolicy=Qt.NoFocus)
+            area.setWidget(page)
+            self._pages.addWidget(area)
+            if kind is Performance:
+                rows.addStretch()
+                rows.addWidget(self.update_button)
+            row = QPushButton(kind.title, checkable=True, checked=not index, iconSize=QSize(26, 18), focusPolicy=Qt.TabFocus)
+            row.setObjectName("nav")
+            row.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            row.setMinimumHeight(28)  # closer together on a low screen
+            self._nav.addButton(row, index)
+            rows.addWidget(row)
+        self._paint_nav()
         app.updates.found.connect(self._update_found)
         app.updates.progress.connect(lambda percent: self.update_button.setText(f"Downloading {percent}%"))
         app.updates.failed.connect(self._update_failed)
@@ -61,10 +68,27 @@ class ControlCenter(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFocus()
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 18, 18, 18)
-        row.setSpacing(18)
-        row.addLayout(side, 1)
-        row.addWidget(self._pages, 5)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(side)
+        row.addWidget(self._pages, 1)
+
+    def _paint_nav(self):
+        for kind, row in zip(self.pages, self._nav.buttons()):
+            icon = QIcon(theme.line_icon(kind.icon, self.app.colors["second"], 18, gap=8))
+            icon.addPixmap(theme.line_icon(kind.icon, self.app.colors["ink"], 18, gap=8), QIcon.Normal, QIcon.On)
+            row.setIcon(icon)
+
+    def recolor(self):
+        """After another theme or accent."""
+        theme.match_title_bar(self, self.app.settings.theme)
+        self._paint_nav()
+        for part in self.findChildren(QLabel):
+            if part.textFormat() == Qt.RichText:  # a link keeps the colour it was first drawn with
+                text = part.text()
+                part.clear()
+                part.setText(text)
+        self.dashboard.rebuild()
 
     def open_page(self, index):
         list(self.pages.values())[index].opened()
@@ -94,6 +118,7 @@ class ControlCenter(QWidget):
     def _tick(self):
         """Only runs while the window is on screen, so it costs nothing during a game."""
         self.dashboard.show_levels()
+        self.dashboard.show_said()
         if self._ticks % 10 == 0:
             self.dashboard.show_numbers()
         self._ticks += 1
@@ -101,11 +126,13 @@ class ControlCenter(QWidget):
     def _watch(self):
         if self.isVisible() and not self.isMinimized():
             self._timer.start()
-        else:
+        elif self._timer.isActive():
             self._timer.stop()
+            self.dashboard.drop_live()
 
     def showEvent(self, event):
         theme.match_title_bar(self, self.app.settings.theme)
+        self.dashboard.show_said()
         self._watch()
 
     def hideEvent(self, event):
@@ -121,9 +148,8 @@ class ControlCenter(QWidget):
             card.show_state(state, message)
 
     def show_hotkeys(self, taken):
-        hint = self.pages[SettingsPage].hint
-        hint.setText(f"Not working, because another program uses them: {', '.join(taken)}.")
-        hint.setVisible(bool(taken))
+        self.pages[SettingsPage].shortcuts.show_taken(taken)
+        self.dashboard.show_editing()
 
     def closeEvent(self, event):
         event.accept()  # only this window closes, subtitles keep running

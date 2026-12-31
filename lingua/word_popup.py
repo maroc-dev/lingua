@@ -2,39 +2,33 @@
 import re
 
 from PyQt5.QtCore import QEvent, QRect, QSize, Qt, QTimer
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter
-from PyQt5.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QPushButton, QScrollArea, QShortcut,
+from PyQt5.QtGui import QColor, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter
+from PyQt5.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QPushButton, QScrollArea, QShortcut,
                              QTextBrowser, QVBoxLayout, QWidget)
 
 from lingua import models, theme
 from lingua.pages.dictionaries import DictionaryDownloads
 from lingua.pages.history import HistoryPage, speaker
-from lingua.widgets import Card, label
+from lingua.widgets import Segments, button, label
 
 WIDTH = 540
 ROWS = 8  # earlier sentences added at once
 ROOM = 120  # the widest a meaning may make its word
 
 
-def _font(widget, pixels):
-    font = QFont(widget.font())
-    font.setPixelSize(pixels)
-    return font
-
-
 class WordButton(QPushButton):
     """A word with its reading above and its short meaning below."""
 
-    def __init__(self, parent, word, before, after, colors, readings):
+    def __init__(self, parent, word, before, after, language, colors, readings):
         super().__init__(parent, checkable=True, autoDefault=False)
         self.setObjectName("word")
         self.setAccessibleName(", ".join(filter(None, (word.text, word.reading, word.meaning or "no entry"))))
         self.setToolTip(word.meaning)
         self.setFocusPolicy(Qt.ClickFocus)  # Left and Right move between words, so Tab need not visit each
         # (text, font, colour), top to bottom
-        self.rows = [(word.reading, _font(self, 12), colors["muted"])] if readings else []
-        self.rows += [(before + word.text + after, _font(self, 19), colors["text"]),
-                      (word.meaning, _font(self, 12), colors["muted"])]
+        self.rows = [(word.reading, theme.font(13, language), colors["muted"])] if readings else []
+        self.rows += [(before + word.text + after, theme.font(18, language), colors["text"]),
+                      (word.meaning, theme.font(13), colors["muted"])]
         wide = [QFontMetrics(font).horizontalAdvance(text) for text, font, _ in self.rows]
         self.wanted = QSize(max(*wide[:-1], min(wide[-1], ROOM)) + 16,
                           sum(QFontMetrics(font).height() for _, font, _ in self.rows) + 8)
@@ -57,23 +51,23 @@ class EarlierLine(QWidget):
     def __init__(self, line, popup, width, icon):
         super().__init__()
         self.line = line
-        self.open = QPushButton(clicked=lambda: popup.show_line(line))
-        self.open.setObjectName("slot")
-        self.open.setAccessibleName(f"Open {line.translated or line.original}")
+        self.open = button("", lambda: popup.show_line(line), f"Open {line.translated or line.original}", "earlier")
         texts = QVBoxLayout(self.open)
-        texts.setContentsMargins(9, 5, 9, 5)
-        texts.setSpacing(1)
+        texts.setContentsMargins(8, 4, 8, 4)
+        texts.setSpacing(0)
         room = width - 46
-        for text, kind in ((line.translated, ""), (line.original, "muted")):
+        for text, kind, language in ((line.translated, "", line.learn), (line.original, "muted", line.listen)):
             if text:
                 part = label(speaker(line) * (not kind) + text, kind, wrap=True)
+                part.setFont(theme.font(13 if kind else 14, language))
                 part.setAttribute(Qt.WA_TransparentForMouseEvents)
                 texts.addWidget(part)
         self.open.setFixedSize(room, texts.heightForWidth(room))
-        self.hear = QPushButton(icon, "", iconSize=QSize(18, 18), toolTip="Read aloud",
-                                clicked=lambda: popup.app.voices.say(line.translated, line.learn))
-        self.hear.setObjectName("gear")
-        self.hear.setAccessibleName(f"Read aloud {line.translated}")
+        self.hear = button("", lambda: popup.app.voices.say(line.translated, line.learn),
+                           f"Read aloud {line.translated}", "gear")
+        self.hear.setIcon(icon)
+        self.hear.setIconSize(QSize(18, 18))
+        self.hear.setToolTip("Read aloud")
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
@@ -87,7 +81,7 @@ class EarlierLine(QWidget):
 
 class Earlier(QScrollArea):
     """The earlier sentences of one source, newest first. New ones go above without moving what is being read."""
-    GAP = 3
+    GAP = 4
 
     def __init__(self, popup, title):
         super().__init__(frameShape=QFrame.NoFrame, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
@@ -194,37 +188,29 @@ class WordPopup:
         self.scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame,  # for screens lower than the card
                                   horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
         outer.addWidget(self.scroll)
-        card = self.card = Card()
-        card.grid.setVerticalSpacing(6)
+        card = self.card = QFrame(objectName="sheet")
+        card.grid = QGridLayout(card)
+        card.grid.setContentsMargins(16, 12, 16, 12)
+        card.grid.setVerticalSpacing(8)
         self.scroll.setWidget(card)
-
-        def button(text, action, name=""):
-            result = QPushButton(text, clicked=action)
-            result.setAccessibleName(name or text)
-            return result
-
-        self.translation, self.original = (QPushButton(checkable=True, objectName="nav") for _ in range(2))
-        self.sides = QButtonGroup(self.window)
-        self.sides.addButton(self.translation, 0)
-        self.sides.addButton(self.original, 1)
-        self.sides.idClicked.connect(self._switch)
-        self.close = button("", self.window.reject, "Close")
-        self.close.setIcon(QIcon(theme.line_icon("x")))
-        self.close.setObjectName("gear")
+        self.sides = Segments("", "")
+        self.translation, self.original = self.sides.group.buttons()
+        self.sides.picked.connect(self._switch)
+        self.close = button("", self.window.reject, "Close", "gear", "x")
         head = QHBoxLayout()
-        head.addWidget(self.translation)
-        head.addWidget(self.original)
+        head.addWidget(self.sides)
         head.addStretch()
         head.addWidget(self.close)
-        self.sentence_text = label(kind="name", wrap=True)  # instead of the words when there is no dictionary
+        self.sentence_text = label(wrap=True)  # instead of the words when there is no dictionary
         self.words = QScrollArea(frameShape=QFrame.NoFrame, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
         self.words.setAccessibleName("Words of the sentence")
         self.words.setFocusPolicy(Qt.NoFocus)
-        self.word = label(kind="section", wrap=True)
+        self.word = label(kind="name", wrap=True)
         self.reading = label(kind="muted", wrap=True)
         self.status = label(kind="muted", wrap=True)
         self.meanings = QTextBrowser(frameShape=QFrame.NoFrame, openLinks=False, openExternalLinks=False)
         self.meanings.setAccessibleName("Meanings")
+        self.meanings.document().setDocumentMargin(0)
         self.hear_sentence = button("Hear sentence", self._hear_sentence)
         self.hear_word = button("Hear word", self._hear_word)
         self.hear_word.setDefault(True)  # what Enter does on a word
@@ -236,7 +222,7 @@ class WordPopup:
             actions.addWidget(action)
         actions.addStretch()
         self.title = label("Earlier subtitles", "section")
-        self.all_history = button("All history", self._open_history)
+        self.all_history = button("All history", self._open_history, kind="quiet")
         self.earlier = Earlier(self, self.title)
         past = QHBoxLayout()
         past.addWidget(self.title, 1)
@@ -313,16 +299,18 @@ class WordPopup:
         """Take a sentence apart and choose the word at the index."""
         self.sentence, self.index, self.language = sentence, index, language
         line = self.line
+        for part, size in ((self.sentence_text, 18), (self.word, 15), (self.reading, 13)):
+            part.setFont(theme.font(size, language))
         both = line and line.original and line.translated and line.original != line.translated
         for side, code, what, text in ((self.translation, line and line.learn, "translation", line and line.translated),
                                        (self.original, line and line.listen, "original", line and line.original)):
-            side.setVisible(bool(both))
             if both:
                 side.setText(models.LANGUAGES.get(code, code))
                 side.setAccessibleName(f"{side.text()}, the {what}")
                 side.setChecked((text, code) == (sentence, language))
+        self.sides.setVisible(bool(both))
         words = self.app.dictionary.words(sentence, language)
-        self._show_words(words)
+        self._show_words(words, language)
         chosen = next((i for i, word in enumerate(words) if word.start <= index < word.end), None)
         if chosen is None:
             self.chosen = None
@@ -331,7 +319,7 @@ class WordPopup:
         else:
             self._choose(chosen)
 
-    def _show_words(self, words):
+    def _show_words(self, words, language=""):
         """The buttons, in lines like text."""
         self.split = words
         area, self.buttons = QWidget(), []
@@ -340,14 +328,15 @@ class WordPopup:
         for number, word in enumerate(words):
             until = words[number + 1].start if number + 1 < len(words) else len(self.sentence)
             before = "" if number else self.sentence[:word.start].strip()
-            button = WordButton(area, word, before, self.sentence[word.end:until].strip(), self.app.colors, readings)
-            button.clicked.connect(lambda _, number=number: self._choose(number))
-            size = button.wanted.boundedTo(QSize(self.inside, 200))
+            part = WordButton(area, word, before, self.sentence[word.end:until].strip(), language,
+                              self.app.colors, readings)
+            part.clicked.connect(lambda _, number=number: self._choose(number))
+            size = part.wanted.boundedTo(QSize(self.inside, 200))
             if x and x + size.width() > self.inside:
                 x, y = 0, y + size.height() + 2
-            button.setGeometry(x, y, size.width(), size.height())
+            part.setGeometry(x, y, size.width(), size.height())
             x += size.width() + 2
-            self.buttons.append(button)
+            self.buttons.append(part)
         line = self.buttons[0].height() + 2 if words else 0
         area.resize(self.inside, y + line)
         self.words.setWidget(area)
@@ -355,7 +344,7 @@ class WordPopup:
         self.words.setFixedHeight(min(y + line, line * 7 // 2))
         self.words.setVisible(bool(words))
         self.sentence_text.setVisible(not words)
-        self._set_wrapped(self.sentence_text, "" if words else self.sentence or "No subtitles in the last five minutes.")
+        self._set_wrapped(self.sentence_text, "" if words else self.sentence or "No subtitles in the last five minutes")
 
     def _choose(self, number):
         """Show the entry of one word."""
@@ -387,9 +376,9 @@ class WordPopup:
         key = models.dictionary_key(language)
         entry = self.matches[self.match] if self.matches else None
         missing = name and not self.split and not entry and not models.installed(key)
-        for number, button in enumerate(self.buttons):
-            button.setChecked(number == self.chosen)
-            button.setFocusPolicy(Qt.StrongFocus if number == (self.chosen or 0) else Qt.ClickFocus)
+        for number, part in enumerate(self.buttons):
+            part.setChecked(number == self.chosen)
+            part.setFocusPolicy(Qt.StrongFocus if number == (self.chosen or 0) else Qt.ClickFocus)
         self._set_wrapped(self.word, entry.word if entry else self.split[self.chosen].text if self.chosen is not None
                           else f"{name} dictionary" if missing else "")
         self.word.setVisible(bool(self.word.text()))
@@ -411,8 +400,8 @@ class WordPopup:
         busy = language in self.downloads.active
         message = self.downloads.status.get(language) or (
             f"{models.size_text(models.size(key))} download" if missing else
-            "No entry for this word." if self.index >= 0 else
-            "Click a word to see what it means." if self.split else "")
+            "No entry for this word" if self.index >= 0 else
+            "Click a word to see what it means" if self.split else "")
         self.status.setText(message)
         self.status.setVisible(entry is None and bool(message))
         self.download.setVisible(bool(missing))

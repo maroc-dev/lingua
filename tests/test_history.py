@@ -149,7 +149,7 @@ def fake_app(store, chosen, colors="dark", **extra):
     shown, spoken = [], []
     return SimpleNamespace(spoken=spoken, voices=SimpleNamespace(available=lambda language: language in ("ja", "ko"),
                                                                  say=lambda *said: spoken.append(said)),
-                           settings=chosen, history=store, colors=theme.THEMES[colors], identities=Identities(),
+                           settings=chosen, history=store, colors=theme.palette(colors), identities=Identities(),
                            engine=SimpleNamespace(sessions={}), save=lambda: None, shown=shown,
                            popup=SimpleNamespace(show_word=lambda *args, line: shown.append((*args, line))), **extra)
 
@@ -218,6 +218,31 @@ def test_each_line_can_be_read_aloud(qt):
     app.voices.available = lambda _: True  # a voice was added in Windows
     page.opened()
     assert page.spoken == {"ja": True, "zh": True}
+    window.close()
+    store.close()
+
+
+def test_copy_is_quiet_until_the_mouse_or_the_keyboard_is_on_its_line(qt):
+    chosen = settings.Settings(sources=[settings.Source("Game", learn="ja")])
+    store = history.History(chosen)
+    for number in range(2):
+        said(store, chosen.sources[0], number)
+    window, page = page_for(fake_app(store, chosen))
+    window.show()
+    qt.processEvents()
+
+    def lit():
+        return {look.cursor.block().text().split()[1] for look in page.lines.extraSelections()}
+    assert not lit()
+    for number, words in ((1, "1"), (2, "1"), (3, "0"), (0, None)):  # a translation, its original, the next one, a header
+        block = page.lines.document().findBlockByNumber(number)
+        area = page.lines.document().documentLayout().blockBoundingRect(block)
+        QTest.mouseMove(page.lines.viewport(), QPoint(40, round(area.center().y())))
+        assert lit() == ({words} if words else set())
+    page.lines.setFocus()
+    page.lines.setTextCursor(QTextCursor(page.lines.document().findBlockByNumber(3)))
+    qt.processEvents()
+    assert not page.lines.hasFocus() or lit() == {"0"}
     window.close()
     store.close()
 
@@ -422,7 +447,7 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     assert not page._timer.isActive()
     page.show()
     assert page._timer.isActive()
-    assert [value.text() for value in page._numbers[0]] == ["4.0s", "4.0s", "5.0s"]
+    assert [value.text() for value in page._numbers[0]] == ["4.0 s", "4.0 s", "5.0 s"]
     assert [value.text() for value in page._numbers[1]] == ["–", "–", "–"]
     assert not page.hint.isHidden() and f"{models.SPEECH['live'].title} in Languages" in page.hint.text()
     assert "fewer sources" in page.hint.text() and "gear of the source on the Dashboard, then Change" in page.hint.text()
@@ -447,7 +472,7 @@ def test_performance_follows_a_changed_source(qt, monkeypatch):
     source.custom_name = "WebChat"
     page.show_numbers()
     qt.processEvents()
-    assert [value.text() for value in page._numbers[0]] == ["0.1s", "0.1s", "0.1s"]
+    assert [value.text() for value in page._numbers[0]] == ["0.1 s", "0.1 s", "0.1 s"]
     names = [widget.text() for widget in page.findChildren(type(page.hint)) if widget.isVisibleTo(page)]
     assert "WebChat" in names and "Game" not in names
     said(store, source, 3, 9.0)

@@ -850,7 +850,7 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     add = lambda source, original, text: app.history.add(  # noqa: E731
         source.name, source, Subtitle(source.id, original, text, 1.0))
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
-    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles in the last five minutes."
+    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles in the last five minutes"
     for number in range(20):
         add(game, f"I live in Tokyo {number}", "東京都に住む。" * (number % 3 + 1))
         add(other, "Other", "雨が降る")
@@ -860,7 +860,7 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     qt.processEvents()
     earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
     assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
-    assert len(earlier.rows) < 20 and not popup.translation.isHidden()
+    assert len(earlier.rows) < 20 and not popup.sides.isHidden()
     for _ in range(9):
         bar.setValue(bar.maximum())
     assert len(earlier.rows) == 20, (popup.window.isVisible(), bar.value(), bar.maximum())  # the rest came while scrolling
@@ -964,7 +964,7 @@ def test_the_window_shows_the_original_of_the_clicked_line():
     popup.original.click()
     assert popup.sentence == "Yes"
     popup.show_word("はい", 0, "ja", QPoint(5, 5), game.id)  # no line, so no guess
-    assert popup.line is None and popup.original.isHidden()
+    assert popup.line is None and popup.sides.isHidden()
     popup.window.close()
 
 
@@ -1017,7 +1017,7 @@ def test_dictionary_page_and_popup(serve):
     QTest.keyClick(popup.window, Qt.Key_Escape)
     assert not popup.window.isVisible()
     popup.show_word("🍙", 0, "ja", bounds.center())
-    assert popup.status.text() == "No entry for this word."
+    assert popup.status.text() == "No entry for this word"
     popup.window.close()
     page.close()
 

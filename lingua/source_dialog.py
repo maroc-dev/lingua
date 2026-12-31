@@ -2,14 +2,14 @@
 from dataclasses import replace
 
 from PyQt5.QtCore import QSize, Qt
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QProgressBar,
-                             QPushButton, QVBoxLayout)
+from PyQt5.QtGui import QGuiApplication, QIcon
+from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QProgressBar,
+                             QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from lingua import models, theme
 from lingua.identity import EVERYTHING, app_name, app_picture
 from lingua.settings import Source
-from lingua.widgets import Download, ModelChoice, label
+from lingua.widgets import Download, ModelChoice, Panel, Row, clear, heading, label, section
 from voxgo.audio.process_loopback import list_applications, own_voice_problem
 
 
@@ -21,7 +21,7 @@ class SourceDialog(QDialog):
         self.setWindowTitle(title)
         shown = source or Source(EVERYTHING)
 
-        self.app = QComboBox(accessibleName="Listen to", iconSize=QSize(20, 20), minimumWidth=490)
+        self.app = QComboBox(accessibleName="Listen to", iconSize=QSize(20, 20), minimumWidth=280)
         self.app.addItem(QIcon(theme.line_icon("monitor-speaker")), EVERYTHING, "")
         seen = {""}
         for item in list_applications():
@@ -38,25 +38,13 @@ class SourceDialog(QDialog):
             self.learn.addItem(name, code)
         self.listen.setCurrentIndex(self.listen.findData(shown.listen))
         self.learn.setCurrentIndex(self.learn.findData(shown.learn))
-        self.original = QCheckBox("Show the original words underneath", checked=shown.look.show_original)
+        self.original = QCheckBox(accessibleName="Show the original words underneath", checked=shown.look.show_original)
 
-        form = QGridLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(6)
-        form.addWidget(label("Listen to", "muted"), 0, 0, 1, 2)
-        form.addWidget(self.app, 1, 0, 1, 2)
-        form.setRowMinimumHeight(2, 6)
-        form.addWidget(label("They speak", "muted"), 3, 0)
-        form.addWidget(label("I want to read", "muted"), 3, 1)
-        form.addWidget(self.listen, 4, 0)
-        form.addWidget(self.learn, 4, 1)
-        form.setColumnStretch(0, 1)
-        form.setColumnStretch(1, 1)
-
-        self.translation, self._models = QButtonGroup(self), QVBoxLayout()
-        self._models.setSpacing(8)
+        self.original.setFixedSize(26, 26)
+        for box in (self.listen, self.learn):
+            box.setMinimumWidth(280)
+        self.translation, self._models, self._choices = QButtonGroup(self), QVBoxLayout(), []
         self.summary = label(kind="muted", wrap=True)
-        self.summary.setMaximumWidth(490)
         self.bar = QProgressBar(textVisible=False, visible=False, maximumHeight=4)
         self.cancel, self.go = QPushButton("Cancel"), QPushButton(default=True)
         self.go.setObjectName("main")
@@ -67,20 +55,36 @@ class SourceDialog(QDialog):
         foot.addWidget(self.cancel)
         foot.addWidget(self.go)
 
-        page = QVBoxLayout(self)
-        page.setContentsMargins(24, 20, 24, 20)
-        page.setSpacing(14)
+        body = QWidget(objectName="page")
+        parts = QVBoxLayout(body)
+        parts.setContentsMargins(24, 0, 24, 0)
+        parts.setSpacing(0)
+        parts.addWidget(Panel(Row("Listen to", self.app), Row("They speak", self.listen),
+                              Row("I want to read", self.learn), Row("Show the original words underneath", self.original)))
+        parts.addWidget(section("Translation model"))
+        parts.addLayout(self._models)
+        self.scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame, focusPolicy=Qt.NoFocus,
+                                  horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
+        self.scroll.setWidget(body)
+        self.scroll.setFixedWidth(560)
+        page, ends = QVBoxLayout(self), (QVBoxLayout(), QVBoxLayout())
+        page.setContentsMargins(0, 24, 0, 24)
+        page.setSpacing(16)
         page.setSizeConstraint(QVBoxLayout.SetFixedSize)  # always exactly as big as what it shows
-        page.addWidget(label(title, "title"))
+        for part in ends:
+            part.setContentsMargins(24, 0, 24, 0)
+            part.setSpacing(12)
+        name = heading(title)
+        name.layout().setContentsMargins(0, 0, 0, 0)
+        ends[0].addWidget(name)
         if not settings.ready:
-            page.addWidget(label("Subtitles for anything you hear. The sound never leaves this PC.", "muted"))
-        page.addLayout(form)
-        page.addWidget(self.original)
-        page.addWidget(label("Translation model", "section"))
-        page.addLayout(self._models)
-        page.addWidget(self.summary)
-        page.addWidget(self.bar)
-        page.addLayout(foot)
+            ends[0].addWidget(label("Subtitles for anything you hear. The sound never leaves this PC", "muted"))
+        ends[1].addWidget(self.summary)
+        ends[1].addWidget(self.bar)
+        ends[1].addLayout(foot)
+        page.addLayout(ends[0])
+        page.addWidget(self.scroll)
+        page.addLayout(ends[1])
 
         self.listen.currentIndexChanged.connect(lambda: self._languages(self.learn, self.listen))
         self.learn.currentIndexChanged.connect(lambda: self._languages(self.listen, self.learn))
@@ -94,20 +98,21 @@ class SourceDialog(QDialog):
             other.setCurrentIndex(0 if changed.currentIndex() else other.findData("ja"))
         self._show_models()
 
-    def _choices(self):
-        return [self._models.itemAt(i).widget() for i in range(self._models.count())]
-
     def _show_models(self, wanted=""):
-        for old in self._choices():
+        for old in self._choices:
             self.translation.removeButton(old.radio)
-            self._models.removeWidget(old)
-            old.hide()
-            old.deleteLater()
+        clear(self._models)
         pair = self.listen.currentData(), self.learn.currentData()
         keys = models.options(*pair)
-        for key in keys:
-            self._models.addWidget(ModelChoice(self.translation, key, *models.describe(key, *pair),
-                                               checked=key == (wanted if wanted in keys else keys[0])))
+        self._choices = [ModelChoice(self.translation, key, *models.describe(key, *pair),
+                                     checked=key == (wanted if wanted in keys else keys[0])) for key in keys]
+        self._models.addWidget(Panel(*self._choices))
+        body = self.scroll.widget()
+        body.ensurePolished()
+        body.layout().activate()
+        wanted = body.layout().heightForWidth(560)
+        low = QGuiApplication.primaryScreen().availableGeometry().height() - 250  # the title, the buttons and the frame
+        self.scroll.setFixedHeight(max(120, min(wanted, low)))  # a low screen scrolls the middle
         self._summarise()
 
     def _missing(self):
@@ -120,13 +125,13 @@ class SourceDialog(QDialog):
         path = self.app.currentData()
         problem = own_voice_problem(path)
         self.summary.setText(problem or (
-            f"Downloads {models.size_text(size)} once, then works offline." if size else "Works offline."))
+            f"Downloads {models.size_text(size)} once, then works offline" if size else "Works offline"))
         # A saved source keeps its app, because the next time something else may start Lingua.
         self.go.setEnabled(not problem or bool(self.source) and path == self.source.path)
         self.go.setText("Download and start" if size else "Save" if self.source else "Start")
 
     def _enable(self, enabled):
-        for widget in (self.app, self.listen, self.learn, self.original, self.go, *self._choices()):
+        for widget in (self.app, self.listen, self.learn, self.original, self.go, *self._choices):
             widget.setEnabled(enabled)
 
     def _go(self):

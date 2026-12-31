@@ -11,7 +11,7 @@ from lingua import models, overlay, theme
 from lingua.discord import Speaker
 from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING, Subtitle
 from lingua.identity import Identities
-from lingua.overlay import MARKS, Overlay
+from lingua.overlay import FAINT, Overlay
 from lingua.settings import Look, Source
 
 
@@ -145,11 +145,14 @@ def test_quick_settings_apply_and_language_options_follow_installed_models(box, 
     checks["Original words"].click()
     assert not box.source.speakers and box.source.look.show_reading and not box.source.look.show_original
 
-    panel._choose_color()
+    panel._choose_color("text_color")
     picker = panel.findChild(QColorDialog)
     picker.setCurrentColor(QColor("#abcdee"))
     picker.accept()
     assert box.source.look.text_color == "#abcdee"
+    panel.colors["accent"].click()
+    panel.findChildren(QColorDialog)[-1].colorSelected.emit(QColor("#7fd6a0"))
+    assert box.source.look.accent == "#7fd6a0" and "#7FD6A0" in panel.colors["accent"].text()
 
     edit_name = next(widget for widget in panel.findChildren(QLineEdit) if widget.accessibleName() == "Custom name")
     QTest.keyClicks(edit_name, "Voice chat")
@@ -392,18 +395,38 @@ def test_word_marks_have_gaps_and_move_no_letter(box):
             rows = {}
             for block in card.text:
                 for _, rect, color in block.marks:
-                    assert color in MARKS and rect.bottom() <= block.layout.boundingRect().bottom() + 1
+                    assert color.name() == block.color.name() and abs(color.alphaF() - FAINT) < 0.01
+                    assert rect.bottom() <= block.layout.boundingRect().bottom() + 1
                     place = rect.translated(block.pos)
                     assert -0.5 <= place.left() and place.right() <= card.width + 0.5
-                    rows.setdefault((block.language, place.y()), []).append((place.left(), place.right(), color))
+                    rows.setdefault((block.language, place.y()), []).append((place.left(), place.right()))
             assert len(rows) > 2 or width == 640
             for row in rows.values():
-                for (_, right, color), (left, _, following) in zip(sorted(row), sorted(row)[1:]):
-                    gap = left - right
-                    assert gap >= 1.9 if color != following else gap < 0.1 or gap > 5  # one word, or a sign between two
+                for (_, right), (left, _) in zip(sorted(row), sorted(row)[1:]):
+                    assert left - right < 0.1 or left - right >= 2.9  # one word in two pieces, or two words
     box.source.look.show_words = True
     box.add(caption(box, "Hello there", "Hi"))
     assert not box._card().text[-1].marks
+
+
+def test_only_words_being_said_have_the_accent(box, monkeypatch, qt):
+    box.resize(420, 300)
+    box.source.look.accent = "#123456"
+    box.set_state(LISTENING)
+
+    def colors():
+        return {block.sentence: block.color.name() for block in box._card().text}
+    box.add(caption(box, "", "Where", line=2, final=False))
+    assert colors() == {"Where": "#123456"}  # no translation yet
+    box.add(caption(box, "橋の近く。", "Near the bridge.", line=1))
+    box.add(caption(box, "どこ", "Where are", line=2, final=False, words=((0, 2),)))
+    quiet = theme.THEMES["dark"]["second"].lower()
+    assert colors() == {"橋の近く。": "#ffffff", "Near the bridge.": quiet, "どこ": "#123456", "Where are": quiet}
+    regions = painted(box, monkeypatch, qt)
+    box.add(caption(box, "どこ", "Where are", line=2, words=((0, 2),)))  # the sentence ended, only its colour is new
+    qt.processEvents()
+    assert colors()["どこ"] == "#ffffff"
+    assert regions and all(region.boundingRect().height() < 50 for region in regions)
 
 
 def test_clicks_without_edit_mode(box, qt):

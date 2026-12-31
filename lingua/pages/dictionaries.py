@@ -2,10 +2,10 @@
 from html import escape
 
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
-from PyQt5.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from lingua import models
-from lingua.widgets import Card, Download, label
+from lingua.widgets import Download, Panel, Row, button, heading, label
 
 
 class DictionaryDownloads(QObject):
@@ -43,7 +43,7 @@ class DictionaryDownloads(QObject):
     def remove(self, language):
         key = models.dictionary_key(language)
         models.remove(key)
-        self._update(language, "Could not remove the dictionary. Try again." if models.installed(key) else "")
+        self._update(language, "Could not remove it, try again" if models.installed(key) else "")
 
 
 class Dictionaries(QWidget):
@@ -55,30 +55,31 @@ class Dictionaries(QWidget):
         self.downloads.changed.connect(self._refresh)
         self.rows = {}
         page = QVBoxLayout(self)
-        page.setSpacing(12)
-        page.addWidget(label(self.title, "title"))
+        page.addWidget(heading(self.title))
+        rows = Panel()
         for language, model in models.DICTIONARY.items():
             name = models.LANGUAGES[language]
-            card = Card()
-            card.grid.addWidget(label(name, "section"), 0, 0)
-            state = label(kind="muted", wrap=True)
-            card.grid.addWidget(state, 1, 0)
             attribution = QLabel(
-                f'<a href="{escape(model.source_url, quote=True)}">{escape(model.source)}</a> · '
+                f'<a href="{escape(model.source_url, quote=True)}">{escape(model.source)}</a>, '
                 f'<a href="{escape(model.license_url, quote=True)}">{escape(model.license)}</a>',
                 textFormat=Qt.RichText, wordWrap=True, openExternalLinks=True,
                 textInteractionFlags=Qt.LinksAccessibleByKeyboard | Qt.LinksAccessibleByMouse,
             )
             attribution.setAccessibleName(f"{name} dictionary source and licence")
-            card.grid.addWidget(attribution, 2, 0)
-            action = QPushButton(clicked=lambda _, language=language: self.downloads.toggle(language))
-            remove = QPushButton("Remove", clicked=lambda _, language=language: self.downloads.remove(language))
-            remove.setAccessibleName(f"Remove {name} dictionary")
-            card.grid.addWidget(action, 0, 1, 3, 1)
-            card.grid.addWidget(remove, 0, 1, 3, 1)
-            card.grid.setColumnStretch(0, 1)
+            attribution.setObjectName("muted")
+            state = label(kind="muted")
+            action = button("", lambda language=language: self.downloads.toggle(language))
+            remove = button("Remove", lambda language=language: self.downloads.remove(language),
+                            f"Remove {name} dictionary")
+            for choice in (action, remove):
+                choice.setFixedWidth(96)
+            row = rows.add(Row(name, action, remove))
+            row.LOW = 64
+            row.say("")
+            row.beside(state)
+            row.texts.insertWidget(2, attribution)
             self.rows[language] = state, action, remove
-            page.addWidget(card)
+        page.addWidget(rows)
         page.addStretch()
         self.opened()
 
@@ -91,8 +92,9 @@ class Dictionaries(QWidget):
         busy = language in self.downloads.active
         installed = not busy and models.installed(key)
         state, action, remove = self.rows[language]
-        message = self.downloads.status.get(language) or ("Downloaded" if installed else "Not downloaded")
-        state.setText(f"{models.size_text(models.size(key))} · {message}")
+        size = models.size_text(models.size(key))
+        message = self.downloads.status.get(language) or (f"Downloaded, {size}" if installed else size)
+        state.setText(message)
         action.setText("Cancel" if busy else "Download")
         action.setAccessibleName(f"{action.text()} {models.LANGUAGES[language]} dictionary")
         action.setEnabled(message != "Cancelling…")

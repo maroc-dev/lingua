@@ -32,7 +32,7 @@ class App(QObject):
     def __init__(self, qt):
         super().__init__()
         self.settings = settings.load()
-        self.colors = theme.apply(qt, self.settings.theme)
+        self.colors = theme.apply(qt, self.settings.theme, self.settings.look.accent)
         self._save_soon = QTimer(self, singleShot=True, interval=500)
         self._save_soon.timeout.connect(self.save)
         self.identities, self.dictionary = Identities(), Dictionary()
@@ -53,6 +53,7 @@ class App(QObject):
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
         self.engine.status.connect(self._show_status)
+        self.history.cleared.connect(lambda: [overlay.drop_live() for overlay in self.overlays.values()])
 
         menu = QMenu()
         menu.addAction("Open Lingua", self.open)
@@ -221,14 +222,18 @@ class App(QObject):
     def use_theme(self, name):
         self.settings.theme = name
         self.save()
-        self.colors = theme.apply(QApplication.instance(), name)
-        theme.match_title_bar(self.window, name)
-        self.window.dashboard.rebuild()
+        self._recolor()
+
+    def _recolor(self):
+        self.colors = theme.apply(QApplication.instance(), self.settings.theme, self.settings.look.accent)
+        self.window.recolor()
 
     def change_look(self, field, value):
         """One look for every source, applied while the slider moves."""
         for look in self._looks():
             setattr(look, field, value)
+        if field == "accent":
+            self._recolor()
         self._make_room()
         self.save_soon()
 
@@ -280,7 +285,7 @@ class App(QObject):
         for overlay in self.overlays.values():
             overlay.set_editing(self.editing)
         self.edit_action.setText("Done moving" if self.editing else "Move subtitles")
-        self.window.dashboard.show_editing(self.editing)
+        self.window.dashboard.show_editing()
 
 
 def _ask_running(name, message):
