@@ -482,7 +482,7 @@ def test_late_paused_and_stopped_subtitles_are_dropped(qt, monkeypatch):
     live, paused, stopped = Session(), Session(True), Session()
     lingua.sessions = {item.source.id: item for item in (live, paused)}
     now = time.monotonic()
-    for session, text, ended in ((live, "late", now - 60), (paused, "paused", now), (stopped, "stopped", now), (live, "ok", now)):
+    for session, text, ended in ((live, "late", now - engine.FORGET_SECONDS - 1), (paused, "paused", now), (stopped, "stopped", now), (live, "ok", now)):
         lingua.queue_translation(session, text, ended)
     until = time.monotonic() + 5
     while not shown and time.monotonic() < until:

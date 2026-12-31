@@ -1,6 +1,7 @@
 """The real files for the graphics card on Windows, with a card made of software and a tiny model."""
-import multiprocessing
+import multiprocessing.spawn
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -35,6 +36,7 @@ def tiny(monkeypatch):
     monkeypatch.setitem(models.CHECK, "graphics", model)
     monkeypatch.setattr(models, "folder", lambda key: path.parent)
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")  # or whisper.cpp leaves out cards made of software
+    monkeypatch.setenv("GGML_VK_DISABLE_COOPMAT", "1")  # this software card calculates these wrong: only ">> >> >>"
     monkeypatch.setattr(second, "LOAD", 300)
     monkeypatch.setattr(second, "LIMIT", 120)
     ears = SecondEars("graphics")
@@ -59,14 +61,18 @@ def test_a_pc_without_a_card():
 
 @needs_card
 def test_the_settings_are_read_where_whisper_puts_them(tiny):
-    whisper = second._Whisper(second.LIBRARY)
-    how = whisper._lib.whisper_full_default_params_by_ref(0)[0]
-    assert [round(value, 2) for value in (how.thold_pt, how.entropy_thold, how.logprob_thold, how.no_speech_thold,
-                                          how.temperature_inc)] == [0.01, 2.4, -1, 0.6, 0.2]
-    assert (how.n_max_text_ctx, how.best_of, how.beam_size, how.language) == (16384, 5, -1, b"en")
-    assert how.vad_params.min_speech_duration_ms == 250 and round(how.vad_params.samples_overlap, 2) == 0.1
-    context = whisper._lib.whisper_context_default_params_by_ref()[0]
-    assert context.use_gpu and context.gpu_device == 0 and context.dtw_mem_size == 128 * 1024 * 1024
+    # In a new process like in Lingua. Here Qt has loaded its old C++ runtime, and whisper.cpp crashes on that one.
+    subprocess.run([sys.executable, "-c", """if True:
+        from lingua import second
+        whisper = second._Whisper(second.LIBRARY)
+        how = whisper._lib.whisper_full_default_params_by_ref(0)[0]
+        assert [round(value, 2) for value in (how.thold_pt, how.entropy_thold, how.logprob_thold, how.no_speech_thold,
+                                              how.temperature_inc)] == [0.01, 2.4, -1, 0.6, 0.2]
+        assert (how.n_max_text_ctx, how.best_of, how.beam_size, how.language) == (16384, 5, -1, b"en")
+        assert how.vad_params.min_speech_duration_ms == 250 and round(how.vad_params.samples_overlap, 2) == 0.1
+        context = whisper._lib.whisper_context_default_params_by_ref()[0]
+        assert context.use_gpu and context.gpu_device == 0 and context.dtw_mem_size == 128 * 1024 * 1024
+        """], check=True, timeout=60)
 
 
 @needs_card
