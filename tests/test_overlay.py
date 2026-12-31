@@ -8,7 +8,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QSpinBox
 
 from lingua import models, overlay, theme
-from lingua.discord import Speaker
+from lingua.discord import Speaker, Speakers
 from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING, Subtitle
 from lingua.identity import Identities
 from lingua.overlay import FAINT, Overlay
@@ -234,6 +234,31 @@ def test_speaker_attribution_and_unbroken_reading_hits(box, tmp_path):
     mixed = box._card()
     box.source.speakers = False
     assert box._card() is not mixed and not box._card().headers
+
+
+def test_every_line_says_who_speaks_and_a_crowd_stays_short(box, tmp_path):
+    people = tuple(Speaker(str(i), name) for i, name in enumerate(("Alex", "Sam", "Mia")))
+    box.resize(538, 205)
+    for speaker in (people[0], people[0]):
+        box.add(caption(box, speaker=speaker))
+    assert headers(box) == ["Alex · Discord"] * 2
+    box.clear()
+    box.add(caption(box, speaker=Speakers(people, 4)))
+    assert headers(box) == ["Alex + Sam + Mia + 4 more · Discord"]
+    box.grab()
+    long = tuple(Speaker(str(i), name) for i, name in enumerate(("W" * 32, "Sam", "M" * 32)))
+    box.resize(400, 205)
+    box.add(caption(box, speaker=Speakers(long, 12)))
+    first, second, third, more = headers(box)[-1].split(" + ")
+    assert first.endswith("…") and second == "Sam" and third.endswith("…") and more == "12 more"
+
+
+def test_names_stay_when_older_original_words_have_to_go(box):
+    box.resize(538, 205)
+    text = "This is a rather long sentence that somebody says in the call and it takes two rows."
+    for name in ("Alex", "Sam"):
+        box.add(caption(box, "これは誰かが通話で言うかなり長い文です。", text, speaker=Speaker(name, name)))
+    assert headers(box) == ["Alex · Discord", "Sam · Discord"] and text in shown(box)
 
 
 def test_layout_cache_and_overflow(box, qt):

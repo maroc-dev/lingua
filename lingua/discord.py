@@ -36,6 +36,7 @@ _RETRY = 1
 _HISTORY = 60
 _NOISE = 0.2
 _SKEW = 0.12
+_NAMED = 3  # of the people who speak at the same time
 _CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
                    "SPEAKING_START", "SPEAKING_STOP")
 _PROGRAMS = ("discord.exe", "discordptb.exe", "discordcanary.exe")
@@ -58,6 +59,22 @@ class Speaker:
     id: str
     name: str
     avatar: str = ""  # an image file on this PC, "" if there is none
+    more = 0
+
+    @property
+    def people(self):
+        return (self,)
+
+
+@dataclass(frozen=True)
+class Speakers:
+    """People who spoke at the same time, the first to begin first."""
+    people: tuple
+    more: int = 0  # how many others there were
+
+    @property
+    def name(self):
+        return " + ".join([person.name for person in self.people] + [f"{self.more} more"] * bool(self.more))
 
 
 @dataclass(repr=False)
@@ -882,7 +899,8 @@ class Discord(QObject):
                 self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
 
     def speaker(self, program, start, end):
-        """The Speaker if exactly one person spoke between these time.monotonic() moments, otherwise None.
+        """The Speaker, or the Speakers if more people spoke between these time.monotonic() moments. None if nobody did
+        or one of them has no name.
 
         program: the path of the app the sound came from, since another Discord can be in another call.
         Called from the capture threads."""
@@ -894,27 +912,21 @@ class Discord(QObject):
                 return None
             left, right = start - _SKEW, end + _SKEW
             overlaps = {}
-            inside = set()
-            for user_id, began, stopped, known in self._history:
+            inside = {}  # who spoke in the segment itself: when they began
+            unknown = set()
+            for user_id, began, stopped, known in [
+                    *self._history, *((user_id, began, now, known) for user_id, (began, known) in self._speaking.items())]:
                 overlap = min(right, stopped) - max(left, began)
                 if overlap > 0:
-                    if not known:
-                        return None
                     overlaps[user_id] = overlaps.get(user_id, 0) + overlap
                     if began < end and stopped > start:
-                        inside.add(user_id)
-            for user_id, (began, known) in self._speaking.items():
-                overlap = min(right, now) - max(left, began)
-                if overlap > 0:
-                    if not known or now - began < _NOISE:
-                        return None
-                    overlaps[user_id] = overlaps.get(user_id, 0) + overlap
-                    if began < end:
-                        inside.add(user_id)
-            if len(overlaps) != 1:
+                        inside[user_id] = min(began, inside.get(user_id, began))
+                    if not known:
+                        unknown.add(user_id)
+            # Somebody at the edge, or who began just now, belongs to the sentence before or after this one.
+            spoke = [user_id for user_id in sorted(inside, key=inside.get) if overlaps[user_id] >= _NOISE]
+            people = [Speaker(user_id, name, self._avatars.get(avatar, ""))
+                      for user_id in spoke for name, avatar in [self._members.get(user_id, ("", ""))]]
+            if not people or unknown.intersection(spoke) or not all(person.name for person in people):
                 return None
-            user_id, overlap = next(iter(overlaps.items()))
-            name, avatar = self._members.get(user_id, ("", ""))
-            if overlap >= _NOISE and name and user_id in inside:
-                return Speaker(user_id, name, self._avatars.get(avatar, ""))
-            return None
+            return people[0] if len(people) == 1 else Speakers(tuple(people[:_NAMED]), len(people[_NAMED:]))

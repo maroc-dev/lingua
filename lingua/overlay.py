@@ -228,12 +228,27 @@ class Choice:
     whole: bool = False  # but none of the translation
 
 
-def _choices(lines, unread, size, header):
+def _title(speaker, metrics, width):
+    """The names, shortened so that every one of them and the number of others stay visible."""
+    title = speaker.name
+    for full in (f"{title} · Discord", title):
+        if metrics.horizontalAdvance(full) <= width:
+            return full
+    names, more = [person.name for person in speaker.people], f" + {speaker.more} more" if speaker.more else ""
+    left = width - metrics.horizontalAdvance(" + " * (len(names) - 1) + more)
+    for done, i in enumerate(sorted(range(len(names)), key=lambda i: metrics.horizontalAdvance(names[i]))):
+        names[i] = metrics.elidedText(names[i], Qt.ElideRight, max(0, left // (len(names) - done)))
+        left -= metrics.horizontalAdvance(names[i])  # what a short name leaves goes to the longer ones
+    return metrics.elidedText(" + ".join(names) + more, Qt.ElideRight, width)
+
+
+def _choices(lines, unread, size, header, named):
     """Everything first, then with less and less: decoration, empty rows, the oldest original words, lines that were
-    read. A new translation goes last."""
+    read. A new translation goes last. named: the headers say who speaks, which is worth more than older original words."""
     newest, count = lines[-1], len(lines)
     if header:
-        yield Choice(lines, count, True, True)
+        for originals in range(count, 0 if named else count - 1, -1):
+            yield Choice(lines, originals, True, True)
     yield Choice(lines, count, False, True)
     for originals in range(count, 0, -1):
         yield Choice(lines, originals)
@@ -284,8 +299,8 @@ class CardLayout:
             self.card.setTop(area.bottom() + 1 - min(area.height(), ceil(height)))  # a fraction once rows roll away
         self.origin = QPointF(self.card.topLeft() + QPoint(PAD, 0))
         self.clip = QRectF(self.card.adjusted(PAD, top, -PAD, -PAD))
-        self.avatars = {header.speaker.avatar: _avatar(header.speaker.avatar, self.icon)
-                        for header in self.headers if header.speaker and header.speaker.avatar}
+        self.avatars = {person.avatar: _avatar(person.avatar, self.icon)
+                        for header in self.headers if header.speaker for person in header.speaker.people if person.avatar}
 
     def _wait(self, source, name, state, area, top):
         """The small card between two sentences, where the next one will appear."""
@@ -311,16 +326,19 @@ class CardLayout:
         newest = shown[-1]
         # While a sentence grows nothing comes back that had to go, or the card would jump with every word.
         self.header = not before or before.header
-        self.mix = shown[:-1], unread, newest.final, bool(newest.translated)
+        named = source.speakers and any(line.speaker for line in shown)
+        self.mix = shown[:-1], unread, newest.final, bool(newest.translated), named
         first = before.step if before and before.mix == self.mix else 0
-        for self.step, choice in enumerate(_choices(shown, unread, self.look.font_size, self.header)):
+        headed = 0
+        for self.step, choice in enumerate(_choices(shown, unread, self.look.font_size, self.header, named)):
+            headed += choice.header
             if self.step < first:
                 continue
             self.bottom = self._content(source, name, choice, top, room if choice.roll else 0)
             if self.bottom <= room and not (choice.whole and self.cut):
                 break
         if self.header and not choice.header:
-            self.header, self.step = False, self.step - 1  # the next update has one choice less
+            self.header, self.step = False, self.step - headed  # the next update does not have these choices
 
     def _fonts(self, source, scale):
         look = self.look
@@ -341,15 +359,16 @@ class CardLayout:
         big, small, ruby = self._fonts(source, choice.scale)
         muted = QColor(CARD["second"])
         speakers = [line.speaker if source.speakers else None for line in lines]
-        mixed = len({speaker.id if speaker else None for speaker in speakers}) > 1
+        named = any(speakers)
         self.headers, self.text, self.cut = [], [], False
         for i, (line, speaker) in enumerate(zip(lines, speakers)):
             original, translated = line.original, line.translated
             color = QColor(look.text_color if line.final else look.accent)
-            if choice.header and (mixed or (i == 0 and (speaker or not self.editing))):
-                title = f"{speaker.name} · Discord" if speaker else "Unknown speaker · Discord" if mixed else name
-                x = self.icon + 8 + (self.icon + 7 if speaker else 0)
-                title = QFontMetrics(self.header_font).elidedText(title, Qt.ElideRight, max(0, self.width - x))
+            if choice.header and (named or (i == 0 and not self.editing)):
+                x = self.icon + 8 + (self._next_to(len(speaker.people) - 1) + self.icon + 7 if speaker else 0)
+                metrics, width = QFontMetrics(self.header_font), max(0, self.width - x)
+                title = _title(speaker, metrics, width) if speaker else metrics.elidedText(
+                    "Unknown speaker · Discord" if named else name, Qt.ElideRight, width)
                 self.headers.append(Header(y, title, speaker, x))
                 y += self.icon + 5
             self.start = y
@@ -387,6 +406,10 @@ class CardLayout:
             if i < len(lines) - 1:
                 y += 5
         return y
+
+    def _next_to(self, number):
+        """How far right the picture of a person is from the first one. They overlap a little."""
+        return round(number * self.icon * 0.75)
 
     def hit(self, point):
         if self.clip.contains(QPointF(point)):
@@ -439,10 +462,9 @@ class CardLayout:
     def _paint_header(self, painter, picture, header):
         icon = self.icon
         painter.drawPixmap(QRect(0, header.y, icon, icon), picture)
-        if header.speaker:
-            avatar_rect = QRect(icon + 8, header.y, icon, icon)
-            speaker = header.speaker
-            avatar = self.avatars.get(speaker.avatar)
+        for i, person in reversed(list(enumerate(header.speaker.people if header.speaker else ()))):  # the first on top
+            avatar_rect = QRect(icon + 8 + self._next_to(i), header.y, icon, icon)
+            avatar = self.avatars.get(person.avatar)
             if avatar is not None and not avatar.isNull():
                 painter.save()
                 circle = QPainterPath()
@@ -456,7 +478,7 @@ class CardLayout:
                 painter.drawEllipse(avatar_rect)
                 painter.setPen(QColor(CARD["text"]))
                 painter.setFont(self.header_font)
-                painter.drawText(avatar_rect, Qt.AlignCenter, speaker.name[:1].upper())
+                painter.drawText(avatar_rect, Qt.AlignCenter, person.name[:1].upper())
         painter.setFont(self.header_font)
         painter.setPen(QColor(CARD["second"]))
         painter.drawText(QRect(header.x, header.y, max(0, self.width - header.x), icon),

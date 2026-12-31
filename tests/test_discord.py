@@ -5,9 +5,11 @@ import json
 import os
 import struct
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
+from types import SimpleNamespace
 
 import pytest
 
@@ -727,6 +729,11 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 end = time.monotonic()
                 await server.speech("STOP", SECOND)
                 await server.speech("STOP")
+                assert client.speaker(PROGRAM, start, end) == discord.Speakers(
+                    (discord.Speaker(FIRST, "One"), discord.Speaker(SECOND, "Two")))
+                start = end + 0.05  # nobody but the end of what they said
+                end = start + 0.05
+                await asyncio.sleep(0.1)
                 assert client.speaker(PROGRAM, start, end) is None
                 await asyncio.sleep(0.14)
 
@@ -766,6 +773,20 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 await close(client)
 
     asyncio.run(scenario())
+
+
+def test_a_crowd_is_the_first_three_and_a_number(monkeypatch):
+    monkeypatch.setattr(discord.time, "monotonic", lambda: 100.0)
+    names = {str(i): (f"P{i}", "") for i in range(7)}
+    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={}, _speaking={},
+                             _history=[(str(i), 97 - i / 10, 99, True) for i in range(5)] + [("5", 90, 96.0, True)])
+    client._speaking["6"] = 99.9, True  # began just now, so not in this sentence
+    said = discord.Discord.speaker(client, "D", 96.05, 99.95)
+    assert said.name == "P4 + P3 + P2 + 2 more"
+    client._history = client._history[-2:]
+    assert discord.Discord.speaker(client, "D", 96.65, 99.95).name == "P4"
+    client._members["4"] = "", ""
+    assert discord.Discord.speaker(client, "D", 96.65, 99.95) is None
 
 
 @pytest.mark.parametrize("bad_frame", [

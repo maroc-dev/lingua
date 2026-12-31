@@ -55,9 +55,12 @@ the one in use, Lingua deletes them when it starts. See also [Privacy](../PRIVAC
 
 Discord's voice events and Lingua's audio capture can reach Lingua at slightly different times. Lingua allows 120 ms on
 each edge of the audio segment and ignores completed speaking bursts under 200 ms. It leaves out your own speaking
-events because your microphone is outside the captured playback. It also leaves out names when more than one speaker
-matches, a matching name is unknown, or the segment crosses a channel or connection boundary. A person who was already
-speaking when Lingua connected may have no name until Discord sends their next speaking start.
+events because your microphone is outside the captured playback. It also leaves out names when a matching name is unknown
+or the segment crosses a channel or connection boundary. A person who was already speaking when Lingua connected may have
+no name until Discord sends their next speaking start.
+
+People who talk at the same time share one subtitle, because Lingua hears the call as one sound. It then names the first
+three and how many more there were, such as "Alex + Sam + Mia + 4 more". Some of their words can be missing.
 
 Lingua connects only to `Discord.exe`, `DiscordPTB.exe` or `DiscordCanary.exe`, and only a source that listens to the
 connected one gets names. With two of them open, that is the one Discord's local connection offers first, usually the one
