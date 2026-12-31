@@ -790,6 +790,43 @@ def test_a_crowd_is_the_first_three_and_a_number(monkeypatch):
     assert discord.Discord.speaker(client, "D", 96.65, 99.95) is None
 
 
+@pytest.mark.parametrize("spoke, name", [
+    ([("a", 0, 1)], "Alice"),
+    ([("a", 0, 1), ("b", 1.01, 2)], "Alice"),  # Bob answers, and at most 110 ms of it can be in the line
+    ([("a", 0, 1), ("b", 0.91, 2)], None),  # or 210 ms, which is a word
+    ([("a", -1, 0.09), ("b", 0, 1)], None),
+    ([("a", 0, 0.42), ("b", 0.5, 1)], None),  # one after the other
+    ([("a", 0.25, 0.46), ("b", 0.6, 1)], None),
+    ([("a", 0, 0.55), ("b", 0.45, 1)], None),  # Discord ends a turn a little late
+    ([("a", 0, 0.7), ("b", 0.4, 1)], "Alice + Bob"),
+    ([("b", 0, 1), ("a", 0.2, 0.6)], "Bob + Alice"),
+    ([("a", 0, 0.5), ("b", 0.2, 0.8), ("c", 0.55, 1)], "Alice + Bob + Carol"),
+    ([("a", 0, 0.4), ("b", 0.1, 0.4), ("c", 0.6, 1)], None),
+    ([("a", 0.45, 0.65)], "Alice"),
+    ([("a", -1, -0.05)], None),
+    ([("a", 0, 1), ("?", 0.5, 1)], None),
+])
+def test_only_who_surely_spoke_in_a_line_is_named(monkeypatch, spoke, name):
+    monkeypatch.setattr(discord.time, "monotonic", lambda: 103.0)
+    names = {"a": ("Alice", ""), "b": ("Bob", ""), "c": ("Carol", "")}
+    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={}, _speaking={},
+                             _history=[(who, 100 + began, 100 + stopped, who != "?") for who, began, stopped in spoke])
+    said = discord.Discord.speaker(client, "D", 100, 101)
+    assert (said and said.name) == name
+
+
+def test_no_name_while_a_start_in_the_line_can_still_be_a_noise(monkeypatch):
+    now = [101.0]
+    monkeypatch.setattr(discord.time, "monotonic", lambda: now[0])
+    client = SimpleNamespace(_lock=threading.Lock(), _program="d", _since=0, _avatars={}, _history=[],
+                             _members={"a": ("Alice", ""), "b": ("Bob", "")}, _speaking={"a": (99.0, True), "b": (100.85, True)})
+    assert discord.Discord.speaker(client, "D", 99, 100.98) is None
+    del client._speaking["b"]  # it was one, and Discord's connection forgets it
+    assert discord.Discord.speaker(client, "D", 99, 100.98).name == "Alice"
+    now[0], client._speaking["b"] = 101.5, (100.5, True)
+    assert discord.Discord.speaker(client, "D", 99, 100.98).name == "Alice + Bob"
+
+
 @pytest.mark.parametrize("bad_frame", [
     FRAME.pack(1, 2**32 - 1),
     FRAME.pack(1, 1) + b"{",

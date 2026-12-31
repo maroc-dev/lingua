@@ -90,8 +90,8 @@ The last subtitles, with the names of the speakers. Each one is forgotten five m
 
 The colour of the words being said, text size, background, theme and shortcuts.
 
-**Discord names**: press **Connect** and approve in Discord to see who is speaking on every line. When several people talk at once,
-Lingua names the first three and how many more there were. [More about Discord names](DISCORD.md).
+**Discord names**: press **Connect** and approve in Discord to see who said each line. When several people talk at once, Lingua names
+the first three and how many more there were. A line has no name when Lingua is not sure who said it. [More about Discord names](DISCORD.md).
 
 ## Performance
 

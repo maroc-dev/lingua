@@ -411,8 +411,8 @@ voices.installed = lambda: [] if own else [(token, "the only voice", {language})
 speakers.usable = lambda key: own and key == "darian"
 kind = speakers if own else voices
 class Speaker(kind.Speaker):
-    def __init__(self, chosen, rate):
-        super().__init__(chosen, rate)
+    def __init__(self, chosen, *more):
+        super().__init__(chosen, *more)
         self.chosen = chosen
     def speak(self, text):
         print("speaks", flush=True)
