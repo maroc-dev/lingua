@@ -4,6 +4,8 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -132,15 +134,12 @@ INVENTED = {
 }
 
 
-def fake(line, kind):
+def fake(line, cancelled, kind):
     """Stands in for the other process. The "model" says what the test wants, the language of a sentence says how."""
     threading.Thread(target=second._end_with_lingua, daemon=True).start()
     count = 0
     while True:
-        question = line.recv()
-        if question is None:
-            continue
-        what, *rest = question
+        number, (what, *rest) = line.recv()
         name = os.environ.get("FAKE", "")
         if what == "hear":
             count += 1
@@ -157,8 +156,8 @@ def fake(line, kind):
                 continue
             if name == "late" and deaf:
                 began = time.monotonic()
-                while not line.poll(0.01) and time.monotonic() < began + 1:
-                    pass
+                while cancelled.value < number and time.monotonic() < began + 1:
+                    time.sleep(0.01)
                 line.send("too late")
                 continue
             line.send(f"{rest[1]} {len(rest[0])} {count}")
@@ -179,6 +178,7 @@ def start(monkeypatch, tmp_path):
     ears = []
     monkeypatch.setattr(second, "_work", fake)
     monkeypatch.setattr(models, "installed", lambda key: True)
+    monkeypatch.setattr(models, "damaged", lambda key: False)
     monkeypatch.setenv("FAKE_SEEN", str(tmp_path / "seen"))
 
     def make(name, load=True):
@@ -258,41 +258,71 @@ def test_a_process_that_cannot_start_again_says_so(start):
     assert ears.problem == second.STOPPED["graphics"] and ears.hear(SOUND, "en") == ""
 
 
-def test_never_waits_for_a_process_that_went_silent(start, monkeypatch):
+def test_a_process_that_went_silent_is_ended_at_the_limit(start, monkeypatch):
     ears = start("silent")
     monkeypatch.setattr(second, "LIMIT", 0.3)
-    process = ears._helper._process
-    for sentence in range(3):
-        assert process.is_alive()
-        began = time.monotonic()
-        assert ears.hear(DEAF, "en") == ""
-        assert time.monotonic() - began < 2 and not ears.problem
-    until(lambda: not process.is_alive())
-    until(lambda: ears._ready)
-    [ears.hear(DEAF, "en") for sentence in range(3)]
+    for sentence in range(second.LATE):
+        until(lambda: ears._ready)
+        process, began = ears._helper._process, time.monotonic()
+        assert not ears.problem and ears.hear(DEAF, "en") == ""
+        assert time.monotonic() - began < 1
+        until(lambda: not process.is_alive())
     assert ears.problem == second.SLOW["graphics"]
 
 
 def test_slow_sentences_now_and_then_do_not_end_it(start, monkeypatch):
-    ears = start("late")
-    process = ears._helper._process
-    for sentence in range(2):
-        for late in range(2):
-            monkeypatch.setattr(second, "LIMIT", 0.1)
-            assert ears.hear(DEAF, "en") == ""
+    ears = start("silent")
+    for sentence in range(second.LATE):
+        monkeypatch.setattr(second, "LIMIT", 0.1)
+        assert ears.hear(DEAF, "en") == ""
+        until(lambda: ears._ready)
         monkeypatch.setattr(second, "LIMIT", 10)
-        assert ears.hear(SOUND, "en") == f"en 16000 {sentence * 3 + 3}"
-    assert process.is_alive() and not ears.problem
+        assert ears.hear(SOUND, "en") == "en 16000 1"
+    assert not ears.problem
 
 
 @pytest.mark.skipif(not hasattr(psutil.Process, "suspend"), reason="cannot freeze a process here")
-def test_never_waits_for_a_frozen_process_that_does_not_even_read(start, monkeypatch):
-    ears = start("")
-    monkeypatch.setattr(second, "LIMIT", 0.3)
-    psutil.Process(ears._helper._process.pid).suspend()
+def test_nobody_waits_for_a_frozen_process_and_it_is_ended_also_after_a_cancel(start, monkeypatch):
+    """It does not even read, so whoever writes to the pipe is stuck."""
+    for wait, limit in ((False, 0.5), (True, 0.5), (True, 60)):
+        ears, heard = start(""), []
+        process = ears._helper._process
+        monkeypatch.setattr(second, "LIMIT", limit)
+        psutil.Process(process.pid).suspend()
+        waiting = threading.Thread(target=lambda: heard.append(ears.hear(DEAF, "en")))
+        waiting.start()
+        if wait:
+            time.sleep(0.2)
+            began = time.monotonic()
+            for _ in range(1000):
+                ears.cancel()
+            if limit == 60:
+                ears.close()
+            assert time.monotonic() - began < 0.2
+        waiting.join(2)
+        assert heard == [""]
+        until(lambda: not process.is_alive(), 5)
+
+
+def test_close_does_not_wait_until_the_process_has_started(start, monkeypatch):
+    ears, go, said = start("", load=False), threading.Event(), []
+    begin = multiprocessing.context.SpawnProcess.start
+    monkeypatch.setattr(multiprocessing.context.SpawnProcess, "start", lambda self: (go.wait(5), begin(self)))
+
+    def load():
+        try:
+            ears.load()
+        except Unavailable as problem:
+            said.append(str(problem))
+    loading = threading.Thread(target=load)
+    loading.start()
+    time.sleep(0.1)
     began = time.monotonic()
-    assert ears.hear(DEAF, "en") == ""
-    assert time.monotonic() - began < 2
+    ears.close()
+    assert time.monotonic() - began < 0.5
+    go.set()
+    loading.join(10)
+    assert said == [second.OFF] and not ears._helper
 
 
 @pytest.mark.parametrize("name", ["silent", "late"])
@@ -306,9 +336,35 @@ def test_cancel_returns_at_once(start, name):
     waiting.join(5)
     assert heard[0][0] == "" and heard[0][1] - began < 0.2 and not ears.problem
     if name == "late":  # the answer to the cancelled sentence never shows up as the next one, and nobody keeps it
-        until(lambda: not ears._helper._asking.locked())
-        assert ears._helper._answers.empty()
         assert ears.hear(SOUND, "en") == "en 16000 2"
+        assert not ears._helper._answers
+
+
+def test_cancelled_sentences_do_not_wait_for_the_model(start):
+    """While it still works on the first one, none of the others is kept or sent."""
+    ears, sounds = start("silent"), []
+
+    def hear():
+        sound = DEAF.copy()
+        sounds.append(weakref.ref(sound))
+        ears.hear(sound, "en")
+    threads = threading.active_count()
+    for _ in range(20):
+        asked, one = ears._helper._last, threading.Thread(target=hear)
+        one.start()
+        until(lambda: ears._helper._last > asked)
+        ears.cancel()
+        one.join(2)
+    until(lambda: not any(sound() is not None for sound in sounds), 2)
+    assert not ears._helper._questions and threading.active_count() <= threads + 1  # the alarm of the first one
+
+
+def test_a_cancel_never_means_a_later_question(start):
+    ears = start("late")
+    [ears.cancel() for _ in range(3)]
+    helper = ears._helper
+    assert helper._cancelled.value == helper._last
+    assert ears.hear(SOUND, "en") == "en 16000 1" and helper._cancelled.value == helper._last - 1
 
 
 def test_a_cancel_that_comes_too_late_does_not_touch_the_next_sentence(start):
@@ -365,6 +421,30 @@ def test_load_says_what_is_wrong(start, monkeypatch, name, sentence):
     assert not ears._helper
 
 
+def test_a_damaged_model_is_deleted_and_says_what_to_do(start, monkeypatch):
+    """Its size is right, so without this it would count as downloaded for ever."""
+    ears = start("no graphics", load=False)
+    monkeypatch.undo()
+    file = models.CHECK["graphics"].files[0]
+    path = models.folder("graphics") / file.name
+    path.parent.mkdir(parents=True)
+    with open(path, "wb") as empty:
+        empty.truncate(file.size)
+    assert models.installed("graphics")
+    monkeypatch.setattr(second, "_Helper", lambda kind: SimpleNamespace(ask=fail, end=lambda problem: None))
+
+    def fail(*_):
+        raise Unavailable(reason)
+    reason = second.FULL
+    with pytest.raises(Unavailable, match="too little free memory"):
+        ears.load()
+    assert models.installed("graphics")
+    reason = second.STOPPED["graphics"]
+    with pytest.raises(Unavailable) as problem:
+        ears.load()
+    assert str(problem.value) == second.DAMAGED and not models.installed("graphics")
+
+
 def test_load_needs_the_download():
     with pytest.raises(Unavailable, match="Parakeet is not downloaded yet."):
         SecondEars("processor").load()
@@ -416,14 +496,15 @@ def test_lingua_opens_once_and_takes_the_other_process_with_it(tmp_path):
         assert helper.is_running()
     finally:
         app.kill()
-    until(lambda: not helper.is_running() or helper.status() == psutil.STATUS_ZOMBIE)
+    with suppress(psutil.NoSuchProcess):
+        until(lambda: helper.status() == psutil.STATUS_ZOMBIE)
     assert app.stdout.read() == ""  # no second window
 
 
 @pytest.mark.parametrize("language", sorted(models.LANGUAGES))
 def test_better_takes_the_corrected_sentence(language):
     kept = [checked for live, checked in PAIRS[language] if better(live, checked, language) != checked]
-    assert not kept
+    assert kept == [checked for _, checked in PAIRS[language] if "11426" in checked]  # said were 11, 4, 2 and 6
 
 
 @pytest.mark.parametrize("language", ["en", "ja", "zh"])
@@ -441,6 +522,97 @@ def test_better_never_shows_another_or_a_repeated_sentence():
             assert better("", live, language) == ""
             assert better(live, pairs[number - 1][1], language) == live
             assert better(live, f"{live} {live}", language) == live
+
+
+def test_better_never_shows_a_corrected_sentence_twice():
+    """Real corrections are often shorter than the live text, so half of the letters can still be the same."""
+    for language, pairs in PAIRS.items():
+        for live, checked in pairs:
+            assert better(live, f"{checked} {checked}", language) == live
+    assert better("No no", "No, no!", "en") == "No, no!"
+
+
+@pytest.mark.parametrize("live, checked, language", [
+    ("I know", "I don't know.", "en"), ("I don't know", "I know.", "en"), ("we can", "We can't.", "en"),
+    ("acertando onze quatro e dois seis", "acertando 11426.", "pt"),
+    ("Yes", "5", "en"), ("...", "", "en")])
+def test_when_in_doubt_the_live_words_stay(live, checked, language):
+    assert better(live, checked, language) == live
+
+
+@pytest.mark.parametrize("live, checked, language", [
+    ("In seventeen sixty seven it began", "In 1767, it began.", "en"), ("I am twenty five", "I am 25.", "en"),
+    ("seventeen sixty seven", "1767", "en"), ("twenty five", "25", "en"), ("Yes", "Yes.", "en"), ("据警方城", "据警方称", "zh"),
+    ("siebzehnhundertsieben und sechzig wurden die ersten", "1767 wurden die ersten", "de"),
+    ("one hundred thousand people", "100,000 people", "en"), ("12345 Stimmen", "12345 Stimmen!", "de"),
+    ("vinte e um a vinte", "21 a 20", "pt"), ("日本には約七千の島があり", "日本には約7000の島があり、", "ja")])
+def test_numbers_and_short_sentences_are_still_corrected(live, checked, language):
+    assert better(live, checked, language) == checked
+
+
+@pytest.mark.parametrize("live, checked, shown, language", [
+    ("Alex is here", "Alex is here. Bye.", "Alex is here.", "en"),
+    ("他在那里说话", "他在那里说话。好", "他在那里说话。", "zh"),
+    ("ein Didnat Finnish erhielt.", "ein Did Not Finish erhielt. 36.", "ein Did Not Finish erhielt.", "de"),
+    ("He came, she left", "He came. She left.", "He came. She left.", "en")])
+def test_a_last_sentence_that_nobody_said_is_cut_off(live, checked, shown, language):
+    assert better(live, checked, language) == shown
+
+
+def whisper(tmp_path, monkeypatch, devices):
+    """whisper.cpp with these cards: (name, sort, address)."""
+    lib = SimpleNamespace(ggml_log_set=lambda *_: None, whisper_log_set=lambda *_: None,
+                          ggml_backend_dev_count=lambda: len(devices), ggml_backend_dev_get=lambda at: devices[at])
+    monkeypatch.setattr(second.ctypes, "CDLL", lambda name: lib)
+    monkeypatch.setattr(second._Whisper, "_declare", lambda self, devices, base: setattr(self, "_base", base))
+    monkeypatch.setattr(second._Whisper, "_look", lambda self, device: second._Card(
+        description=device[0].encode(), type=device[1], device_id=device[2]))
+    (tmp_path / "whisper.dll").touch()
+    return second._Whisper(tmp_path / "whisper.dll")
+
+
+def test_the_name_of_a_card_never_means_another_one(monkeypatch, tmp_path):
+    one, other, small = ("Twin", 1, b"0000:01:00.0"), ("Twin", 1, b"0000:02:00.0"), ("Small", 2, b"0000:05:00.0")
+
+    def found(*devices):
+        return {name: device for name, _, device in whisper(tmp_path, monkeypatch, devices).cards}
+    both = {"Twin (0000:01:00.0)": one, "Twin (0000:02:00.0)": other, "Small": small}
+    assert found(small, one, other) == found(other, one, small) == both
+    assert list(found(small, one)) == ["Twin", "Small"]  # the dedicated one first
+    assert found(small, other) == {"Twin": other, "Small": small}
+    assert len(found(("Twin", 1, None), ("Twin", 1, None))) == 2
+
+
+@pytest.mark.parametrize("failed, over, error", [(0, False, ""), (-6, True, ""), (-6, False, "stopped"), (0, None, "")])
+def test_whisper_keeps_nothing_of_a_sentence(monkeypatch, tmp_path, failed, over, error):
+    ears, states = whisper(tmp_path, monkeypatch, [("Card", 1, None)]), []
+
+    def full(model, state, how, sound, length):
+        assert states == [state] and how.no_context and how.language == b"en"
+        if over is None:
+            raise OSError
+        return failed
+    ears._model = 1
+    ears._lib = SimpleNamespace(  # no function that works without a state of its own or gives settings to be freed
+        whisper_full_default_params=lambda strategy: second._Full(),
+        whisper_init_state=lambda model: states.append(7) or 7, whisper_free_state=states.remove,
+        whisper_full_with_state=full, whisper_full_n_segments_from_state=lambda state: 1,
+        whisper_full_get_segment_text_from_state=lambda state, at: b" Hello. ")
+    with suppress(OSError), pytest.raises(Unavailable, match=error) if error else nullcontext():
+        assert ears.hear(SOUND, "en", lambda: bool(over)) == ("" if over else "Hello.")
+    assert not states
+
+
+def test_too_little_memory_is_only_said_when_that_is_it(monkeypatch, tmp_path):
+    ears = whisper(tmp_path, monkeypatch, [("Card", 1, None)])
+    ears._base.ggml_backend_dev_init, ears._base.ggml_backend_free = lambda *_: 1, lambda card: None
+    ears._lib = SimpleNamespace(whisper_context_default_params=second._Context,
+                                whisper_init_from_file_with_params_no_state=lambda *_: None)
+    for free, reason in (([5, 5], second.STOPPED["graphics"]), ([5, 1], second.FULL), ([1], second.FULL)):
+        monkeypatch.setattr(ears, "_look", lambda device: second._Card(memory_free=free.pop(0)))
+        with pytest.raises(Unavailable) as problem:
+            ears.open("model.bin", 0, None, 5)
+        assert str(problem.value) == reason and not free
 
 
 def test_a_sentence_the_model_skipped_is_heard_once_more_without_the_next_one():

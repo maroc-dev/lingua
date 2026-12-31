@@ -6,11 +6,11 @@ never be Lingua. The sound goes there through a pipe, and nothing that was said 
 import ctypes
 import multiprocessing
 import os
-import queue
 import re
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -19,20 +19,23 @@ from lingua import models
 
 RATE = 16000
 LOAD = 90  # seconds. The first start on a card also builds its programs, which some drivers do slowly.
-LIMIT = 10  # seconds for one sentence. Later it helps nobody, and the live text stays.
-LATE = 3  # sentences in a row that take longer mean more than a game that needed everything for a moment
+LIMIT = 10  # seconds for one sentence. A process that takes longer is ended, also when the sentence was cancelled.
+LATE = 3  # times in a row that this happens mean more than a game that needed everything for a moment
 WORKSPACE = 350_000_000  # bytes on the card besides the model itself
 # Share of changed letters from which on the live text stays. In 220 clips real corrections changed at most 0.41.
-# Another sentence or an invented one changed at least 0.68, and a sentence written twice changes 0.5.
+# Another sentence or an invented one changed at least 0.68.
 DIFFERENT = 0.5
+# With fewer letters than SHORT, new or missing ones need DOUBT more that are the same. "I know" is not "I don't know".
+SHORT, DOUBT = 20, 2
 TAIL = 0.2  # seconds after the last word in the second try, see hear_again
-DIGIT = 5  # letters of a number word that one digit can stand for
+DIGIT = 8  # letters of a number word that one digit can stand for, as in "siebzehnhundertsiebenundsechzig"
 # installer/fetch_whisper.py puts the files into build, the installer into the folder of the program
 LIBRARY = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[1] / "build")) / "whisper" / "whisper.dll"
 NO_CARD = "Lingua found no graphics card it can use. Install the newest driver for your card, or use the processor."
 NO_FILES = "The files for the graphics card are missing. Install Lingua again."
 FULL = "The graphics card has too little free memory. Close a game, choose another card, or use the processor."
 OFF = "The correction was turned off."
+DAMAGED = "The downloaded model was damaged, so Lingua deleted it. Choose it again under Languages to download it."
 STOPPED = {"processor": "The correction stopped working. Restart Lingua, or delete its model and download it again.",
            "graphics": "The graphics card stopped working for Lingua. Install its newest driver, or use the processor."}
 SLOW = {"processor": "The processor is too slow or too busy for the correction. Use the graphics card, or turn it off.",
@@ -53,7 +56,7 @@ def cards():
     try:
         return helper.ask(("cards", str(LIBRARY)), LIMIT, list)
     finally:
-        helper.kill()
+        helper.end(OFF)
 
 
 class SecondEars:
@@ -63,7 +66,7 @@ class SecondEars:
     def __init__(self, kind, card="", threads=2):
         self.problem = ""
         self._kind, self._card, self._threads = kind, card, threads
-        self._loading, self._turn, self._state = threading.Lock(), threading.Lock(), threading.Lock()
+        self._loading, self._failing = threading.Lock(), threading.Lock()
         self._helper, self._ready, self._again, self._closed, self._late = None, False, False, False, 0
 
     def load(self):
@@ -73,56 +76,52 @@ class SecondEars:
             model = models.CHECK[self._kind]
             if not models.installed(self._kind):
                 raise Unavailable(f"{model.title} is not downloaded yet.")
-            with self._state:
-                if self._closed:
-                    raise Unavailable(OFF)
-                helper = self._helper = _Helper(self._kind)
+            if self._closed:
+                raise Unavailable(OFF)
+            helper = self._helper = _Helper(self._kind)
+            if self._closed:  # while the process started, for which close() does not wait
+                helper.end(OFF)
             files = [str(models.folder(self._kind) / file.name) for file in model.files]
             try:
                 helper.ask((self._kind, files, self._threads, str(LIBRARY), self._card, model.size + WORKSPACE), LOAD, str)
-            except Unavailable:
+            except Unavailable as problem:
                 self._drop(helper)
+                if str(problem) == STOPPED[self._kind] and models.damaged(self._kind):
+                    models.remove(self._kind)  # or it would count as downloaded for ever
+                    raise Unavailable(DAMAGED) from None
                 raise
-            with self._state:
-                if self._closed:
-                    raise Unavailable(OFF)
-                self._ready = True
+            self._ready = True
 
     def hear(self, sound, language):
-        with self._turn:
-            helper = self._helper
-            # Nobody says anything in a tenth of a second, and the models fail when there is no sound at all.
-            if (not self._ready or not helper or len(sound) < RATE // 10
-                    or language not in models.CHECK_LANGUAGES[self._kind]):
-                return ""
-            try:
-                text = helper.ask(("hear", np.ascontiguousarray(sound, np.float32), language), LIMIT, str)
-                self._late = 0 if text else self._late
-                return text
-            except Unavailable as problem:
-                self._late = self._late + 1 if isinstance(problem, _Late) else 0
-                if 0 < self._late < LATE:
-                    helper.cancel()
-                    return ""
-                self._late = 0
-                self._drop(helper)
-                if self._closed:
-                    return ""
-                if self._again:
-                    self.problem = str(problem)
-                else:
-                    self._again = True
-                    threading.Thread(target=self._restart, daemon=True).start()
-                return ""
+        helper = self._helper
+        # Nobody says anything in a tenth of a second, and the models fail when there is no sound at all.
+        if (not self._ready or not helper or len(sound) < RATE // 10
+                or language not in models.CHECK_LANGUAGES[self._kind]):
+            return ""
+        try:
+            text = helper.ask(("hear", sound, language), LIMIT, str)
+            self._late = 0 if text else self._late
+            return text
+        except Unavailable as problem:
+            with self._failing:
+                if self._drop(helper) and not self._closed:
+                    late = isinstance(problem, _Late)
+                    self._late = self._late + 1 if late else 0
+                    if self._late >= LATE or not late and self._again:
+                        self.problem = str(problem)
+                    else:
+                        self._again = self._again or not late
+                        threading.Thread(target=self._restart, daemon=True).start()
+            return ""
 
     def cancel(self):
+        """Everything asked until now is over. Like close() it never waits for the other process."""
         helper = self._helper
         if self._ready and helper:
             helper.cancel()
 
     def close(self):
-        with self._state:
-            self._closed, helper = True, self._helper
+        self._closed, helper = True, self._helper
         if helper:
             self._drop(helper)
 
@@ -134,83 +133,119 @@ class SecondEars:
                 self.problem = str(problem)
 
     def _drop(self, helper):
-        with self._state:
-            if self._helper is helper:
-                self._helper, self._ready = None, False
-        helper.kill()
+        helper.end(OFF)
+        if self._helper is helper:
+            self._helper, self._ready = None, False
+            return True
 
 
 class _Helper:
-    """The other process. It gives exactly one answer to every question, also to a cancelled one."""
+    """The other process, and the only thread that writes to it and reads from it, because both can block for ever. A
+    cancel is a number in shared memory: it means every question up to that one and never a later one."""
 
     def __init__(self, kind):
-        self._kind, self._answers = kind, queue.SimpleQueue()
-        self._asking, self._sending = threading.Lock(), threading.Lock()
+        self._kind, self._state = kind, threading.Condition()
+        self._last, self._questions, self._answers, self._ended = 0, {}, {}, None
         context = multiprocessing.get_context("spawn")
         self._line, theirs = context.Pipe()
-        self._process = context.Process(target=_work, args=(theirs, kind), daemon=True)
+        self._cancelled = context.RawValue(ctypes.c_uint64, 0)
+        self._process = context.Process(target=_work, args=(theirs, self._cancelled, kind), daemon=True)
         try:
             self._process.start()
         except OSError as exc:
             raise Unavailable(STOPPED[kind]) from exc
         finally:
             theirs.close()  # or this side would never notice that the process ended
+        threading.Thread(target=self._talk, name="second", daemon=True).start()
 
     def ask(self, question, seconds, wanted):
-        answers = self._answers = queue.SimpleQueue()
-        # In a thread, because sending and receiving cannot be interrupted when the process hangs.
-        threading.Thread(target=self._talk, args=(question, answers), daemon=True).start()
-        try:
-            answer = answers.get(timeout=seconds)
-        except queue.Empty:
-            raise _Late(SLOW[self._kind]) from None
-        finally:
-            self._answers = queue.SimpleQueue()  # a text that comes after a cancel must not stay in memory
+        with self._state:
+            self._last += 1
+            number = self._last
+            self._questions[number] = question, time.monotonic() + seconds
+            self._state.notify_all()
+            self._state.wait_for(lambda: self._ended or number in self._answers or self._cancelled.value >= number)
+            answer = self._answers.pop(number, None)
+            if self._cancelled.value >= number:
+                return ""
+        # New errors, because a kept one would also keep the sound: it knows every variable on its way up.
+        if answer is None:
+            raise self._ended[0](self._ended[1])
         if isinstance(answer, Unavailable):
-            raise answer
+            raise Unavailable(str(answer))
         if not isinstance(answer, wanted):
             raise Unavailable(STOPPED[self._kind])
         return answer
 
     def cancel(self):
-        self._answers.put("")
-        if self._sending.acquire(blocking=False):
-            try:
-                self._line.send(None)
-            except OSError:
-                pass  # it ended, and the next question finds that out
-            finally:
-                self._sending.release()
+        with self._state:
+            self._cancelled.value = self._last
+            self._questions.clear()
+            self._state.notify_all()
 
-    def kill(self):
+    def end(self, problem, error=Unavailable):
+        with self._state:
+            self._ended = self._ended or (error, problem)
+            self._questions.clear()
+            self._state.notify_all()
         self._process.kill()
-        self._answers.put(Unavailable(OFF))
 
-    def _talk(self, question, answers):
-        try:
-            with self._asking:
-                with self._sending:
-                    self._line.send(question)
+    def _talk(self):
+        while True:
+            with self._state:
+                self._state.wait_for(lambda: self._ended or self._questions)
+                if self._ended:
+                    return
+                number = min(self._questions)
+                question, until = self._questions.pop(number)
+            alarm = threading.Timer(until - time.monotonic(), self.end, (SLOW[self._kind], _Late))
+            alarm.start()
+            try:
+                self._line.send((number, question))
+                question = None  # the sound is gone before the answer comes
                 answer = self._line.recv()
-        except Exception:  # it ended, or what came is no answer at all
-            answer = Unavailable(STOPPED[self._kind])
-        answers.put(answer)
+            except Exception:  # it ended, or what came is no answer at all
+                self.end(STOPPED[self._kind])
+                return
+            finally:
+                alarm.cancel()
+            with self._state:
+                if self._cancelled.value < number:
+                    self._answers[number] = answer
+                    self._state.notify_all()
+            answer = None
 
 
 def better(live, checked, language):
     """The text to show. The bigger model invents sentences for music and noise, repeats words, and sometimes answers in
-    another language, so most letters must be the same as in the live text."""
+    another language, so most letters must be the same as in the live text. When in doubt the live text stays."""
     if language == "zh":
         checked = _simplified(checked)
-    old, new = ([char for char in text.lower() if char.isalnum()] for text in (live, checked))
+    old, new = ("".join(char for char in text.lower() if char.isalnum()) for text in (live, checked))
+    if re.fullmatch(r"(.+?)\1+", new) and not re.fullmatch(r"(.+?)\1+", old):
+        return live  # everything twice
+    for number in re.findall(r"\d+(?:[.,]\d{3})*", checked):
+        number = re.sub(r"\D", "", number)
+        if len(number.rstrip("0")) > 4 and number not in old:
+            return live  # "eleven four and two six" as 11426. Real numbers this long are rare, except round ones
     changes = list(range(len(new) + 1))  # to turn the first letters of one text into the first letters of the other
     for at, char in enumerate(old, 1):
         above, changes = changes, [at]
         for number, other in enumerate(new):
             changes.append(min(above[number + 1] + 1, changes[-1] + 1, above[number] + (char != other)))
-    # "seventy five" becomes "75": what is shorter because of its digits does not count at all.
-    shorter = min(DIGIT * sum(char.isdigit() for char in new), max(0, len(old) - len(new)))
-    return checked if changes[-1] - shorter < DIFFERENT * (max(len(old), len(new)) - shorter) else live
+    last = re.split(r"(?<=[.!?。！？])\s*(?=\w)", checked)[-1]
+    ending = sum(char.isalnum() for char in last)
+    if 0 < ending < len(new) and changes[-1 - ending] + ending == changes[-1]:
+        # A last sentence of which the live text has nothing, like "Bye." for music or the start of the next sentence.
+        checked, new, changes = checked.removesuffix(last).rstrip(), new[:-ending], changes[:-ending]
+    # "seventy five" becomes "75": letters that turned into digits do not count at all.
+    digits = max(0, sum(char.isdigit() for char in new) - sum(char.isdigit() for char in old))
+    words = min(DIGIT * digits, max(digits, len(old) - len(new) + digits))
+    changed, size = max(0, changes[-1] - words), max(len(old), len(new)) - words
+    if not size:  # only a number, and a short word is none
+        return checked if len(old) > DIGIT else live
+    doubt = DOUBT if changed and size < SHORT and len(old) != len(new) else 0
+    return checked if changed + doubt < DIFFERENT * size else live
 
 
 def own_part(heard, before, line, after, language):
@@ -278,33 +313,34 @@ def _simplified(text):
 
 # Everything below runs in the other process.
 
-def _work(line, kind):
+def _work(line, cancelled, kind):
     _step_back()
     threading.Thread(target=_end_with_lingua, daemon=True).start()
     hear = None
+
+    def over():
+        return cancelled.value >= number
     while True:
         try:
-            question = line.recv()
+            number, (what, *rest) = line.recv()
         except (EOFError, OSError):
             return
-        if question is None:  # the sentence to cancel was finished already
-            continue
         try:
-            what, *rest = question
             if what == "cards":
                 answer = [name for name, *_ in _Whisper(*rest).cards]
             elif what == "hear":
-                answer = hear(*rest)
+                sound, language = rest
+                answer = "" if over() else hear(np.ascontiguousarray(sound, np.float32), language, over)
             else:
-                hear = _processor(*rest) if what == "processor" else _graphics(line, *rest)
-                hear(np.zeros(RATE, np.float32), "en")  # builds the card's programs, so no sentence waits for them
+                hear = _processor(*rest) if what == "processor" else _graphics(*rest)
+                hear(np.zeros(RATE, np.float32), "en", over)  # builds the card's programs, or a sentence waits
                 answer = ""
         except Unavailable as problem:
             answer = problem
         except Exception:
             answer = Unavailable(STOPPED[kind])
         line.send(answer)
-        question = rest = answer = None  # nothing that was said stays here
+        rest = sound = answer = None  # nothing that was said stays here
 
 
 def _step_back():
@@ -332,7 +368,7 @@ def _processor(files, threads, *_):
     model = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=encoder, decoder=decoder, joiner=joiner, tokens=tokens, num_threads=threads, model_type="nemo_transducer")
 
-    def hear(sound, language):
+    def hear(sound, language, over):  # sherpa-onnx cannot stop halfway
         stream = model.create_stream()
         stream.accept_waveform(RATE, sound)
         model.decode_stream(stream)
@@ -340,18 +376,14 @@ def _processor(files, threads, *_):
     return hear
 
 
-def _graphics(line, files, _, library, card, needed):
+def _graphics(files, _, library, card, needed):
     whisper = _Whisper(library)
     names = [name for name, *_ in whisper.cards]
     if card and card not in names:
         raise Unavailable(f"{card} is not in this PC any more. Choose another card.")
     _, number, device = whisper.cards[names.index(card) if card else 0]
     whisper.open(files[0], number, device, needed)
-
-    @ABORT
-    def cancelled(_):
-        return line.poll()  # while a sentence is being heard, only a cancel can come
-    return lambda sound, language: whisper.hear(sound, language, cancelled)
+    return whisper.hear
 
 
 _int, _float, _bool, _pointer, _size = ctypes.c_int, ctypes.c_float, ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t
@@ -359,7 +391,12 @@ LOG = ctypes.CFUNCTYPE(None, _int, ctypes.c_char_p, _pointer)
 ABORT = ctypes.CFUNCTYPE(_bool, _pointer)
 
 
-# These three are in whisper.h of whisper.cpp 1.9.6, field by field. The build pins that version.
+# These are in whisper.h and ggml-backend.h of whisper.cpp 1.9.6, field by field. The build pins that version.
+class _Card(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("description", ctypes.c_char_p), ("memory_free", _size),
+                ("memory_total", _size), ("type", _int), ("device_id", ctypes.c_char_p), ("caps", _bool * 5)]
+
+
 class _Context(ctypes.Structure):
     _fields_ = [("use_gpu", _bool), ("flash_attn", _bool), ("gpu_device", _int), ("dtw_token_timestamps", _bool),
                 ("dtw_aheads_preset", _int), ("dtw_n_top", _int), ("n_heads", _size), ("heads", _pointer),
@@ -416,17 +453,20 @@ class _Whisper:
         self._quiet = LOG(lambda *_: None)
         self._base.ggml_log_set(self._quiet, None)
         self._lib.whisper_log_set(self._quiet, None)
-        found, seen = [], {}
+        found = []
         for index in range(devices.ggml_backend_dev_count()):
             device = devices.ggml_backend_dev_get(index)
-            sort = base.ggml_backend_dev_type(device)
-            if sort in (1, 2):  # a dedicated card, or one built into the processor
-                name = base.ggml_backend_dev_description(device).decode("utf-8", "replace")
-                seen[name] = seen.get(name, 0) + 1
-                found.append((sort, len(found), name if seen[name] == 1 else f"{name} ({seen[name]})", device))
+            card = self._look(device)
+            if card.type in (1, 2):  # a dedicated card, or one built into the processor
+                name = card.description.decode("utf-8", "replace")
+                found.append((card.type, len(found), name, card.device_id, device))
         if not found:
             raise Unavailable(NO_CARD)
-        self.cards = [(name, number, device) for _, number, name, device in sorted(found)]
+        names = [name for _, _, name, *_ in found]
+        # Cards of the same name show their address on the board, so a saved name never means another card than before.
+        # shortcut: a driver without addresses gets their numbers, until one with two such cards shows up
+        self.cards = [(name if names.count(name) == 1 else f"{name} ({address.decode() if address else number + 1})",
+                       number, device) for _, number, name, address, device in sorted(found)]
 
     def _declare(self, devices, base):
         lib, self._base = self._lib, base
@@ -434,51 +474,65 @@ class _Whisper:
                 (base, "ggml_log_set", None, LOG, _pointer),
                 (devices, "ggml_backend_dev_count", _size),
                 (devices, "ggml_backend_dev_get", _pointer, _size),
-                (base, "ggml_backend_dev_type", _int, _pointer),
-                (base, "ggml_backend_dev_description", ctypes.c_char_p, _pointer),
-                (base, "ggml_backend_dev_memory", None, _pointer, ctypes.POINTER(_size), ctypes.POINTER(_size)),
+                (base, "ggml_backend_dev_get_props", None, _pointer, ctypes.POINTER(_Card)),
                 (base, "ggml_backend_dev_init", _pointer, _pointer, ctypes.c_char_p),
                 (base, "ggml_backend_free", None, _pointer),
                 (lib, "whisper_log_set", None, LOG, _pointer),
-                (lib, "whisper_context_default_params_by_ref", ctypes.POINTER(_Context)),
-                (lib, "whisper_full_default_params_by_ref", ctypes.POINTER(_Full), _int),
-                (lib, "whisper_init_from_file_with_params", _pointer, ctypes.c_char_p, _Context),
-                (lib, "whisper_full", _int, _pointer, _Full, _pointer, _int),
-                (lib, "whisper_full_n_segments", _int, _pointer),
-                (lib, "whisper_full_get_segment_text", ctypes.c_char_p, _pointer, _int)):
+                (lib, "whisper_context_default_params", _Context),
+                (lib, "whisper_full_default_params", _Full, _int),
+                (lib, "whisper_init_from_file_with_params_no_state", _pointer, ctypes.c_char_p, _Context),
+                (lib, "whisper_init_state", _pointer, _pointer),
+                (lib, "whisper_free_state", None, _pointer),
+                (lib, "whisper_full_with_state", _int, _pointer, _pointer, _Full, _pointer, _int),
+                (lib, "whisper_full_n_segments_from_state", _int, _pointer),
+                (lib, "whisper_full_get_segment_text_from_state", ctypes.c_char_p, _pointer, _int)):
             function = getattr(owner, name)
             function.restype, function.argtypes = result, arguments
 
+    def _look(self, device):
+        card = _Card()
+        self._base.ggml_backend_dev_get_props(device, ctypes.byref(card))
+        return card
+
     def open(self, model, number, device, needed):
-        free, total = _size(), _size()
-        self._base.ggml_backend_dev_memory(device, ctypes.byref(free), ctypes.byref(total))
-        if free.value < needed:
-            raise Unavailable(FULL)
+        self._device = device
+        self._check(needed)
         # Without this whisper.cpp would quietly go on without the card, many times slower.
         card = self._base.ggml_backend_dev_init(device, None)
         if not card:
             raise Unavailable(STOPPED["graphics"])
         self._base.ggml_backend_free(card)
-        settings = self._lib.whisper_context_default_params_by_ref()[0]
+        settings = self._lib.whisper_context_default_params()
         settings.use_gpu, settings.gpu_device = True, number
-        self._model = self._lib.whisper_init_from_file_with_params(model.encode(), settings)
+        self._model = self._lib.whisper_init_from_file_with_params_no_state(model.encode(), settings)
         if not self._model:
+            self._check(needed)
+            raise Unavailable(STOPPED["graphics"])
+
+    def _check(self, needed):
+        if self._look(self._device).memory_free < needed:
             raise Unavailable(FULL)
 
-    def hear(self, sound, language, cancelled):
-        how = self._lib.whisper_full_default_params_by_ref(0)[0]
-        how.language, how.n_threads, how.abort_callback = language.encode(), 2, cancelled
+    def hear(self, sound, language, over):
+        how = self._lib.whisper_full_default_params(0)
+        how.language, how.n_threads, how.abort_callback = language.encode(), 2, ABORT(lambda _: over())
         how.print_progress = how.print_timestamps = False
         how.no_context = how.no_timestamps = how.single_segment = True
         how.temperature_inc = 0  # no new tries when it is unsure: they take twice as long, and better() decides
-        failed = self._lib.whisper_full(self._model, how, sound.ctypes.data, len(sound))
-        text = b"".join(self._lib.whisper_full_get_segment_text(self._model, at)
-                        for at in range(self._lib.whisper_full_n_segments(self._model)))
-        # It would keep the sound and the text until the next sentence. This replaces both and is too short to be heard.
-        silence = np.zeros(RATE // 20, np.float32)
-        self._lib.whisper_full(self._model, how, silence.ctypes.data, len(silence))
+        # The state holds the sound and the text, also after the answer. So each sentence gets a new one, which costs
+        # 0.15 seconds. While nobody talks its memory belongs to the game.
+        state = self._lib.whisper_init_state(self._model)
+        if not state:
+            self._check(WORKSPACE)
+            raise Unavailable(STOPPED["graphics"])
+        try:
+            failed = self._lib.whisper_full_with_state(self._model, state, how, sound.ctypes.data, len(sound))
+            text = b"".join(self._lib.whisper_full_get_segment_text_from_state(state, at)
+                            for at in range(self._lib.whisper_full_n_segments_from_state(state)))
+        finally:
+            self._lib.whisper_free_state(state)
+        if over():
+            return ""
         if failed:
-            if cancelled(None):
-                return ""
             raise Unavailable(STOPPED["graphics"])
         return text.decode("utf-8", "ignore").strip()

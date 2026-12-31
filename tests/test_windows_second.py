@@ -1,4 +1,5 @@
 """The real files for the graphics card on Windows, with a card made of software and a tiny model."""
+import hashlib
 import multiprocessing.spawn
 import os
 import subprocess
@@ -32,7 +33,8 @@ def speech():
 @pytest.fixture
 def tiny(monkeypatch):
     path = Path(TINY)
-    model = models.Model("Tiny", "", frozenset(), "", "", "", (models.File(path.name, path.stat().st_size, ""),))
+    model = models.Model("Tiny", "", frozenset(), "", "", "", (
+        models.File(path.name, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()),))
     monkeypatch.setitem(models.CHECK, "graphics", model)
     monkeypatch.setattr(models, "folder", lambda key: path.parent)
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")  # or whisper.cpp leaves out cards made of software
@@ -65,13 +67,17 @@ def test_the_settings_are_read_where_whisper_puts_them(tiny):
     subprocess.run([sys.executable, "-c", """if True:
         from lingua import second
         whisper = second._Whisper(second.LIBRARY)
-        how = whisper._lib.whisper_full_default_params_by_ref(0)[0]
+        how = whisper._lib.whisper_full_default_params(0)
         assert [round(value, 2) for value in (how.thold_pt, how.entropy_thold, how.logprob_thold, how.no_speech_thold,
                                               how.temperature_inc)] == [0.01, 2.4, -1, 0.6, 0.2]
         assert (how.n_max_text_ctx, how.best_of, how.beam_size, how.language) == (16384, 5, -1, b"en")
         assert how.vad_params.min_speech_duration_ms == 250 and round(how.vad_params.samples_overlap, 2) == 0.1
-        context = whisper._lib.whisper_context_default_params_by_ref()[0]
+        context = whisper._lib.whisper_context_default_params()
         assert context.use_gpu and context.gpu_device == 0 and context.dtw_mem_size == 128 * 1024 * 1024
+        (name, _, device), = whisper.cards
+        card = whisper._look(device)
+        assert card.description.decode() == name and 0 < card.memory_free <= card.memory_total
+        assert bytes(card.caps) == b"\\1\\1\\0\\1" + bytes([card.type == 1]), bytes(card.caps)  # the last field
         """], check=True, timeout=60)
 
 

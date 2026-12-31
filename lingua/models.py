@@ -341,6 +341,18 @@ def installed(key):
                for f in model.files)
 
 
+def damaged(key):
+    """Whether a file is not what was downloaded any more. Reads all of it, so only ask when the model fails."""
+    try:
+        for item in _model(key).files:
+            with open(folder(key) / item.name, "rb") as file:
+                if hashlib.file_digest(file, "sha256").hexdigest() != item.sha256:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def remove(key):
     _model(key)  # refuse anything that is not in the catalogue
     shutil.rmtree(folder(key), ignore_errors=True)

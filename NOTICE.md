@@ -29,7 +29,9 @@ the folder `licenses` of the installed app.
 
 **Graphics card.** The installer includes [whisper.cpp](https://github.com/ggml-org/whisper.cpp), MIT License, Copyright (c)
 2023-2026 The ggml authors, as built by [Whisper.net](https://github.com/sandrohanea/whisper.net) 1.9.6, MIT License,
-Copyright (c) 2024 sandrohanea. It runs Whisper Large Turbo. The text of the MIT License is in `licenses/onnxruntime`.
+Copyright (c) 2024 sandrohanea. Two parts of whisper.cpp have authors of their own, also under the MIT License: YaRN,
+Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng, and tinyBLAS from llamafile, Copyright 2024 Mozilla Foundation. It runs
+Whisper Large Turbo. The text of the MIT License, which is the same for all of them, is in `licenses/onnxruntime`.
 
 **Dictionaries.** Not included. Lingua downloads the ones you choose and turns them into a search file on your PC, keeping
 the words, readings and meanings:
