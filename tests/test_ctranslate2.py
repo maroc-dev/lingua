@@ -1,5 +1,6 @@
 """Lingua's own build of CTranslate2, and what it needs to stay light."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,11 @@ def test_the_installer_refuses_what_is_not_free_software(monkeypatch, tmp_path):
         other.write_bytes(b"MZ\0" + word + b".dll\0")
         with pytest.raises(SystemExit, match=owner):
             refuse_not_free([own, other])
+
+
+def test_the_own_build_is_the_version_everybody_else_uses():
+    version = re.search(r"^ctranslate2==(\S+)", (ROOT / "requirements.txt").read_text(), re.MULTILINE)[1]
+    assert re.search(rf"^CTRANSLATE2 = .*# {re.escape(version)}$", (ROOT / "installer" / "build_ctranslate2.py").read_text(), re.MULTILINE)
 
 
 def test_waiting_threads_sleep_before_anything_loads_openmp():

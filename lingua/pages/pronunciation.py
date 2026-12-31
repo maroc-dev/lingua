@@ -23,7 +23,7 @@ class Pronunciation(QWidget):
 
     def __init__(self, app):
         super().__init__()
-        self.app, self._job = app, None
+        self.app, self._job = app, None  # the download that runs
         self._page = QVBoxLayout(self)
 
     def opened(self):
@@ -79,18 +79,23 @@ class Pronunciation(QWidget):
             else:
                 control = button("Download", lambda key=key: self._download(key), f"Download {name}")
             control.setEnabled(not self._job)
+            runs = self._job and self._job.keys == [key]
             self._rows[key] = rows.add(Row(model.title, label(models.size_text(model.size), "value"), control,
-                                           detail=model.note, kind="name"))
+                                           detail=self._state if runs else model.note, kind="name"))
         return rows
 
     def _download(self, key):
-        self._job = Download([key], self)
+        self._job, self._state = Download([key], self), "Downloading, 0%"
         self.rebuild()
-        self._job.progress.connect(lambda percent: self._rows[key].say(f"Downloading, {percent}%"))
-        self._job.waiting.connect(lambda message: self._rows[key].say(message))
+        self._job.progress.connect(lambda percent: self._say(key, f"Downloading, {percent}%"))
+        self._job.waiting.connect(lambda message: self._say(key, message))
         self._job.done.connect(lambda: self._downloaded(key))
         self._job.failed.connect(self._failed)
         self._job.start()
+
+    def _say(self, key, message):
+        self._state = message  # for the rows that a next visit makes
+        self._rows[key].say(message)
 
     def _downloaded(self, key):
         """Whoever downloads a voice wants to hear it."""

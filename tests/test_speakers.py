@@ -331,3 +331,18 @@ def test_a_voice_can_be_downloaded_and_the_one_in_use_asks_before_it_is_removed(
     answer[0] = QMessageBox.Yes
     push("Remove Chotu-TTS, English")
     assert not here and app.settings.voices == {} and chosen("English voice") == "Darian Clear"
+
+
+def test_a_voice_that_waits_says_so_also_after_the_page_was_left(monkeypatch):
+    app = QApplication.instance() or QApplication(["test"])
+    monkeypatch.setattr(voices, "installed", lambda: WINDOWS)
+    monkeypatch.setattr(pronunciation.Download, "start", lambda self: None)
+    page = pronunciation.Pronunciation(SimpleNamespace(settings=settings.Settings(), voices=None, save_soon=lambda: None))
+    page._download("chotu")
+    page._job.waiting.emit("Waiting for the download of Kitten")
+    page.opened()
+    app.processEvents()
+    said = {key: row.detail.text() for key, row in page._rows.items()}
+    assert said.pop("chotu") == "Waiting for the download of Kitten" and not any("Waiting" in text for text in said.values())
+    page._job.failed.disconnect()
+    page._job = None

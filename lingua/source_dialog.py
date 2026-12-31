@@ -136,7 +136,7 @@ class SourceDialog(QDialog):
         self.summary.setText(problem or (
             f"Downloads {models.size_text(size)} once, then works offline" if size else "Works offline"))
         # A saved source keeps its app, because the next time something else may start Lingua.
-        self.go.setEnabled(not problem or bool(self.source) and path == self.source.path)
+        self.go.setEnabled(not problem or bool(self.source) and app_key(path) == app_key(self.source.path))
         self.go.setText("Download and start" if size else "Save" if self.source else "Start")
 
     def _enable(self, enabled):

@@ -76,7 +76,7 @@ class Elided(QLabel):
         color = self.palette().color(QPalette.WindowText)
         painter.setPen(color)
         shown = metrics.elidedText(self.text(), Qt.ElideRight, self.width())
-        if shown != self.text() and len(shown) < 5:  # a letter and dots say nothing, the tooltip does
+        if shown != self.text() and self.width() < metrics.height() * 3:  # a letter and dots say nothing, the tooltip does
             return
         painter.drawText(self.rect(), Qt.AlignVCenter, shown)
         color.setAlphaF(0.38)
