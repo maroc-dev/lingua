@@ -224,11 +224,11 @@ One source for 60 seconds without a pause, on the same laptop in another run. Th
 
 | | Played | Found by the model | In the subtitle box | With a translation | Only in the history | Words / translation after | Window timer late by |
 |---|---|---|---|---|---|---|---|
-| no game | 60 s | 49 s | 49 s | 47 s | 0 s | 0.65 s / 0.74 s | 1 ms |
-| game on 16 of 16 threads | 60 s | **14 s** | **14 s** | 14 s | 0 s | 3.83 s / 4.60 s | 3 ms |
-| the same with "Subtitles first" | 60 s | 48 s | 48 s | 47 s | 0 s | 0.98 s / 1.21 s | 6 ms |
+| no game | 60 s | 49 s | 49 s | 48 s | 0 s | 0.65 s / 0.74 s | 2 ms |
+| game on 16 of 16 threads | 60 s | **26 s** | **26 s** | 26 s | 0 s | 4.54 s / 5.41 s | 3 ms |
+| the same with "Subtitles first" | 60 s | 49 s | 49 s | 47 s | 0 s | 1.14 s / 1.44 s | 11 ms |
 
-The frames of the game were not counted in that minute.
+A second run right after it brought the same seconds. The frames of the game were not counted in that minute.
 
 ### With "Hear each sentence again"
 
