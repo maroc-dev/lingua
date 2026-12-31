@@ -297,7 +297,7 @@ def test_only_the_first_lingua_installs(monkeypatch, arguments, runs):
     monkeypatch.setattr(app, "QApplication", lambda arguments: QApplication.instance())
     monkeypatch.setattr(app, "App", lambda qt: pytest.fail("a window opened"))
     monkeypatch.setattr(app, "install_ready", lambda: installs.append(1) or True)
-    monkeypatch.setattr(app.faulthandler, "enable", lambda file: file.close())
+    monkeypatch.setattr(app.faulthandler, "enable", lambda file, all_threads: all_threads or file.close())
     monkeypatch.setattr(app.logger, "configure", lambda **kw: None)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(app, "_ask_running", lambda name, message: asked.append(message) or len(asked) > 1)

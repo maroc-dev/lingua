@@ -160,7 +160,7 @@ def watch(paths):
 
 def listen(speech, translation, check, model):
     """Lingua. Each line it reads says how many sources to start, how they talk, and whether the game goes first."""
-    faulthandler.enable()
+    faulthandler.enable(all_threads=False)  # see lingua/app.py
     from lingua import app, engine, second, settings  # before Qt, which brings a C++ runtime too old for the speech engine
     from lingua.paths import data_dir
     import soxr
