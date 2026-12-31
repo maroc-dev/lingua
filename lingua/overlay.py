@@ -465,11 +465,14 @@ class Overlay(QWidget):
         app = QGuiApplication
         self.setGeometry(to_rect(self.source.place, app.screens(), app.primaryScreen()))
 
-    def grow(self):
-        """Make room, upwards, for one subtitle in the chosen text size."""
+    def grow(self, boxes=1):
+        """Make room, upwards, for the chosen number of sentences in the chosen text size, or as much as this many boxes
+        leave each other on the screen."""
         if self.source.locked:
             return
-        rect, needed = self.geometry(), round(3.4 * self.source.look.font_size) + 2 * PAD + 14
+        look = self.source.look
+        rect, needed = self.geometry(), round((4.6 * look.lines - 1.2) * look.font_size) + 2 * PAD + 14
+        needed = min(needed, self.screen().availableGeometry().height() // boxes - 10)
         if rect.height() < needed:
             rect.setTop(rect.bottom() + 1 - needed)
             self.make_room(rect)
@@ -582,7 +585,7 @@ class Overlay(QWidget):
     def quick_setting_changed(self, field):
         if field == "language":
             self.clear()
-        if field == "font_size":
+        if field in ("font_size", "lines"):
             self.grow()
         if field in ("custom_name", "custom_icon"):
             self.identify(picture=field == "custom_icon")

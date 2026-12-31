@@ -153,15 +153,24 @@ TRANSLATION = {
     )),
 }
 
+# Order matters here too: the first one is recommended.
 SPEECH = {
-    "base": Model("Whisper Base", "Fast enough for four apps at once", frozenset(),
+    "live": Model("Nemotron Live", "Shows words while people talk. Needs 1 GB of memory", frozenset(),
+        "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
+        "ab43d895f5985b1bbab8b6eac8607fcdc05343f3", "OpenMDW-1.1", (
+        File("encoder.int8.onnx", 657601403, "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"),
+        File("decoder.int8.onnx", 14978075, "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0"),
+        File("joiner.int8.onnx", 9504438, "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce"),
+        File("tokens.txt", 131440, "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a"),
+    )),
+    "base": Model("Whisper Base", "Smaller download. Shows each sentence after it was said", frozenset(),
         "Systran/faster-whisper-base", "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66", "MIT", (
         File("config.json", 2309, "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a"),
         File("model.bin", 145217532, "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"),
         File("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
         File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
     )),
-    "small": Model("Whisper Small", "More accurate, above all in German and Russian. Best with one app", frozenset(),
+    "small": Model("Whisper Small", "Shows each sentence after it was said, and is slow. Best with one app", frozenset(),
         "Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120", "MIT", (
         File("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
         File("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
@@ -274,7 +283,7 @@ def describe(key, source="", target=""):
     """Title, size and what it is good for, as shown when choosing a model."""
     model = _model(key)
     if key in SPEECH:
-        return model.title + (" (recommended)" if key == "base" else ""), size_text(model.size), f"{model.note}."
+        return model.title + (" (recommended)" if key == next(iter(SPEECH)) else ""), size_text(model.size), f"{model.note}."
     if isinstance(model, DictionaryModel):
         return model.title, size_text(model.size), model.source
     others = other_languages(key, source, target)

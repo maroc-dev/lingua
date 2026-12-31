@@ -51,9 +51,10 @@ _PRONOUNS = {language: {form: lemma for lemma, forms in table for form in forms.
 _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in table for form in forms.split()}
           for language, table in {
     "ja": (
-        *((form, "prt", form) for form in "は が を に で と も の へ や か ね よ な わ ぞ".split()),
-        ("どう", "adv", "どう"), ("どの", "adj-pn", "どの"),
+        *((form, "prt", form) for form in "は が を に で も の へ や か ね よ な わ ぞ".split()),
+        ("と", "prt", "と", "with"), ("どう", "adv", "どう"), ("どの", "adj-pn", "どの"),
         ("いる", "v1", "いる", "to be (of animate objects)"), ("しかない", "adj-i", "しかない"),
+        ("降る", "v5r", "降りそう"),
     ),
     "zh": (("才", "", "才", "then and only then"), ("被", "", "被", "passive voice")),
     "ko": (
@@ -446,18 +447,26 @@ def usable(folder, sha256):
 
 
 def _japanese_rules():
+    """{ending in the sentence: ((kind of that form, dictionary ending, its part of speech), ...)}. The kind lets forms
+    build on each other: 食べられなかった is an adj-i, 食べられない, of a v1, 食べられる, of 食べる."""
     rules = {}
 
-    def add(pos, ending, *forms):
+    def add(pos, ending, kind, *forms):
         for form in forms:
-            rules.setdefault(form, []).append((ending, pos))
+            rules.setdefault(form, []).append((kind, ending, pos))
 
-    potential = ["られ" + tail for tail in (
-        "る", "た", "て", "ない", "なかった", "ます", "ました", "ません", "ませんでした")]
-    add("v1", "る", *potential, "ます", "ました", "ません", "ませんでした", "ない", "なかった", "なくて", "なさい",
-        "た", "て", "ている", "ていた", "ています", "ていました", "てる", "てください", "させる", "れば", "よう", "ろ")
-    add("adj-i", "い", "かった", "くない", "くなかった", "くて", "く", "ければ", "そう")
-    add("adj-ix", "い", "かった", "くない", "くなかった", "くて", "く", "ければ", "そう")
+    def verb(pos, ending, a, i, te, ta):
+        """The forms every verb has, from the stems before ない and before ます and the forms with て and た."""
+        add(pos, ending, "masu", i + "ます")
+        add(pos, ending, "adj-i", i + "たい", i + "やすい", i + "にくい", a + "ない")
+        add(pos, ending, "v1", i + "すぎる")
+        add(pos, ending, "te", te)
+        add(pos, ending, "", ta, ta + "ら", ta + "り", ta + "って", *(i + x for x in ("なさい", "ながら", "そう", "たがる")),
+            *(a + x for x in ("ず", "ずに", "ん", "んで", "ないで", "なきゃ", "なくちゃ")))
+
+    verb("v1", "る", "", "", "て", "た")
+    add("v1", "る", "v1", "られる", "れる", "させる")
+    add("v1", "る", "", "", "れば", "よう", "ろ")
     for ending, pos, a, i, e, o, te, ta in (
         ("う", "v5u", "わ", "い", "え", "お", "って", "った"), ("く", "v5k", "か", "き", "け", "こ", "いて", "いた"),
         ("ぐ", "v5g", "が", "ぎ", "げ", "ご", "いで", "いだ"), ("す", "v5s", "さ", "し", "せ", "そ", "して", "した"),
@@ -465,26 +474,54 @@ def _japanese_rules():
         ("ぶ", "v5b", "ば", "び", "べ", "ぼ", "んで", "んだ"), ("む", "v5m", "ま", "み", "め", "も", "んで", "んだ"),
         ("る", "v5r", "ら", "り", "れ", "ろ", "って", "った"),
     ):
-        add(pos, ending, *(i + x for x in ("ます", "ました", "ません", "ませんでした", "たい", "たかった", "なさい")),
-            *(a + x for x in ("ない", "なかった", "なくて", "れる", "れた", "せる")),
-            e + "ば", e + "る", o + "う")
-        add(pos, ending, ta, *(te + tail for tail in ("", "いる", "いた", "います", "いました", "る", "ください")))
-    add("v5k-s", "く", "った", "って", "っている", "っていた", "っています", "ってる", "ってください")
-    for suffix in ("する", "します", "しました", "して", "した", "しない", "している", "していた", "しています",
-                   "すれば", "しよう", "しなさい"):
-        add("vs", "", suffix)  # JMdict lists 勉強 as a noun that takes する, not 勉強する
-        add("vs-i", "する", suffix)
+        verb(pos, ending, a, i, te, ta)
+        add(pos, ending, "v1", e + "る", a + "れる", a + "せる", a + "される")
+        add(pos, ending, "", i, e, e + "ば", o + "う")
+    add("v5k-s", "く", "te", "って")
+    add("v5k-s", "く", "", "った", "ったら", "ったり")
+    add("v5aru", "る", "masu", "います")
+    for pos, ending in (("vs", ""), ("vs-i", "する")):  # JMdict lists 勉強 as a noun that takes する, not 勉強する
+        verb(pos, ending, "し", "し", "して", "した")
+        add(pos, ending, "v1", "される", "させる")
+        add(pos, ending, "", "する", "すれば", "しよう", "しろ", "せず")
     for stem, ending in (("来", "来る"), ("", "くる")):
-        add("vk", ending, *((stem or "き") + x for x in (
-            "ます", "ました", "ません", "ませんでした", "た", "て", "ている", "ていた", "ています", "ていました", "てる",
-            "てください", "たい", "たかった", "なさい")),
-            *((stem or "こ") + x for x in (*potential, "ない", "なかった", "なくて", "させる", "よう")),
-            (stem or "く") + "れば", *(("来い",) if stem else ()))
+        verb("vk", ending, stem or "こ", stem or "き", (stem or "き") + "て", (stem or "き") + "た")
+        add("vk", ending, "v1", *((stem or "こ") + x for x in ("られる", "れる", "させる")))
+        add("vk", ending, "", (stem or "こ") + "よう", (stem or "く") + "れば", (stem or "こ") + "い")
+    for te, da in (("て", "と"), ("で", "ど")):
+        add("te", te, "v1", te + "いる", te + "る")
+        add("te", te, "v5k", da + "く")
+        add("te", te, "v5u", "ちゃう" if te == "て" else "じゃう")
+        add("te", te, "", te + "ください", te + "くださいね", te + "ます", te + "ました")
+    add("cop", "です", "", "でした", "でしたら", "でして")
+    add("masu", "ます", "", "ました", "ません", "ませんでした", "ましょう", "まして", "ましたら")
+    for pos in ("adj-i", "adj-ix"):
+        add(pos, "い", "adj-i", "くない")
+        add(pos, "い", "v1", "すぎる")
+        add(pos, "い", "", "かった", "かったら", "くて", "く", "ければ", "そう", "くありません")
     return rules
 
 
 _JA_RULES = _japanese_rules()
 _JA_TAIL = max(map(len, _JA_RULES))
+_KANA_END = re.compile("[ぁ-ん]*$")
+
+
+def _uninflected(word):
+    """Every (dictionary form, part of speech) that a Japanese word can be a form of."""
+    todo, seen = [(word, "")], set()
+    for form, needed in todo:
+        kana = len(form) - len(_KANA_END.search(form)[0])  # endings are never in kanji, except 来
+        for offset in range(max(0, kana - 1, len(form) - _JA_TAIL), len(form) + 1):
+            for kind, ending, pos in _JA_RULES.get(form[offset:], ()):
+                base = form[:offset] + ending, pos
+                if needed in ("", kind) and (offset or len(ending) >= 2) and base not in seen:
+                    seen.add(base)
+                    todo.append(base)
+                    if pos not in ("te", "masu"):
+                        yield base
+
+
 _EN_RULES = {
     "s": (("", "n"), ("", "v")), "ses": (("s", "n"),), "xes": (("x", "n"),), "zes": (("z", "n"),),
     "ches": (("ch", "n"),), "shes": (("sh", "n"),), "men": (("man", "n"),),
@@ -504,11 +541,7 @@ def _forms(word, language):
         yield _normalize(first[0], language), first  # also when the dictionary does not list the form at all
     yield word, ""
     if language == "ja":
-        # shortcut: common suffixes only, add a morphological analyzer when nested forms need better coverage.
-        for offset in range(max(0, len(word) - _JA_TAIL), len(word)):
-            for ending, pos in _JA_RULES.get(word[offset:], ()):
-                if offset or len(ending) >= 2:
-                    yield word[:offset] + ending, pos
+        yield from _uninflected(word)
     elif language == "en":
         for suffix, rules in _EN_RULES.items():
             if word.endswith(suffix) and len(stem := word[:-len(suffix)]) >= 2:
@@ -565,7 +598,7 @@ def _fetch(db, candidates, language):
                 continue
             # A damaged row is skipped. Remove and Download on the page repair the file.
             if isinstance(meanings, list) and meanings and isinstance(entry[4], int) and \
-                    all(isinstance(value, str) for value in (*entry[:2], entry[3], *meanings)):
+                    set(map(type, (*entry[:2], entry[3], *meanings))) == {str}:
                 lemma = _PRONOUNS["ru"].get(form) if language == "ru" else None
                 if lemma and _normalize(entry[0], "ru") not in (form, lemma):
                     continue  # dictionaries converted earlier still list the other pronouns under this one
@@ -585,21 +618,6 @@ def _is_abbreviation(sentence, start, end):
     if word in ("I", word.lower()) or word[1:] == word[1:].lower() and _starts_sentence(sentence, start):
         return False
     return not (word.isupper() and rest.isupper())
-
-
-def _inside_another(span, matched, sentence):
-    """If a Japanese word in kana is only the end of the word before it and a particle: いの in 行かないの."""
-    start, end = span
-    if sentence[start:end] == "はい" and re.search(r"[^\W_]$", sentence[:start]):
-        return True  # "yes" starts a sentence, but それはいい does not say yes
-    for (before, stop), rows in matched.items():
-        if before < start < stop < end and not _HAN.search(sentence, start, end):
-            # A word in kanji or an inflected verb is surer than its length says: 来た in 来たから, not たから.
-            word = sentence[before:stop]
-            sure = _HAN.search(word) or word == "です" or word != rows[0][0]
-            if stop - before + (2 if sure else 0) > end - start:
-                return True
-    return False
 
 
 def _misfit(entry, sentence, entries):
@@ -635,6 +653,15 @@ def _compound(db, sentence, start, end):
                 return (cut, end), tail, found
 
 
+def _reach(db, text):
+    """How many of the first characters some entry starts with."""
+    for size in range(1, len(text) + 1):
+        after = db.execute("SELECT form FROM entries WHERE form >= ? ORDER BY form LIMIT 1", (text[:size],)).fetchone()
+        if not after or not str(after[0]).startswith(text[:size]):
+            return size - 1
+    return len(text)
+
+
 def _long_spans(db, text, starts, stop, language):
     """(start, end) of headwords longer than _MAX_CJK that start at one of the starts and end by stop."""
     prefixes = {}
@@ -650,7 +677,7 @@ def _long_spans(db, text, starts, stop, language):
     return spans
 
 
-def _matches(found, forms, language):
+def _ranked(found, forms, language):
     rows = []
     for key, required in forms:
         for word, reading, meanings, pos, rank in found.get(key, ()):
@@ -663,9 +690,74 @@ def _matches(found, forms, language):
                 rank -= 10**6
             elif required and required not in tags and not any(tag.startswith(required + "-") for tag in tags):
                 continue
-            rows.append((rank, word, reading, meanings))
+            rows.append((rank, word, reading, meanings, pos))
     rows.sort(key=lambda row: row[0])  # an inflected form of a common verb beats a rare exact match
-    return [row[1:] for row in rows]
+    return rows
+
+
+def _matches(found, forms, language):
+    return [row[1:4] for row in _ranked(found, forms, language)]
+
+
+# Characters that are often a word of their own in Chinese, so they are no part of a name.
+_ZH_ALONE = frozenset("的了我你您他她它是不在有个这那和也都就很会要去来说看想吃喝买走跑给把被让跟从到对比吗呢吧啊啦呀嘛人又还没太好最再"
+                      "才只能可问等请叫找用做打住坐听写读爱带拿开玩学快别谁几两一二三四五六七八九十点过得着地上下里"
+                      "這個來說買給讓從對嗎還沒問請聽寫讀愛帶開學別誰幾兩點過會裡")
+_NUMBERS = frozenset("〇一二三四五六七八九十百千万")
+_KATAKANA = re.compile("[ァ-ヿ]")
+_PIECE = re.compile(r"[ァ-ヿ・]+|[A-Za-z0-9０-９Ａ-Ｚａ-ｚ'’-]+|[ぁ-ゟ]+|[^ァ-ヿA-Za-z0-9０-９Ａ-Ｚａ-ｚぁ-ゟ]")
+# Entries that are shown word by word: 雨が降る, 今日は, ですか, 过得 before 怎么样.
+_APART = {"ja": re.compile("(?!気)[^ぁ-ゟ]+[はにで][^ぁ-ゟ].*|(?!あり|気).+[をが].+|そう(だ|です)[かねよな]*|にな.+|.+を|.*(です|ます)[かねよ]"),
+          "zh": re.compile("过得|再说|坏了")}
+
+
+def _cost(surface, rows, language):
+    """How unlikely it is that this is a word of the sentence. The split with the lowest sum wins."""
+    rank, _, _, _, pos = rows[0]
+    rare, single = rank >= 900, len(surface) == 1
+    if language == "zh":
+        # shortcut: CC-CEDICT has no frequency, so few and even words win. Add a word list if subtitles show more.
+        return 10 + 8 * rare + (0 if not single else 2 if surface in _ZH_ALONE else 6)
+    if rank < -10**5:
+        return 8  # a particle, or another word from _FIRST
+    cost = 10 + 6 * rare + 2 * ("exp" in pos.split())
+    if _HAN.search(surface):
+        return cost + 9 * (single and surface not in _NUMBERS)  # 田 and 中 in a row are a name
+    if not _KATAKANA.search(surface):
+        cost += 10 * rare + 15 * single + 3 * (pos.split()[:1] == ["n"])
+    return cost
+
+
+def _split(known, start, end, text, language):
+    """The best words between start and end, as [(start, end, rows)]. known: {(start, end): rows}."""
+    ends = {at: [] for at in range(start, end)}
+    for (at, stop), rows in known.items():
+        always = language == "zh" or text[stop - 1] == "を" or text[at:at + 2] == "にな"
+        if rows and not (_APART[language].fullmatch(text, at, stop) and (always or "exp" in rows[0][4])):
+            ends[at].append((stop, _cost(text[at:stop], rows, language), rows))
+    # Names and unknown words stay in one piece. Unknown is dearer than any word, but not than its single letters.
+    for piece in _PIECE.finditer(text, start, end):
+        hard = 12 if "ぁ" <= piece[0][0] <= "ゟ" else 4
+        for at in range(piece.start(), piece.end()):
+            ends[at].extend((stop, 25 + hard * (stop - at), ()) for stop in range(at + 1, piece.end() + 1))
+    for at in range(start, end):
+        surname = language == "ja" or any(meaning.startswith("surname ") for row in known.get((at, at + 1), ())
+                                          for meaning in row[3])
+        for stop in range(at + 2, min(end, at + (5 if language == "ja" else 4)) + 1 if surname else 0):
+            name = text[at:stop]
+            if _HAN.fullmatch(name) and not (_NUMBERS if language == "ja" else _ZH_ALONE) & set(name):
+                ends[at].append((stop, (18 if language == "ja" else 15) * (stop - at) + 1, ()))
+    best = {start: (0, ())}  # end of a word: its cost so far, (the way before it, the word)
+    for at in range(start, end):
+        if at in best:
+            for stop, cost, rows in ends[at]:
+                if stop not in best or best[at][0] + cost < best[stop][0]:
+                    best[stop] = best[at][0] + cost, (best[at][1], (at, stop, rows))
+    words, way = [], best[end][1]
+    while way:
+        way, word = way
+        words.append(word)
+    return words[::-1]
 
 
 def _hiragana(text):
@@ -688,8 +780,8 @@ def _ruby(surface, word, reading):
         if span[0].endswith("来") and ruby.endswith("く") and word.endswith("来る"):
             # 来る reads き in 来ます and 来た, こ in 来ない, and く only in 来る and 来れば.
             after = surface[span.end():]
-            ruby = ruby[:-1] + ("く" if after.startswith(("る", "れ")) else "こ" if after.startswith(
-                ("な", "さ", "よ", "い", "ら")) and not after.startswith("なさい") else "き")
+            ruby = ruby[:-1] + ("く" if after.startswith(("る", "れば")) else "こ" if after.startswith(tuple(
+                "なさよいられずん")) and not after.startswith(("なさい", "ながら")) else "き")
         if end < span.start():
             pieces.append((surface[end:span.start()], ""))
         pieces.append((span[0], ruby))
@@ -697,6 +789,13 @@ def _ruby(surface, word, reading):
     if end < len(surface):
         pieces.append((surface[end:], ""))
     return tuple(pieces)
+
+
+def _short(meanings):
+    """A few words for below a word of a sentence."""
+    first = re.sub(r"\s*(\([^()]*\)|\[[^]]*(\]|$))\s*", " ", meanings[0]).strip(" ;,:") or meanings[0].strip("()")
+    parts = [part.strip() for part in re.split("[;:]", first)]
+    return next((part for part in parts if part and not _POINTER.fullmatch(part)), first)
 
 
 @dataclass(frozen=True)
@@ -710,13 +809,87 @@ class Word:
 
 
 class Dictionary:
+    def __init__(self):
+        self._rows = {}  # (language, piece of a sentence): its entries, as subtitles grow and repeat words
+
     def words(self, text, language) -> tuple:
         """Every Word of a sentence in its order, () if the language's dictionary is not there."""
-        return ()
+        if language not in models.DICTIONARY:
+            return ()
+        result = []
+        try:
+            with closing(self._open(language)) as db:
+                if language in ("ja", "zh"):
+                    for start, end, rows, ruby in self._segment(db, text, language):
+                        sound = "".join if language == "ja" else " ".join
+                        reading = sound(kana or piece for piece, kana in ruby) if any(kana for _, kana in ruby) else ""
+                        result.append(Word(text[start:end], start, end, reading,
+                                           _short(rows[0][3]) if rows else ""))  # what lookup() has first
+                    return tuple(result)
+                for token in _WORD.finditer(text):
+                    spans, at = [part.span() for part in _PART.finditer(text, *token.span())], token.start()
+                    while at < token.end():
+                        entries = self._look(db, text, at, language)
+                        start, end = token.span()
+                        if language in _RANKED and (not entries or (entries[0].start, entries[0].end) != token.span()):
+                            start, end = next(span for span in spans if at < span[1])  # fazê-lo, Team-Mitglied
+                        entry = entries[0] if entries else Entry("", "", (), 0, 0)
+                        result.append(Word(text[start:end], start, end, entry.reading,
+                                           _short(entry.meanings) if entries else ""))
+                        at = next((span[0] for span in spans if span[0] >= end), token.end())
+        except (OSError, sqlite3.Error):
+            return ()
+        return tuple(result)
 
     def spans(self, text, language) -> tuple:
         """((start, end), ...) of the words, only for languages without spaces. Called for every live update."""
-        return ()
+        if language not in ("ja", "zh"):
+            return ()
+        try:
+            with closing(self._open(language)) as db:
+                return tuple(word[:2] for word in self._segment(db, text, language))
+        except (OSError, sqlite3.Error):
+            return ()
+
+    def _segment(self, db, text, language):
+        """[(start, end, rows, ruby)] of the words of a Japanese or Chinese text. Rows are the entries as _ranked gives
+        them, () for an unknown word. Ruby is ((piece, reading), ...)."""
+        tokens = [token.span() for token in _WORD.finditer(text)]
+        spans = {(at, stop) for start, end in tokens for at in range(start, end)
+                 for stop in range(at + 1, min(end, at + _MAX_CJK) + 1)}
+        for start, end in tokens:
+            spans.update(_long_spans(db, text, range(start, end), end, language))
+        cache = self._rows
+        new = {surface: at for at, stop in spans if (language, surface := text[at:stop]) not in cache}
+        reach = {at: _reach(db, _normalize(text[at:at + _MAX_CJK], language)) for at in set(new.values())}
+        forms = {}
+        for surface, at in new.items():
+            # No entry starts with more of this than `reach`, so a longer piece must be that much and an ending in kana.
+            stem = len(surface) - len(_KANA_END.search(surface)[0]) - 1 if language == "ja" else len(surface)
+            fits = min(stem, len(surface)) <= reach[at] or len(surface) > _MAX_CJK
+            forms[surface] = tuple(_forms(surface, language)) if fits else ()
+        found = _fetch(db, forms.values(), language)
+        rows = {surface: [row for row in _ranked(found, forms[surface], language)
+                          if language == "ja" or _ZH_READINGS.get(row[1], row[2]) == row[2]] for surface in forms}
+        known = {}
+        for start, end in spans:
+            surface = text[start:end]
+            known[start, end] = rows[surface] if surface in rows else cache.get((language, surface), [])
+        if len(cache) > 50_000:
+            self._rows = cache = {}
+        cache.update({(language, surface): entries for surface, entries in rows.items()})
+        result = []
+        for start, end in tokens:
+            inside = {span: entries for span, entries in known.items() if start <= span[0] < end}
+            for at, stop, entries in _split(inside, start, end, text, language):
+                surface = text[at:stop]
+                if language == "zh":
+                    ruby = ((surface, entries[0][2]),) if entries else tuple(  # a name is read letter by letter
+                        (text[i], inside[i, i + 1][0][2] if inside[i, i + 1] else "") for i in range(at, stop))
+                else:
+                    ruby = next(filter(None, (_ruby(surface, word, reading) for _, word, reading, *_ in entries)), ())
+                result.append((at, stop, entries, ruby or ((surface, ""),)))
+        return result
 
     def _open(self, language):
         model = models.DICTIONARY[language]
@@ -726,62 +899,68 @@ class Dictionary:
         """Entries for the word at a character of the sentence, best first. [] if there is none."""
         if language not in models.DICTIONARY or not 0 <= index <= len(sentence) or not sentence:
             return []
+        try:
+            with closing(self._open(language)) as db:
+                return self._look(db, sentence, index, language)
+        except (OSError, sqlite3.Error):
+            return []
+
+    def _look(self, db, sentence, index, language):
         index = min(index, len(sentence) - 1)
         token = next((m for m in _WORD.finditer(sentence) if m.start() <= index < m.end()), None)
         if not token:
             return []
         own = _OWN.get(language, {})
-        try:
-            with closing(self._open(language)) as db:
-                if language in ("ja", "zh"):
-                    first = max(token.start(), index - _MAX_CJK + 1)
-                    spans = [
-                        (start, end) for start in range(first, index + 1)
-                        for end in range(index + 1, min(token.end(), start + _MAX_CJK) + 1)
-                    ]
-                    longer = _long_spans(db, sentence, range(token.start(), index + 1), token.end(), language)
-                    spans += [span for span in longer if span[1] > index]
-                    spans.sort(key=lambda span: (span[0] - span[1], -span[0]))
-                    if language == "ja":  # the words before the click, for _inside_another
-                        spans += [(start, index) for start in range(first, index)]
-                elif language == "en" and (tail := _EN_TAIL.search(token[0])):
-                    spans = [(token.start(), token.start() + tail.start())]
-                else:
-                    spans = [token.span()]
-                candidates = [tuple(_forms(sentence[start:end], language)) for start, end in spans]
-                if language == "en":
-                    word = candidates[0][0][0]
-                    if _is_abbreviation(sentence, *spans[0]):
-                        own = {}
-                    elif word in own and word not in _EN_ALSO_NOUNS:
-                        candidates = [()]
-                    elif word in _EN_NOT_NOUNS:
-                        candidates = [[(key, kind) for key, required in candidates[0] for kind in "var"
-                                       if required in ("", kind)]]
-                found = _fetch(db, candidates, language)
-                if language in _RANKED and not _matches(found, candidates[0], language):
-                    parts = _PART.finditer(sentence, *token.span())
-                    part = next((m for m in parts if m.start() <= index < m.end()), None)
-                    if part and part.span() != token.span():  # fazê-lo, Team-Mitglied
-                        spans = [part.span()]
-                        forms = tuple(_forms(part[0], language))
-                        verbs = ()
-                        if part.start() > token.start():
-                            own = {}
-                            forms = (*_forms("-" + part[0], language), *forms)
-                        if language == "pt" and (pronoun := _PT_PRONOUN.match(sentence, part.end(), token.end())):
-                            verbs = tuple(_pt_before_pronoun(part[0], pronoun[1]))
-                        found = _fetch(db, [forms, verbs], language)
-                        candidates = [verbs if _matches(found, verbs, language) else forms]
-                    if language == "de" and part and not _matches(found, candidates[0], language) and \
-                            (compound := _compound(db, sentence, *part.span())):
-                        spans, candidates, found = [compound[0]], [compound[1]], compound[2]
-        except (OSError, sqlite3.Error):
-            return []
+        chosen = None
+        if language in ("ja", "zh"):
+            start, end, rows, _ = next(
+                word for word in self._segment(db, sentence, language) if word[0] <= index < word[1])
+            if not rows:
+                return []  # a name, not the meanings of its letters
+            chosen = start, end
+            first = max(token.start(), index - _MAX_CJK + 1)
+            spans = [
+                (start, end) for start in range(first, index + 1)
+                for end in range(index + 1, min(token.end(), start + _MAX_CJK) + 1)
+            ]
+            longer = _long_spans(db, sentence, range(token.start(), index + 1), token.end(), language)
+            spans += [span for span in longer if span[1] > index]
+            spans.sort(key=lambda span: (span[0] - span[1], -span[0]))
+        elif language == "en" and (tail := _EN_TAIL.search(token[0])):
+            spans = [(token.start(), token.start() + tail.start())]
+        else:
+            spans = [token.span()]
+        candidates = [tuple(_forms(sentence[start:end], language)) for start, end in spans]
+        if language == "en":
+            word = candidates[0][0][0]
+            if _is_abbreviation(sentence, *spans[0]):
+                own = {}
+            elif word in own and word not in _EN_ALSO_NOUNS:
+                candidates = [()]
+            elif word in _EN_NOT_NOUNS:
+                candidates = [[(key, kind) for key, required in candidates[0] for kind in "var"
+                               if required in ("", kind)]]
+        found = _fetch(db, candidates, language)
+        if language in _RANKED and not _matches(found, candidates[0], language):
+            parts = _PART.finditer(sentence, *token.span())
+            part = next((m for m in parts if m.start() <= index < m.end()), None)
+            if part and part.span() != token.span():  # fazê-lo, Team-Mitglied
+                spans = [part.span()]
+                forms = tuple(_forms(part[0], language))
+                verbs = ()
+                if part.start() > token.start():
+                    own = {}
+                    forms = (*_forms("-" + part[0], language), *forms)
+                if language == "pt" and (pronoun := _PT_PRONOUN.match(sentence, part.end(), token.end())):
+                    verbs = tuple(_pt_before_pronoun(part[0], pronoun[1]))
+                found = _fetch(db, [forms, verbs], language)
+                candidates = [verbs if _matches(found, verbs, language) else forms]
+            if language == "de" and part and not _matches(found, candidates[0], language) and \
+                    (compound := _compound(db, sentence, *part.span())):
+                spans, candidates, found = [compound[0]], [compound[1]], compound[2]
         matched = {span: rows for span, forms in zip(spans, candidates) if (rows := _matches(found, forms, language))}
-        if language == "ja":
-            matched = {span: matched[span] for span in
-                       sorted(matched, key=lambda span: _inside_another(span, matched, sentence)) if span[1] > index}
+        if chosen:  # the word of the best split first, then the longest
+            matched = {span: matched[span] for span in sorted(matched, key=lambda span: span != chosen)}
         result = {}
         for (start, end), rows in matched.items():
             for word, reading, meanings in rows:
@@ -805,47 +984,13 @@ class Dictionary:
         """((piece, reading), ...) covering all of the text, () if unknown. Called from the translation thread."""
         if language not in ("ja", "zh") or not text:
             return ()
-        # shortcut: longest local match can choose the wrong segmentation or reading of a homograph.
-        # Add contextual ranking when subtitle samples show that the greedy choice is inadequate.
+        pieces, done = [], 0  # done: where the text without a reading starts
         try:
             with closing(self._open(language)) as db:
-                tokens = [token for token in _WORD.finditer(text) if _HAN.search(token[0])]
-                spans = {
-                    (start, end): tuple(_forms(text[start:end], language))
-                    for token in tokens
-                    for start in range(token.start(), token.end())
-                    for end in range(start + 1, min(token.end(), start + _MAX_CJK) + 1)
-                    if _HAN.search(text, start, end)
-                }
-                longer = {}
-                for token in tokens:
-                    for start, end in _long_spans(db, text, range(token.start(), token.end()), token.end(), language):
-                        spans[start, end] = ((_normalize(text[start:end], language), ""),)
-                        longer.setdefault(start, []).append(end)
-                found = _fetch(db, spans.values(), language)
+                for start, end, _, ruby in self._segment(db, text, language):
+                    if any(reading for _, reading in ruby):
+                        pieces.extend((((text[done:start], ""),) if done < start else ()) + ruby)
+                        done = end
         except (OSError, sqlite3.Error):
             return ()
-        pieces, index, raw_start = [], 0, 0
-        while index < len(text):
-            ruby = ()
-            ends = range(min(index + _MAX_CJK, len(text)), index, -1)
-            for end in (*sorted(longer.get(index, ()), reverse=True), *ends):
-                surface = text[index:end]
-                for word, reading, _ in _matches(found, spans.get((index, end), ()), language):
-                    if language == "zh" and _ZH_READINGS.get(word, reading) != reading:
-                        continue  # 快到了 is dào le, though the entry 到了 means "finally", dào liǎo
-                    if reading:
-                        ruby = _ruby(surface, word, reading) if language == "ja" else ((surface, reading),)
-                    if ruby:
-                        break
-                if ruby:
-                    if raw_start < index:
-                        pieces.append((text[raw_start:index], ""))
-                    pieces.extend(ruby)
-                    index = raw_start = end
-                    break
-            else:
-                index += 1
-        if raw_start < len(text):
-            pieces.append((text[raw_start:], ""))
-        return tuple(pieces)
+        return (*pieces, (text[done:], "")) if done < len(text) else tuple(pieces)

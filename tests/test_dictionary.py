@@ -18,8 +18,12 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel
 
 from lingua import dictionary as dictionary_module, models, theme
-from lingua.dictionary import Dictionary, Entry
+from lingua.dictionary import Dictionary, Entry, Word
+from lingua.engine import Subtitle
+from lingua.history import History
 from lingua.pages.dictionaries import Dictionaries, DictionaryDownloads
+from lingua.pages.history import HistoryPage
+from lingua.settings import Settings, Source
 from lingua.word_popup import WordPopup
 
 
@@ -621,13 +625,177 @@ def test_failed_install_and_retry(serve, tmp_path, monkeypatch):
     assert models.installed(key)
 
 
+JAPANESE = (
+    ("東京", "とうきょう", "n", "Tokyo", 1), ("東京都", "とうきょうと", "n", "Tokyo Metropolis", 1),
+    ("京都", "きょうと", "n", "Kyoto", 1), ("都", "みやこ", "n", "capital", 1), ("東", "ひがし", "n", "east", 1),
+    ("に", "に", "prt", "at", 1), ("住む", "すむ", "v5m", "to live", 1), ("を", "を", "prt", "object", 1),
+    ("日本", "にほん", "n", "Japan", 1), ("日本語", "にほんご", "n", "Japanese (language)", 1), ("語", "ご", "n", "word", 1),
+    ("勉強", "べんきょう", "n vs", "study", 1), ("食べる", "たべる", "v1", "to eat", 1), ("が", "が", "prt", "subject", 1),
+    ("雨", "あめ", "n", "rain", 1), ("降る", "ふる", "v5r", "to fall", 1), ("雨が降る", "あめがふる", "exp v5r", "to rain", 1),
+    ("です", "です", "cop", "is", 1), ("か", "か", "prt", "question", 1), ("ですか", "ですか", "exp", "is it?", 1),
+    ("ね", "ね", "prt", "right?", 1), ("すね", "すね", "n", "shin", 9), ("田", "た", "n", "rice field", 1),
+    ("中", "なか", "n", "inside", 1), ("さん", "さん", "suf", "Mr", 1), ("は", "は", "prt", "topic", 1),
+    ("飲む", "のむ", "v5m", "to drink", 1), ("行く", "いく", "v5k-s", "to go", 1), ("来る", "くる", "vk", "to come", 1))
+
+
+def test_japanese_sentences_split_like_a_dictionary(serve):
+    models.download(serve("ja", japanese_words(*JAPANESE)))
+    dictionary = Dictionary()
+    for sentence in ("食べられなかった", "日本語|を|勉強しています", "東京都|に|住む", "雨|が|降る", "雨|が|降りました|ね", "日本語|です|か",
+                     "日本語|です|ね", "田中|さん|は|東京|に|行きたくなかった", "食べちゃった", "飲みたかった", "飲ませられた", "食べすぎました",
+                     "ゲーマー|は|来なかった", "ドラゴンクエスト|を|飲んでる"):
+        text = sentence.replace("|", "")
+        assert "|".join(text[start:end] for start, end in dictionary.spans(text, "ja")) == sentence
+        words = dictionary.words(text, "ja")
+        assert tuple((word.start, word.end) for word in words) == dictionary.spans(text, "ja")
+        for word in words:  # the window shows both, wherever the word is clicked
+            for index in range(word.start, word.end):
+                entries = dictionary.lookup(text, index, "ja")
+                assert bool(entries) == bool(word.meaning) and (not entries or (
+                    entries[0].start, entries[0].end) == (word.start, word.end)), (text, word)
+    assert dictionary.words("🍙食べられなかった。", "ja") == (Word("食べられなかった", 1, 9, "たべられなかった", "to eat"),)
+    assert dictionary.words("日本語", "ja")[0].meaning == "Japanese"
+    assert dictionary.readings("東京都に住む", "ja") == (("東京都", "とうきょうと"), ("に", ""), ("住", "す"), ("む", ""))
+    assert dictionary.spans("食べる", "ko") == dictionary.spans("", "ja") == dictionary.words("。", "ja") == ()
+
+
+def test_chinese_sentences_split_like_a_dictionary(serve):
+    models.download(serve("zh", (
+        "發展 发展 [fa1 zhan3] /to develop/\n發展中 发展中 [fa1 zhan3 zhong1] /developing/\n"
+        "發展中國家 发展中国家 [fa1 zhan3 zhong1 guo2 jia1] /developing country/\n中國 中国 [Zhong1 guo2] /China/\n"
+        "國家 国家 [guo2 jia1] /country/\n家 家 [jia1] /home/\n研究 研究 [yan2 jiu1] /to research/\n"
+        "研究生 研究生 [yan2 jiu1 sheng1] /graduate student/\n生命 生命 [sheng1 ming4] /life/\n命 命 [ming4] /life/fate/\n"
+        "李 李 [Li3] /surname Li/\n明 明 [ming2] /bright/\n說 说 [shuo1] /to speak/\n我 我 [wo3] /I/\n很 很 [hen3] /very/\n"
+        "累 累 [lei4] /tired/\n").encode()))
+    dictionary = Dictionary()
+    for sentence in ("发展中国家", "研究|生命", "李明|说|我|很|累", "中国|研究生"):
+        text = sentence.replace("|", "")
+        assert "|".join(word.text for word in dictionary.words(text, "zh")) == sentence
+    name = dictionary.words("李明说", "zh")[0]
+    assert (name.reading, name.meaning, dictionary.lookup("李明说", 1, "zh")) == ("Lǐ míng", "", [])
+
+
+def test_a_growing_sentence_looks_up_only_what_is_new(serve, monkeypatch):
+    models.download(serve("ja", japanese_words(*JAPANESE)))
+    dictionary, asked, forms = Dictionary(), [], dictionary_module._forms
+    monkeypatch.setattr(dictionary_module, "_forms", lambda word, language: asked.append(word) or forms(word, language))
+    dictionary.spans("東京都に住む", "ja")
+    asked.clear()
+    assert len(dictionary.spans("東京都に住むか", "ja")) == 4
+    assert asked and all(word.endswith("か") for word in asked)
+    asked.clear()
+    dictionary.spans("東京都に住むか", "ja")
+    assert not asked
+
+
+def test_words_of_languages_with_spaces(serve):
+    models.download(serve("de", wiktionary([
+        ("Haus", "n", ["house; home"], 1), ("Mitglied", "n", ["member"], 0), ("Feuer", "n", ["fire"], 0),
+        ("Schwert", "n", ["sword (weapon)"], 0), ("E-Mail", "n", ["e-mail"], 0)], [])))
+    words = Dictionary().words("Haus, Team-Mitglied? Feuerschwert E-Mail", "de")
+    assert [(word.text, word.meaning) for word in words] == [
+        ("Haus", "house"), ("Team", ""), ("Mitglied", "member"), ("Feuerschwert", "sword"), ("E-Mail", "e-mail")]
+    models.download(serve("pt", wiktionary([("fazer", "v", ["to make"], 9), ("lo", "pron", ["him, it"], 0)], [])))
+    assert [(word.text, word.meaning) for word in Dictionary().words("fazê-lo!", "pt")] == [
+        ("fazê", "to make"), ("lo", "him, it")]
+
+
+def window_app(dictionary, spoken, speaks=lambda _: True):
+    qt = window_app.qt = QApplication.instance() or QApplication(["test"])  # kept, or the screens go with it
+    app = SimpleNamespace(dictionary=dictionary, colors=theme.apply(qt, "dark"), history=History(Settings()),
+                          voices=SimpleNamespace(available=speaks, say=lambda *said: spoken.append(said)))
+    app.popup = WordPopup(app)
+    return qt, app
+
+
+def key(popup, which):
+    QTest.keyClick(popup.window.focusWidget(), which)
+
+
+def test_sentence_window_with_the_keyboard(serve):
+    models.download(serve("ja", japanese_words(*JAPANESE)))
+    spoken = []
+    qt, app = window_app(Dictionary(), spoken)
+    popup = app.popup
+    popup.show_word("東京都に住む。", 3, "ja", QPoint(5, 5))
+    qt.processEvents()
+    assert [button.isChecked() for button in popup.buttons] == [False, True, False]
+    assert popup.buttons[0].accessibleName() == "東京都, とうきょうと, Tokyo Metropolis"
+    assert popup.word.text() == "に" and popup.title.isHidden()
+    key(popup, Qt.Key_Right)
+    assert popup.word.text() == "住む" and popup.meanings.toPlainText() == "to live"
+    key(popup, Qt.Key_Right)  # the last word stays
+    key(popup, Qt.Key_Return)
+    popup.hear_sentence.click()
+    assert spoken == [("住む", "ja"), ("東京都に住む。", "ja")]
+    key(popup, Qt.Key_Left)
+    popup.buttons[0].click()
+    assert popup.word.text() == "東京都"
+    key(popup, Qt.Key_Escape)
+    assert not popup.window.isVisible()
+    popup.show_word("東京都に住む。", -1, "ja", QPoint(5, 5))
+    assert popup.chosen is None and popup.meanings.isHidden() and "Click a word" in popup.status.text()
+    key(popup, Qt.Key_Right)
+    assert popup.word.text() == "東京都"
+    popup.window.close()
+    app.history.close()
+
+
+def test_sentence_window_shows_the_earlier_subtitles(serve):
+    models.download(serve("ja", japanese_words(*JAPANESE)))
+    spoken, opened = [], []
+    qt, app = window_app(Dictionary(), spoken)
+    game, other, popup = Source("Game"), Source("Other"), app.popup
+    add = lambda source, original, text: app.history.add(  # noqa: E731
+        source.name, source, Subtitle(source.id, original, text, 1.0))
+    popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles yet."
+    for number in range(20):
+        add(game, f"I live in Tokyo {number}", "東京都に住む。" * (number % 3 + 1))
+        add(other, "Other", "雨が降る")
+    assert len(popup.earlier.rows) >= 1  # the first one came while the window was open
+    popup.window.hide()
+    popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    qt.processEvents()
+    earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
+    assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
+    assert len(earlier.rows) < 20 and not popup.translation.isHidden()
+    for _ in range(9):
+        bar.setValue(bar.maximum())
+    assert len(earlier.rows) == 20  # the rest came while scrolling
+
+    bar.setValue(100)
+    row = next(row for row in earlier.rows if row.y() + row.height() > 100)
+    before = row.mapTo(popup.window, QPoint(0, 0))
+    add(game, "It rains", "雨が降る")
+    add(other, "Other", "雨が降る")
+    assert row.mapTo(popup.window, QPoint(0, 0)) == before and "1 new above" in popup.title.text()
+    assert popup.window.isVisible()
+    bar.setValue(0)
+    assert popup.title.text() == "Earlier subtitles"
+    assert popup.sentence == "東京都に住む。" * 2
+
+    earlier.rows[0].hear.click()
+    assert spoken == [("雨が降る", "ja")]
+    earlier.rows[0].open.click()
+    assert [button.accessibleName().split(",")[0] for button in popup.buttons] == ["雨", "が", "降る"]
+    popup.original.click()
+    assert (popup.sentence, popup.language, popup.original.isChecked()) == ("It rains", "en", True)
+    popup.translation.click()
+    assert popup.sentence == "雨が降る"
+
+    app.window = SimpleNamespace(pages={"Dashboard": 0, HistoryPage: 1}, open_page=opened.append)
+    app.open = lambda: opened.append("window")
+    popup.all_history.click()
+    assert opened == [1, "window"] and not popup.window.isVisible()
+    app.history.close()
+
+
 def test_dictionary_page_and_popup(serve):
-    qt = QApplication.instance() or QApplication(["test"])
     key = serve("ja", japanese())
     spoken = []
-    app = SimpleNamespace(dictionary=Dictionary(), voices=SimpleNamespace(
-        available=lambda lang: lang == "ja", say=lambda sentence, lang: spoken.append((sentence, lang))))
-    app.popup = popup = WordPopup(app)
+    qt, app = window_app(Dictionary(), spoken, lambda language: language == "ja")
+    popup = app.popup
     page = Dictionaries(app)
     assert any('"https://www.edrdg.org/wiki/' in label.text() for label in page.findChildren(QLabel))
     assert page.ready and set(page.rows) == set(models.LANGUAGES)
@@ -635,6 +803,8 @@ def test_dictionary_page_and_popup(serve):
     point = QPoint(bounds.right() - 1, bounds.bottom() - 1)
     popup.show_word("学校", 0, "ja", point)
     assert popup.download.text() == "Download Japanese dictionary"
+    popup.hear_sentence.click()  # needs no dictionary
+    assert spoken.pop() == ("学校", "ja") and popup.sentence_text.text() == "学校"
     popup.download.click()
     assert "Downloading" in popup.status.text()
     for _ in range(200):
@@ -658,15 +828,24 @@ def test_dictionary_page_and_popup(serve):
     page.close()
 
 
+class Fixed:
+    """A dictionary with these entries, where each sentence is one word."""
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def lookup(self, sentence, *_):
+        return self.entries[sentence]
+
+    def words(self, sentence, _):
+        return (Word(sentence, 0, len(sentence)),)
+
+
 def test_popup_stays_on_screen_after_next_match():
-    _qt = QApplication.instance() or QApplication(["test"])
-    theme.apply(_qt, "dark")
     long = tuple(f"meaning number {i} that is quite long and wraps over several lines of the card" for i in range(5))
     entries = {"저는": [Entry("저는", "", ("I",), 0, 2), Entry("저", "", long, 0, 1), Entry("x", "", long[:2], 0, 1)],
                "是": [Entry("是", "shì", long, 0, 1)]}
-    app = SimpleNamespace(dictionary=SimpleNamespace(lookup=lambda sentence, *_: entries[sentence]),
-                          voices=SimpleNamespace(available=lambda _: False))
-    popup = WordPopup(app)
+    popup = window_app(Fixed(entries), [], lambda _: False)[1].popup
     bounds = QGuiApplication.primaryScreen().availableGeometry()
     point = QPoint(bounds.right() - 1, bounds.bottom() - 1)
     popup.show_word("저는", 0, "ko", point)
@@ -683,12 +862,9 @@ def test_popup_stays_on_screen_after_next_match():
 
 
 def test_popup_breaks_a_very_long_word():
-    _qt = QApplication.instance() or QApplication(["test"])
-    theme.apply(_qt, "dark")
     word = "Grundstücksverkehrsgenehmigungszuständigkeitsübertragungsverordnung"
     entries = {word: [Entry(word, "", ("a decree",), 0, len(word))], "Haus": [Entry("Haus", "", ("house",), 0, 4)]}
-    popup = WordPopup(SimpleNamespace(dictionary=SimpleNamespace(lookup=lambda sentence, *_: entries[sentence]),
-                                      voices=SimpleNamespace(available=lambda _: False)))
+    popup = window_app(Fixed(entries), [], lambda _: False)[1].popup
     popup.show_word("Haus", 0, "de", QPoint(20, 20))
     QTest.qWait(20)
     one_line = popup.word.height()

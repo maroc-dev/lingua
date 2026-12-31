@@ -489,7 +489,8 @@ def test_app_listens_for_names_only_with_a_running_source(tmp_path, monkeypatch)
     try:
         assert not now()
         lingua.engine.sessions[source.id] = session = SimpleNamespace(
-            paused=False, stop=lambda: None, pipeline=SimpleNamespace(clear_pending_work=lambda why: None))
+            paused=False, stop=lambda: None, pause=lambda paused: setattr(session, "paused", paused),
+            pipeline=SimpleNamespace(clear_pending_work=lambda why: None))
         lingua.engine.status.emit(source.id, "listening", "")
         assert now() == {PROGRAM.casefold()}
         lingua.set_visible([source], False)

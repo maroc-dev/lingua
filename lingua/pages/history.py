@@ -3,11 +3,13 @@ import time
 from collections import deque
 from itertools import count
 
-from PyQt5.QtCore import QPoint, Qt, QTimer
-from PyQt5.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLine
+from PyQt5.QtCore import QPoint, Qt, QTimer, QUrl
+from PyQt5.QtGui import (QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextImageFormat,
+                         QTextLine)
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
                              QTextBrowser, QVBoxLayout, QWidget)
 
+from lingua import theme
 from lingua.history import MOST
 from lingua.widgets import label
 
@@ -24,7 +26,7 @@ class Lines(QTextBrowser):
         self.document().setDocumentMargin(12)
         self.document().setUndoRedoEnabled(False)
         self.setTextInteractionFlags(self.textInteractionFlags() | Qt.TextSelectableByKeyboard)
-        self.anchorClicked.connect(lambda url: page.copy(int(url.path())))
+        self.anchorClicked.connect(lambda url: (page.copy if url.scheme() == "copy" else page.say)(int(url.path())))
 
     def _word(self, block, index, point):
         state = block.userState()  # 2 × serial + 0 for the translation or 1 for the original, -1 for headers
@@ -84,6 +86,7 @@ class HistoryPage(QWidget):
         self.app = app
         self.drawn, self._order, self._serials = {}, deque(), count()  # serial: line, and serials newest first
         self._newest, self._full, self._colors = None, True, None  # the newest history line looked at
+        self.spoken = set()  # languages with a voice
         self.search = QLineEdit(placeholderText="Search", accessibleName="Search history", clearButtonEnabled=True)
         self.clear = QPushButton("Clear", clicked=self._clear, accessibleName="Clear history")
         head = QHBoxLayout()
@@ -117,7 +120,13 @@ class HistoryPage(QWidget):
         self._status()
 
     def opened(self):
+        if self.spoken != self._voices():
+            self._full = True
         self._update()
+
+    def _voices(self):
+        """The languages with a voice, among those of the lines."""
+        return {code for code in {line.learn for line in self.app.history.lines} if self.app.voices.available(code)}
 
     def _showing(self):
         return self.isVisible() and not self.window().isMinimized()
@@ -172,6 +181,15 @@ class HistoryPage(QWidget):
         bold.setFontWeight(QFont.DemiBold)
         link.setForeground(QColor(colors["action"]))
         link.setAnchor(True)
+        self._speaker = QTextImageFormat()
+        self._speaker.setName("speaker")
+        self._speaker.setWidth(16)
+        self._speaker.setHeight(16)
+        self._speaker.setVerticalAlignment(QTextCharFormat.AlignMiddle)
+        self._speaker.setAnchor(True)
+        self._speaker.setToolTip("Read aloud")
+        self.lines.document().addResource(QTextDocument.ImageResource, QUrl("speaker"),
+                                          theme.line_icon("volume-2", colors["action"], 16))
         self._plain, self._muted, self._bold, self._link = plain, muted, bold, link
 
     def _header(self, cursor, line):
@@ -190,6 +208,10 @@ class HistoryPage(QWidget):
         self._link.setAnchorHref(f"copy:{serial}")
         cursor.insertText("   ", self._plain)
         cursor.insertText("Copy", self._link)
+        if line.translated and line.learn in self.spoken:
+            self._speaker.setAnchorHref(f"say:{serial}")
+            cursor.insertText("   ", self._plain)
+            cursor.insertImage(self._speaker)
         if line.original:
             cursor.insertBlock(QTextBlockFormat())
             cursor.block().setUserState(2 * serial + 1)
@@ -199,13 +221,14 @@ class HistoryPage(QWidget):
     def render(self):
         """Draws everything again: on open, after a search, a theme change or Clear."""
         self._full = False
-        self._formats()
         self.drawn.clear()
         self._order.clear()
         spaced = QTextBlockFormat()
         spaced.setTopMargin(14)
         scrolled, document = self.lines.verticalScrollBar().value(), self.lines.document()
-        document.clear()
+        document.clear()  # also forgets the picture
+        self.spoken = self._voices()
+        self._formats()
         cursor = QTextCursor(document)
         cursor.beginEditBlock()
         before = None
@@ -286,6 +309,10 @@ class HistoryPage(QWidget):
     def copy(self, serial):
         line = self.drawn[serial]
         QApplication.clipboard().setText(f"{line.translated}\n{line.original}" if line.original else line.translated)
+
+    def say(self, serial):
+        line = self.drawn[serial]
+        self.app.voices.say(line.translated, line.learn)
 
     def _clear(self):
         if QMessageBox.question(self, "Lingua", "Clear the whole history?") == QMessageBox.Yes:

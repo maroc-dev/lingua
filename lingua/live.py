@@ -1,0 +1,223 @@
+"""Words while they are being said. One speech model for every source, one stream of sound for each of them."""
+import re
+import threading
+import unicodedata
+from bisect import bisect_left
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+import webrtcvad
+
+from lingua import models
+from lingua.translate import SAID, sentences
+
+RATE = 16000
+BLOCK = RATE // 10
+PAUSE = 7  # blocks without a voice that end a sentence
+BEFORE = 10  # blocks from before the voice, or the first words get lost
+KEPT = 4  # of the pause, for a next sentence that starts at once. More could hold the last word again.
+FLUSH = np.zeros(RATE * 6 // 10, np.float32)  # one step of the model, so the last word comes out
+SILENT = 1.5  # seconds without a word that end a sentence when music hides the pause
+STALE = 20  # seconds without any word after which the model gets a fresh stream
+LONGEST = {"zh": 35, "ja": 40, "ko": 50}  # characters of a sentence that fill about two lines, others 90
+WORD = re.compile(r"\w\w")  # after "J. K." the name can still come
+COMMA = re.compile(r"[,;:，、；：](?!\d)")
+JOINED = re.compile(r"[a-z0-9.]{2}|.[^\w\s]", re.I)
+_LATIN, _HAN = r"A-Za-zªº\u00c0-\u024f\u0300-\u036f\u1e00-\u1eff\uff21-\uff5a", r"\u3005-\u3007\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
+# The model knows 40 languages and now and then writes a letter of another one, mostly Thai in Chinese.
+SCRIPT = {language: re.compile(f"[{_LATIN}{more}]") for language, more in {
+    "zh": _HAN, "ja": _HAN + r"\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f",
+    "ko": _HAN + r"\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3", "ru": r"\u0400-\u052f"}.items()}
+LATIN = re.compile(f"[{_LATIN}]")
+
+
+class LiveSpeech:
+    """Sources take turns with the model, so together they never use more than its two threads."""
+
+    def __init__(self):
+        self._turn, self._model = threading.Lock(), None
+
+    def load(self):
+        with self._turn:
+            if self._model:
+                return
+            if not models.installed("live"):
+                raise FileNotFoundError(f"{models.SPEECH['live'].title} is not downloaded yet.")
+            import sherpa_onnx  # here, because it takes memory that Whisper does not need
+            folder = models.folder("live")
+            encoder, decoder, joiner, tokens = (str(folder / file.name) for file in models.SPEECH["live"].files)
+            self._model = sherpa_onnx.OnlineRecognizer.from_transducer(
+                tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner, num_threads=2,
+                decoding_method="greedy_search")
+
+    def stream(self, language):
+        stream = self._model.create_stream()
+        stream.set_option("language", language)
+        return stream
+
+    def hear(self, stream, sound):
+        """[(piece of text, second in the stream)] of everything said in the stream, or None if nothing was calculated."""
+        stream.accept_waveform(RATE, sound)
+        news = False
+        while self._model.is_ready(stream):
+            with self._turn:
+                self._model.decode_stream(stream)
+            news = True
+        if news:
+            result = self._model.get_result_all(stream)
+            return list(zip(result.tokens, result.timestamps))
+
+
+@dataclass(frozen=True)
+class Line:
+    """A sentence so far. Times are time.monotonic()."""
+    number: int
+    text: str
+    began: float
+    ended: float
+    final: bool
+
+
+def own_script(text, language):
+    """The text without letters that cannot belong to the language."""
+    own = SCRIPT.get(language, LATIN)
+    return "".join(char for char in text if unicodedata.category(char)[0] not in "LM" or own.match(char))
+
+
+def whole_words(text, language):
+    """The text without a last word that may still grow."""
+    if language in ("zh", "ja"):
+        return re.sub(r"[a-z0-9.,]+$", "", text, flags=re.I)
+    return text[:text.rfind(" ") + 1]
+
+
+def cut(text, language, times, over=False):
+    """Where the first sentence of the text ends, 0 while it goes on. times: when each character was said."""
+    whole = text if over else whole_words(text, language)
+    first, *more = sentences(whole, language) or [""]
+    if more and (over or WORD.search(whole, whole.index(first) + len(first))):
+        return whole.index(first) + len(first)
+    longest = LONGEST.get(language, 90)
+    if len(whole.strip()) <= longest:
+        return 0
+    early = longest * 2 // 5
+    commas = [match.end() for match in COMMA.finditer(whole, early) if whole[match.end():].strip()]
+    if commas:
+        return commas[-1]
+    ends = [at for at in range(early, len(whole.rstrip())) if whole[at] == " "
+            or language == "zh" and not JOINED.match(whole, at - 1)
+            # Japanese words mostly end in hiragana, and the next one starts with something else.
+            or language == "ja" and re.match(r"[\u3040-\u309f][^\u3040-\u309f\W]", whole[at - 1:at + 1])]
+    # The longest breath is the best place left.
+    return max(ends, key=lambda at: times[min(at + 1, len(times) - 1)] - times[at - 1], default=0)
+
+
+class Listener:
+    """Finds the voice and the sentences in the sound of one source. say(Line) gets every change."""
+
+    def __init__(self, speech, language, numbers, say):
+        self._speech, self._language, self._numbers, self._say = speech, language, numbers, say
+        self._voice = webrtcvad.Vad(2)
+        self.forget()
+
+    def forget(self):
+        """Drops everything heard so far."""
+        self._rest = np.zeros(0, np.float32)
+        self._recent = deque(maxlen=BEFORE)  # (sound, arrival)
+        self._peak = 0.0  # how loud it was lately
+        self._voices = deque([False] * PAUSE, maxlen=PAUSE)
+        self._stream = None
+
+    def hear(self, sound, arrived):
+        """Any amount of new sound as float32 at 16 kHz, and the time.monotonic() at which its end arrived."""
+        self._rest = np.concatenate([self._rest, sound])
+        while len(self._rest) >= BLOCK:
+            block, self._rest = self._rest[:BLOCK], self._rest[BLOCK:]
+            self._block(block, arrived - len(self._rest) / RATE)
+
+    def pause(self):
+        """No more sound comes for now."""
+        self._finish()
+        self.forget()
+
+    def _block(self, block, arrived):
+        # An app turned down in the Windows mixer is too quiet for the voice detector. The model hears much quieter sound
+        # and writes best what is left as it was, so it gets a lift only when it would hear nothing.
+        self._peak = max(float(np.abs(block).max()), self._peak * 0.98, 1e-6)
+        pcm = (np.clip(block * min(30, max(1, 0.3 / self._peak)), -1, 1) * 32767).astype("<i2").tobytes()
+        block = block * min(30, max(1, 0.01 / self._peak))
+        self._voices.append(sum(self._voice.is_speech(pcm[at:at + 640], RATE) for at in range(0, len(pcm), 640)) >= 2)
+        self._recent.append((block, arrived))
+        if not self._stream:
+            if sum(list(self._voices)[-3:]) >= 2:
+                self._begin()
+            return
+        self._feed(block, arrived)
+        if not any(self._voices):
+            self._finish()
+            self._recent = deque(list(self._recent)[-KEPT:], maxlen=BEFORE)
+        elif self._length - self._heard > (SILENT if self._text else STALE):
+            self._finish(flush=False)  # nothing was said in the second that the next stream hears again
+            self._begin()
+
+    def _begin(self):
+        self._stream, self._text, self._times = self._speech.stream(self._language), "", []
+        self._length = self._heard = 0.0  # seconds in the stream, and of its last word
+        self._clock = deque(maxlen=1200)  # (second in the stream, arrival) of the last two minutes
+        self._done, self._line = 0, None  # characters in finished sentences, and the one going on
+        missing = BEFORE - len(self._recent)
+        if missing:
+            self._feed(np.zeros(BLOCK * missing, np.float32), self._recent[0][1] - 0.1)
+        for block, arrived in list(self._recent):
+            self._feed(block, arrived)
+
+    def _feed(self, sound, arrived):
+        self._length += len(sound) / RATE
+        self._clock.append((self._length, arrived))
+        self._take(self._speech.hear(self._stream, sound))
+
+    def _finish(self, flush=True):
+        if self._stream:
+            if flush:
+                self._take(self._speech.hear(self._stream, FLUSH))
+            self._cut(over=True)
+            self._show(self._text[self._done:], True)
+            self._stream = None
+
+    def _take(self, heard):
+        if not heard:
+            return
+        heard = [(own_script(piece, self._language), second) for piece, second in heard]
+        text = "".join(piece for piece, _ in heard)
+        if text == self._text:
+            return
+        self._text, self._heard = text, heard[-1][1]
+        self._times = [second for piece, second in heard for _ in piece]
+        self._cut()
+        # "Go. N" is not cut before the next word is whole, but that word never shows in this sentence.
+        self._show((sentences(text[self._done:], self._language) or [""])[0], False)
+
+    def _cut(self, over=False):
+        while end := cut(self._text[self._done:], self._language, self._times[self._done:], over):
+            self._show(self._text[self._done:self._done + end], True)
+            self._done += end
+
+    def _show(self, text, final):
+        said = text.strip()
+        if not SAID.search(said):
+            return
+        start = text.index(said) + self._done
+        line = self._line
+        if not line or said != line.text or final:
+            new = Line(line.number if line else next(self._numbers), said,
+                       line.began if line else self._moment(self._times[start]),
+                       self._moment(self._times[start + len(said) - 1]), final)
+            self._line = None if final else new
+            self._say(new)
+
+    def _moment(self, second):
+        """When something in the stream was heard."""
+        at = min(bisect_left(self._clock, (second,)), len(self._clock) - 1)
+        length, arrived = self._clock[at]
+        return arrived - max(0.0, length - second)

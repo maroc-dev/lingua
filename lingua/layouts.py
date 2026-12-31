@@ -15,11 +15,11 @@ from lingua.settings import LONGEST_NAME, Look, Place, Profile
 GAP = 8
 # kind: (look changes, (x, lowest y, width, height, step up for each further source))
 KINDS = {
-    "gaming": ({"font_size": 18, "lines": 1, "background_opacity": 0.7, "seconds": 5.0, "align": "center"},
-               (0.32, 0.88, 0.36, 0.10, 0.12)),
-    "cinema": ({"font_size": 34, "lines": 2, "show_original": False, "align": "center"}, (0.15, 0.80, 0.70, 0.16, 0.18)),
-    "communication": ({"font_size": 20, "lines": 2, "seconds": 10.0, "align": "left"}, (0.70, 0.78, 0.28, 0.16, 0.18)),
-    "custom": ({}, (0.33, 0.87, 0.34, 0.11, 0.13)),
+    "gaming": ({"font_size": 18, "background_opacity": 0.7, "seconds": 5.0, "align": "center"},
+               (0.32, 0.81, 0.36, 0.17, 0.18)),
+    "cinema": ({"font_size": 34, "show_original": False, "align": "center"}, (0.15, 0.80, 0.70, 0.16, 0.18)),
+    "communication": ({"font_size": 20, "seconds": 10.0, "align": "left"}, (0.70, 0.79, 0.28, 0.19, 0.2)),
+    "custom": ({}, (0.33, 0.78, 0.34, 0.2, 0.21)),
 }
 
 

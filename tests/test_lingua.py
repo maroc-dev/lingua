@@ -372,6 +372,25 @@ def test_big_text_gets_a_bigger_box(qt):
     assert box.height() > before.height() and box.geometry().bottom() <= before.bottom()
 
 
+def test_the_live_model_brings_room_for_a_second_sentence(qt, monkeypatch):
+    monkeypatch.setattr(app.Engine, "use_speech_model", lambda *_: None)
+    small = settings.Place("", 0.33, 0.87, 0.34, 0.11)
+    settings.save(settings.Settings(ready=True, speech_model="base", sources=[
+        settings.Source("Game", look=settings.Look(lines=lines), place=small) for lines in (1, 3)]))
+    lingua = app.App(qt)
+    boxes = [lingua.overlays[source.id] for source in lingua.settings.sources]
+    before = [box.height() for box in boxes]
+    lingua.use_speech_model("small")
+    assert [box.height() for box in boxes] == before
+    lingua.use_speech_model("live")
+    assert [source.look.lines for source in lingua.settings.sources] == [2, 3]
+    assert all(box.height() > height for box, height in zip(boxes, before))
+    assert not boxes[0].geometry().intersects(boxes[1].geometry())
+    lingua.settings.sources[0].look.lines = 1
+    lingua.use_speech_model("live")
+    assert lingua.settings.sources[0].look.lines == 1  # the user's own choice stays
+
+
 def test_dashboard_shows_what_a_source_is_doing(qt):
     fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
                            colors=theme.THEMES["dark"], engine=SimpleNamespace(sessions={}),

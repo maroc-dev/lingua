@@ -38,6 +38,9 @@ QPushButton#main:focus {{ border-color: {text}; }}
 QPushButton#main:disabled {{ background: {track}; color: {muted}; }}
 QPushButton#nav {{ background: transparent; color: {text}; text-align: left; padding: 9px 10px; }}
 QPushButton#nav:checked {{ background: {raised}; }}
+QPushButton#word {{ background: transparent; padding: 0; }}
+QPushButton#word:checked {{ background: {raised}; }}
+QPushButton#word:hover, QPushButton#word:focus {{ border-color: {accents[0]}; }}
 QPushButton#gear {{ background: transparent; padding: 4px; }}
 QPushButton#gear::menu-indicator {{ image: none; width: 0; }}
 QComboBox, QLineEdit {{ background: {card}; color: {text}; border: 1px solid {track}; border-radius: 9px; padding: 9px 12px; }}

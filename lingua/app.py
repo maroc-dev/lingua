@@ -206,6 +206,10 @@ class App(QObject):
     edit_source = _edit
 
     def use_speech_model(self, key):
+        if key == "live" and self.settings.speech_model != key:
+            for look in self._looks():  # one was enough before, see Look.lines
+                look.lines = max(2, look.lines)
+            self._make_room()
         self.settings.speech_model = key
         self.save()
         self.engine.use_speech_model(key)
@@ -222,11 +226,18 @@ class App(QObject):
 
     def change_look(self, field, value):
         """One look for every source, applied while the slider moves."""
-        for look in (self.settings.look, *(source.look for source in self.settings.sources)):
+        for look in self._looks():
             setattr(look, field, value)
+        self._make_room()
+        self.save_soon()
+
+    def _looks(self):
+        return self.settings.look, *(source.look for source in self.settings.sources)
+
+    def _make_room(self):
         placed = []
         for overlay in sorted(self.overlays.values(), key=lambda item: -item.geometry().bottom()):
-            overlay.grow()
+            overlay.grow(len(self.overlays))
             for lower in placed:  # bigger text makes taller boxes, so push the ones above further up
                 if overlay.geometry().intersects(lower) and not overlay.source.locked:
                     overlay.make_room(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
@@ -234,7 +245,6 @@ class App(QObject):
                 self.layouts.uncover(overlay, placed)  # at the top of the screen there is no further up
             placed.append(overlay.geometry())
             overlay.update()
-        self.save_soon()
 
     def remove_source(self, source):
         self.engine.stop(source.id)

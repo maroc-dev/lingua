@@ -23,7 +23,7 @@ class Look:
     font_size: int = 22
     text_color: str = "#FFFFFF"
     background_opacity: float = 0.85
-    lines: int = 1
+    lines: int = 2  # with one, live words of the next sentence replace a translation nobody has read yet
     seconds: float = 6.0
     show_original: bool = True
     show_reading: bool = False  # furigana or pinyin above the words
@@ -37,9 +37,9 @@ class Place:
     """Fractions of one screen, so a resolution or scaling change keeps the overlay in place."""
     screen: str = ""
     x: float = 0.33
-    y: float = 0.87
+    y: float = 0.78
     width: float = 0.34
-    height: float = 0.11
+    height: float = 0.2
 
 
 @dataclass
@@ -73,7 +73,7 @@ class Profile:
 @dataclass
 class Settings:
     ready: bool = False  # first-run setup finished
-    speech_model: str = "base"
+    speech_model: str = "live"
     theme: str = "dark"
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"

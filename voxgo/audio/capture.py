@@ -463,10 +463,8 @@ class SystemAudioCapture:
         rate = max(1, self.config.sample_rate)
         return .4 <= self._speech_voice_samples / rate < .8
 
-    def process_audio(self) -> Optional[SpeechSegment]:
-        """处理音频队列，检测语音片段"""
-        frames = []
-        captured_at = 0.0
+    def _take_blocks(self):
+        blocks = []
         while not self._audio_queue.empty():
             try:
                 block = self._audio_queue.get_nowait()
@@ -478,10 +476,23 @@ class SystemAudioCapture:
                 # A callback may finish enqueuing after clear_pending_audio drained the queue.
                 if self._discard_before and block_start <= self._discard_before:
                     continue
-                captured_at = stamp
-                frames.append(data)
+                blocks.append((data, stamp))
             except queue.Empty:
                 break
+        return blocks
+
+    def waiting_blocks(self):
+        """[(PCM, time.monotonic() of its arrival)] of all new sound, for a listener that finds the sentences itself."""
+        blocks = self._take_blocks()
+        if blocks:
+            self.last_level_dbfs = calculate_rms_dbfs(np.frombuffer(b"".join(data for data, _ in blocks), dtype=np.int16))
+        return blocks
+
+    def process_audio(self) -> Optional[SpeechSegment]:
+        """处理音频队列，检测语音片段"""
+        blocks = self._take_blocks()
+        frames = [data for data, _ in blocks]
+        captured_at = blocks[-1][1] if blocks else 0.0
 
         if not frames:
             return self._handle_idle_timeout(time.monotonic())

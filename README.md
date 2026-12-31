@@ -19,7 +19,7 @@ Lingua looks for a new version once a day and shows an **Update** button when th
 - **Click without edit mode**, in the same menu, lets you click words at any time. Clicks on the subtitles then no longer reach the app underneath.
 - Japanese and Chinese have a thin line below each word, once their dictionary is downloaded. **Mark words** in the same menu turns it off.
 - `Ctrl+Alt+H` hides or shows the subtitles. Lingua keeps listening while they are hidden.
-- **Languages**: a more accurate speech model, and removing models you no longer need.
+- **Languages**: another speech model, and removing models you no longer need.
 - **Dictionaries**: download one per language. They work offline.
 - **Pronunciation**: reads words aloud with the voices installed in Windows.
 - **Layouts**: Gaming, Cinema, Communication and your own, with a shortcut or an app that switches to them.

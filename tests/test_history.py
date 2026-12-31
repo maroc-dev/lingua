@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from loguru import logger
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QPoint, Qt, QUrl
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
@@ -264,8 +264,10 @@ def test_damaged_rows_are_skipped_and_no_subtitle_reaches_a_log(qt, data):
 
 
 def fake_app(store, chosen, colors="dark", **extra):
-    shown = []
-    return SimpleNamespace(settings=chosen, history=store, colors=theme.THEMES[colors], identities=Identities(),
+    shown, spoken = [], []
+    return SimpleNamespace(spoken=spoken, voices=SimpleNamespace(available=lambda language: language in ("ja", "ko"),
+                                                                 say=lambda *said: spoken.append(said)),
+                           settings=chosen, history=store, colors=theme.THEMES[colors], identities=Identities(),
                            engine=SimpleNamespace(sessions={}), save=lambda: None, shown=shown,
                            popup=SimpleNamespace(show_word=lambda *args: shown.append(args)), **extra)
 
@@ -316,6 +318,33 @@ def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):
     assert page.keep.isChecked() and chosen.save_history
     window.close()
     store.close()
+
+
+def test_each_line_can_be_read_aloud(qt):
+    chosen = settings.Settings(sources=[settings.Source("Game", learn="ja"), settings.Source("Film", learn="zh")])
+    store = history.History(chosen)
+    for source in chosen.sources:
+        said(store, source, 1)
+    app = fake_app(store, chosen)
+    window, page = page_for(app)
+    window.show()
+    links = {fragment.charFormat().anchorHref() for block in blocks(page) for fragment in fragments(block)}
+    game, film = sorted(page.drawn, key=lambda serial: page.drawn[serial].name, reverse=True)
+    assert f"say:{game}" in links and f"say:{film}" not in links  # no voice for Chinese
+    page.lines.anchorClicked.emit(QUrl(f"say:{game}"))
+    assert app.spoken == [("行 1", "ja")]
+    app.voices.available = lambda _: True  # a voice was added in Windows
+    page.opened()
+    assert page.spoken == {"ja", "zh"}
+    window.close()
+    store.close()
+
+
+def fragments(block):
+    part = block.begin()
+    while not part.atEnd():
+        yield part.fragment()
+        part += 1
 
 
 def test_groups_break_when_the_name_changes(qt):
@@ -469,7 +498,7 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     assert page._timer.isActive()
     assert [value.text() for value in page._numbers[0]] == ["4.0s", "4.0s", "5.0s"]
     assert [value.text() for value in page._numbers[1]] == ["–", "–", "–"]
-    assert not page.hint.isHidden() and "Whisper Base in Languages" in page.hint.text()
+    assert not page.hint.isHidden() and f"{models.SPEECH['live'].title} in Languages" in page.hint.text()
     assert "fewer sources" in page.hint.text() and "gear of the source on the Dashboard, then Change" in page.hint.text()
     page.hide()
     assert not page._timer.isActive()
@@ -478,7 +507,7 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
 
 def test_performance_follows_a_changed_source(qt, monkeypatch):
     """Findings 7 and 12: a new session starts afresh, its card shows the new name, and no hint names missing choices."""
-    chosen = settings.Settings(speech_model="base", sources=[settings.Source("Game")])
+    chosen = settings.Settings(speech_model="live", sources=[settings.Source("Game")])
     store, source = history.History(chosen), chosen.sources[0]
     said(store, source, 1, 4.0)
     time.sleep(0.05)  # the Windows clock moves in steps of about 16 ms
@@ -497,6 +526,9 @@ def test_performance_follows_a_changed_source(qt, monkeypatch):
     assert "WebChat" in names and "Game" not in names
     said(store, source, 3, 9.0)
     page.show_numbers()
-    assert page.hint.isHidden()  # Whisper Base is on, one source, one translation model: nothing to suggest
+    assert page.hint.isHidden()  # the fastest is on, one source, one translation model: nothing to suggest
+    monkeypatch.setattr("lingua.pages.performance.time.monotonic", lambda: 7.0)
+    page.show_numbers()
+    page.show_numbers()  # twice in one step of the Windows clock
     page.hide()
     store.close()

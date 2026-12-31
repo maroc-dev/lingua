@@ -11,12 +11,18 @@ removed, and recording everything except Lingua itself was added.
 
 | Model | By | Licence |
 |---|---|---|
+| Nemotron 3.5 ASR Streaming 0.6B, shown as Nemotron Live | [NVIDIA](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), converted to ONNX int8 by csukuangfj2 | [OpenMDW-1.1](https://openmdw.ai/license/1-1/) |
 | Whisper Base, Whisper Small | OpenAI, converted by Systran | MIT |
 | FuguMT | [staka](https://huggingface.co/staka) | CC BY-SA 4.0 |
 | OPUS-MT | Helsinki-NLP, University of Helsinki. Portuguese and German converted to CTranslate2 int8 by sankity | Apache 2.0, Russian to English and English to German CC BY 4.0 |
 | M2M100, M2M100 Large | Meta AI | MIT |
 
-The exact repositories and versions are in `lingua/models.py`.
+The exact repositories and versions are in `lingua/models.py`. OpenMDW-1.1 allows any use and sets no terms for the
+subtitles made with the model. Whoever passes the model on must include a copy of that license and all copyright and
+origin notices, and whoever sues over patents or copyright in the model loses the right to use it.
+
+**Live speech.** The installer includes [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4, Apache License 2.0, with
+[ONNX Runtime](https://github.com/microsoft/onnxruntime), MIT License, which run Nemotron Live.
 
 **Dictionaries.** Not included. Lingua downloads the ones you choose and turns them into a search file on your PC, keeping
 the words, readings and meanings:
