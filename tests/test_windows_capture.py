@@ -79,7 +79,8 @@ def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch, m
     assert sum(item.final for item in shown) >= 3, set(states)
     print(f"words after {[round(item.delay, 2) for item in shown if not item.final]} s: {[item.original for item in shown]}")
     assert any(not item.final for item in shown)
-    assert "cabbage" in " ".join(item.original for item in shown).lower()
+    said = " ".join(item.original for item in shown).lower()  # TinyASR writes every seventh "cabbage juice" as "cab is juice"
+    assert "juice" in said and "color" in said
     if model == "tiny":
         return
     loaded = [Path(item.path) for item in psutil.Process().memory_maps() if Path(item.path).name.lower() == "onnxruntime.dll"]
