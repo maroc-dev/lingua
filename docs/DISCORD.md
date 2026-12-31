@@ -1,33 +1,45 @@
 # Discord speaker names
 
-Lingua can put a name and avatar beside subtitles from the official Discord desktop app. Turn on speaker names for the
-Discord source and connect Discord in Lingua Settings. If Lingua cannot identify one speaker confidently, the subtitle
-appears without a name.
+Lingua can put a name and avatar beside subtitles from the official Discord desktop app. If Lingua cannot identify one
+speaker confidently, the subtitle appears without a name.
 
-## Set up
+## Connect
 
-Until Discord approves Lingua, use a free Discord application that you own. Discord limits unapproved RPC apps to
-development users, with up to 50 permitted testers. Use your application with the Discord account that owns it, or an
-account on its tester list. [Discord RPC restrictions](https://docs.discord.com/developers/topics/rpc#restrictions)
+1. Open the official Discord desktop app and sign in.
+2. In Lingua, open **Settings** and choose **Connect**.
+3. Approve the voice access request in Discord.
+
+Until Discord approves Lingua, this works only for the owner of Lingua's Discord application and up to 50 invited testers.
+[Discord RPC restrictions](https://docs.discord.com/developers/topics/rpc#restrictions)
+Everybody else can use an application of their own. If Discord gives no permission, Lingua says so and opens that part.
+Discord does not say whether you chose Cancel or your account is not invited, so Lingua names both ways on. The words
+in brackets are Discord's own error code.
+
+## Use your own ID
+
+A Lingua you build yourself has no built-in ID, so it always needs this.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and choose **New Application**.
-2. In **OAuth2**, turn on **Public Client** and save. This lets Lingua renew authorization on your PC.
-3. Copy the **Application ID** from **General Information**. Open the official Discord desktop app and sign in.
-4. In Lingua, paste the ID in **Settings**, choose **Connect**, then approve the voice access request in Discord.
+2. In **OAuth2**, turn on **Public Client**, add `http://localhost` under **Redirects** and save. Discord wants an
+   address there, but nothing is opened: the answer comes through the local connection.
+3. Copy the **Application ID** from **General Information**.
+4. In Lingua's **Settings**, choose **Use my own ID** if you see it, paste the ID, choose **Connect** and approve in Discord.
 
-If Discord declines access, check the account, Application ID and Public Client setting, then try **Connect** again.
-Discord controls which apps and accounts can use local voice RPC.
-[Discord OAuth2](https://docs.discord.com/developers/topics/oauth2)
+Use the Discord account that owns the application, or one on its tester list. Your own ID wins over the built-in one.
+**Disconnect** first to change between them. If Discord declines access, check the account, Application ID and Public Client
+and redirect settings, then try **Connect** again. [Discord OAuth2](https://docs.discord.com/developers/topics/oauth2)
 
 ## What Lingua keeps
 
-- Your application ID in Lingua settings.
+- Your own application ID in Lingua's settings, if you typed one.
 - An access token and renewal token encrypted for your Windows user in Lingua's data folder. Lingua refreshes them as
-  needed. **Disconnect** removes the saved tokens and stops the connection. While enabled, Lingua reconnects after a
-  restart with a pause between attempts.
+  needed. While connected, Lingua reconnects after a restart with a pause between attempts.
 - Names and voice activity in memory while the channel is current. Lingua keeps up to 60 seconds of speech history.
-- Small, checked 64-pixel PNG avatars in the Lingua data folder's `avatars` cache. The cache uses Discord avatar hashes.
+  Names also go into the subtitle history, which is saved only if you turn on **Keep history on this PC**.
+- Small, checked 64-pixel PNG avatars in the `avatars` folder of Lingua's data folder, named after Discord's avatar hashes.
   Avatars are requested from Discord's CDN when a participant speaks and a hash is available.
+
+**Disconnect** stops the connection and deletes the saved tokens and avatars. See also [Privacy](../PRIVACY.md).
 
 ## When a name is missing
 
@@ -40,3 +52,16 @@ speaking when Lingua connected may have no name until Discord sends their next s
 Browser Discord does not provide the desktop IPC connection. Modified clients are unsupported because their local
 voice events and authorization behavior cannot be relied on. Start the official desktop app and capture it as a
 dedicated Discord source.
+
+## For the maintainer
+
+Discord's Developer Terms do not allow credentials in open source projects, so Lingua's application ID is not in the code.
+The build takes it from a repository secret and puts it into the installer.
+
+1. Create the application in the [Discord Developer Portal](https://discord.com/developers/applications).
+2. In **OAuth2**, turn on **Public Client**, add `http://localhost` under **Redirects** and save. Lingua never needs the
+   client secret.
+3. In **General Information**, set the privacy policy link to `https://github.com/maroc-dev/lingua/blob/main/PRIVACY.md`.
+4. Invite testers in the application's tester list. Discord allows 50 until it approves the application.
+5. On GitHub, open the repository's **Settings**, **Secrets and variables**, **Actions**, and save the Application ID as the
+   secret `DISCORD_APP_ID`. The next build uses it. Without the secret the installer has no ID, and a wrong value stops the build.

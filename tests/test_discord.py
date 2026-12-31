@@ -163,6 +163,16 @@ def forbid_network(monkeypatch):
     monkeypatch.setattr(discord.aiohttp.ClientSession, "post", blocked)
 
 
+@pytest.fixture(autouse=True)
+def built_in(monkeypatch, tmp_path):
+    """Where a build puts Lingua's own ID. Missing until a test writes it."""
+    file = tmp_path / "discord-app-id.txt"
+    monkeypatch.setattr(discord, "BUILT_IN", file)
+    discord.built_in_id.cache_clear()
+    yield file
+    discord.built_in_id.cache_clear()
+
+
 def fake_oauth(monkeypatch, *, renew_after=3600):
     requests = []
 
@@ -171,7 +181,8 @@ def fake_oauth(monkeypatch, *, renew_after=3600):
         requests.append(form)
         now = time.time()
         if form["grant_type"] == "authorization_code":
-            assert form.keys() == {"grant_type", "code", "code_verifier"}
+            assert form.keys() == {"grant_type", "code", "code_verifier", "redirect_uri"}
+            assert form["redirect_uri"] == "http://localhost"  # what the Developer Portal guide tells people to add
             assert form["code"] == "local-test-code"
             return discord._Token("access-first", "refresh-first", now + 3600, now + renew_after)
         assert form == {"grant_type": "refresh_token", "refresh_token": "refresh-first"}
@@ -198,7 +209,7 @@ def test_off_until_explicit_connection_and_denial(transport):
             assert server.connections == 0
             client.connect()
             try:
-                await until(lambda: "approval did not finish" in client.state()[0])
+                await until(lambda: "Discord did not give permission" in client.state()[0])
                 assert len(server.approvals) == 1
                 assert "foreign-message" not in client.state()[0]
                 assert not server.authentications
@@ -206,6 +217,109 @@ def test_off_until_explicit_connection_and_denial(transport):
                 await close(client)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("content", [b"", b"0", b"12a", b"\xff\xfe1", b"101\n102", b"9" * 21, None])
+def test_missing_or_damaged_built_in_id_means_none(built_in, content):
+    if content is not None:
+        built_in.write_bytes(content)
+    assert discord.built_in_id() == ""
+
+
+def test_built_in_id_connects_and_own_id_wins(transport, monkeypatch, built_in):
+    built_in.write_text(APP + "\n")
+    fake_oauth(monkeypatch)
+    assert discord.Discord(Settings(discord_client_id="102"))._client_id() == "102"
+
+    async def scenario():
+        async with running(FakeDiscord(), transport):  # the fake accepts only APP
+            client = discord.Discord(Settings())
+            await until(lambda: not client.state()[1])
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == "Connected to Discord voice.")
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+def test_refused_built_in_id_explains_itself(transport, built_in):
+    built_in.write_text(APP)
+
+    async def scenario():
+        async with running(FakeDiscord(deny=True), transport):
+            client = discord.Discord(Settings())
+            await until(lambda: not client.state()[1])
+            client.connect()
+            await until(lambda: not client.state()[1])
+            assert client.state() == (f"{discord._NOT_INVITED} (Discord: 4008)", False, False, True)
+
+    asyncio.run(scenario())
+
+
+def test_refusal_shows_only_discords_fixed_words():
+    message = 'OAuth2 Error: invalid_request: Missing "redirect_uri" in request from Some Person, token abc.'
+    assert discord._reason(5000, message) == "5000 invalid_request redirect_uri"
+    assert discord._reason(400, '{"error": "invalid_client"}') == "400 invalid_client"
+    assert discord._reason(5000, None) == "5000"
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_refused_token_request(status):
+    from types import SimpleNamespace
+
+    http = SimpleNamespace(post=lambda *args, **kwargs: Response(b"foreign-message", status=status))
+    for grant, denied in (("authorization_code", True), ("refresh_token", False)):
+        with pytest.raises(discord._UserAction) as error:
+            asyncio.run(discord._token_request(http, APP, grant_type=grant))
+        assert isinstance(error.value, discord._Denied) is denied
+        assert "foreign" not in str(error.value)
+
+
+def test_disconnect_deletes_only_linguas_pictures(transport, monkeypatch, tmp_path):
+    from lingua.overlay import _avatar
+
+    fake_oauth(monkeypatch)
+    folder = tmp_path / "data" / "avatars"
+    folder.mkdir(parents=True)
+    ours = [folder / name for name in ("a" * 32 + ".png", "a_" + "b" * 32 + ".png", "c" * 32 + ".tmp")]
+    other = [folder / name for name in ("holiday.png", "d" * 32 + ".txt", "e" * 31 + ".png")]
+    for file in ours + other:
+        file.write_bytes(b"x")
+    (folder / ("f" * 32 + ".png")).mkdir()
+    other.append(folder / ("f" * 32 + ".png"))
+    if sys.platform != "win32":  # links need a special right there
+        (folder / ("1" * 32 + ".png")).symlink_to(other[0])
+        other.append(folder / ("1" * 32 + ".png"))
+
+    async def scenario():
+        async with running(FakeDiscord(), transport):
+            client = discord.Discord(Settings(discord_client_id=APP))
+            await until(lambda: not client.state()[1])
+            client.connect()
+            await until(lambda: client.state()[0] == "Connected to Discord voice.")
+            client._attempted.add("a" * 32)
+            await close(client)
+            assert client.state()[0] == "Discord is off." and not client._attempted
+
+    asyncio.run(scenario())
+    assert sorted(folder.iterdir()) == sorted(other)
+    from PyQt5.QtWidgets import QApplication
+    qt = QApplication.instance() or QApplication([])
+    assert qt and _avatar(str(ours[0]), 24).isNull()  # the overlay then draws the first letter
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Links need a special right on Windows")
+def test_disconnect_never_follows_a_linked_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path / "data"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "data").mkdir()
+    picture = elsewhere / ("a" * 32 + ".png")
+    picture.write_bytes(b"x")
+    (tmp_path / "data" / "avatars").symlink_to(elsewhere)
+    assert discord._forget_files() and picture.exists()
 
 
 def test_approval_refresh_and_reconnect(transport, monkeypatch):
@@ -342,13 +456,14 @@ def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_fram
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Needs Windows user DPAPI")
-def test_windows_token_storage_and_automatic_reconnect(transport, monkeypatch):
+def test_windows_token_storage_and_automatic_reconnect(transport, monkeypatch, built_in):
     requests = fake_oauth(monkeypatch)
 
     async def scenario():
         server = FakeDiscord()
         async with running(server, transport):
-            config = Settings(discord_client_id=APP)
+            built_in.write_text(APP)
+            config = Settings()
             client = discord.Discord(config)
             await until(lambda: not client.state()[1])
             client.connect()
@@ -360,6 +475,10 @@ def test_windows_token_storage_and_automatic_reconnect(transport, monkeypatch):
                 client.close()
                 await until(lambda: not client.state()[1])
                 assert discord._token_path().exists()
+                connections = server.connections
+                client = discord.Discord(Settings(discord_client_id="102"))  # an own ID never uses that sign-in
+                await until(lambda: not client.state()[1])
+                assert server.connections == connections
                 client = discord.Discord(config)
                 await until(lambda: client.state()[0] == "Connected to Discord voice.")
                 assert server.authentications == ["access-first", "access-first"]
@@ -482,6 +601,44 @@ def test_discord_card_has_keyboard_controls(monkeypatch):
         assert card.action.isEnabled()
         card.client_id.returnPressed.emit()
         assert requests == [APP]
+    finally:
+        card.deleteLater()
+        qt.processEvents()
+
+
+def test_card_with_built_in_id(monkeypatch, built_in):
+    from types import SimpleNamespace
+
+    from PyQt5.QtWidgets import QApplication
+
+    from lingua.discord_card import DiscordCard
+
+    qt = QApplication.instance() or QApplication([])
+    built_in.write_text(APP)
+    settings = Settings()
+    client = discord.Discord(settings)
+    requests = []
+    monkeypatch.setattr(client, "connect", lambda: requests.append(settings.discord_client_id))
+    app = SimpleNamespace(settings=settings, discord=client, save_soon=lambda: None)
+    card = DiscordCard(app)
+    try:
+        assert card.client_id.isHidden() and card.guide.isHidden() and not card.note.isHidden()
+        card.action.click()
+        card.choice.click()
+        assert not card.client_id.isHidden() and not card.guide.isHidden()
+        card.client_id.setText("0")
+        assert not card.action.isEnabled()
+        card.client_id.setText("102")
+        card.action.click()
+        assert requests == ["", "102"]
+        assert not DiscordCard(app).client_id.isHidden()  # a saved own ID shows
+        card.choice.click()
+        assert card.client_id.isHidden() and card.client_id.text() == ""
+        card.action.click()
+        assert requests == ["", "102", ""]
+        client._denied = True
+        client.changed.emit()
+        assert not card.client_id.isHidden() and card.action.isEnabled()  # and Connect tries Lingua's ID again
     finally:
         card.deleteLater()
         qt.processEvents()

@@ -3,6 +3,7 @@ __pycache__/
 .ruff_cache/
 .venv/
 .models/
+lingua/assets/discord-app-id.txt
 build/
 dist/
 .swarm/

@@ -1,0 +1,42 @@
+# Privacy
+
+Lingua works on your PC. There is no Lingua server, no Lingua account and no tracking, so nobody but you gets what it keeps.
+
+## What Lingua keeps on your PC
+
+These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypted.
+
+- **Settings**: your sources with their app paths, languages, looks, layouts, and your own Discord application ID if you typed one.
+- **History**: subtitles are forgotten when you quit. Saving is off by default. If you turn on **Keep history on this PC**,
+  the last 2,000 subtitles are saved in a plain file, with the time, the app and the names of Discord speakers.
+- **Discord sign-in**: encrypted for your Windows user.
+- **Discord pictures**: small profile pictures of people who spoke.
+- **Icons** of your apps and of video websites, downloaded models and dictionaries, and the time of the last update check.
+- **Logs** for finding errors. They can name your apps, but hold no subtitles.
+
+Sound is turned into text on your PC and is not saved. Lingua reads browser window titles to recognize a video website,
+and does not save them.
+
+## What goes over the internet
+
+- **Hugging Face and GitHub**, when you download a model or a dictionary.
+- **GitHub**, at most once a day, to look for a new version, and when you press **Update**.
+- **A video website** such as YouTube, for its icon, when a source plays it and the icon is not on your PC yet.
+- **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak.
+
+Each of them sees your IP address, as with every connection. Your sound, subtitles and history are never sent.
+
+## What Lingua reads from Discord
+
+Only if you connect it, and only to show who is speaking: your user ID, the voice channel you are in, who is in it with their
+names and pictures, and when they speak. Lingua asks for no messages. Names stay in memory, except in saved history.
+
+## How to delete it
+
+- **History**: **Clear** on the History page. Turning off **Keep history on this PC** deletes the saved file.
+- **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, remove Lingua in Discord under
+  **User Settings**, **Authorized Apps**.
+- **Models and dictionaries**: **Remove** on the Languages and Dictionaries pages. Uninstalling removes them all.
+- **Everything else**: quit Lingua and delete the folder `%LOCALAPPDATA%\Lingua`.
+
+Questions: [open an issue on GitHub](https://github.com/maroc-dev/lingua/issues). Issues are public.

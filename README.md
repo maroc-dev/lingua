@@ -21,7 +21,7 @@ Lingua looks for a new version once a day and shows an **Update** button when th
 - **Layouts**: Gaming, Cinema, Communication and your own, with a shortcut or an app that switches to them.
 - **History**: earlier subtitles. They are forgotten when you quit, unless you turn on **Keep history on this PC**.
 - **Performance**: what Lingua costs. [Measurements of the overlays](docs/PERFORMANCE.md).
-- **Settings**: text size, background, theme, shortcuts and Discord names.
+- **Settings**: text size, background, theme, shortcuts and Discord names. Press **Connect** and approve in Discord to see who is speaking. [More about Discord names](docs/DISCORD.md).
 
 Games must run in windowed or borderless mode. Exclusive full screen hides every overlay, and Lingua never hooks into a game.
 
@@ -33,6 +33,8 @@ Your audio, subtitles and history never leave your PC. Lingua only connects to:
 - GitHub, once a day, to look for a new version, and when you press **Update**.
 - A video website such as YouTube, once, for its icon when a source plays it.
 - Discord, only if you connect it under **Settings**: for your permission and the pictures of the people who speak.
+
+[Privacy](PRIVACY.md) says what Lingua keeps on your PC and how to delete it.
 
 ## Develop
 Python 3.12:

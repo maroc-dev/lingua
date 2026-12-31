@@ -27,6 +27,23 @@ jobs:
       - name: Measure what overlays cost
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[measure]') }}
         run: python tools/measure_overlays.py
+      # Discord forbids application IDs in public code. Without the secret the installer has none.
+      - name: Add Lingua's Discord application ID
+        if: ${{ !cancelled() }}
+        shell: python
+        env:
+          DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
+        run: |
+          import os, sys
+          sys.path.insert(0, os.getcwd())
+          from lingua.discord import BUILT_IN, valid_client_id
+          value = os.environ["DISCORD_APP_ID"].strip()
+          if value and not valid_client_id(value):
+              print("::error::The secret DISCORD_APP_ID is not a Discord application ID. It must be only digits.")
+              sys.exit(1)
+          if value:
+              BUILT_IN.write_text(value, encoding="ascii")
+          print("The installer gets Lingua's ID." if value else "No DISCORD_APP_ID secret, so the installer has no ID.")
       # A failed test does not stop the installer check, so one run shows everything. The run still fails.
       - run: pyinstaller --noconfirm installer/lingua.spec
         if: ${{ !cancelled() }}
@@ -37,6 +54,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" installer\Lingua.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "Installer: {0:N0} MB" -f ((Get-Item dist\Lingua-Setup.exe).Length / 1MB)
+          "Lingua's Discord ID is inside: {0}" -f (Test-Path dist\Lingua\_internal\lingua\assets\discord-app-id.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Lingua-Setup

@@ -14,23 +14,32 @@ import time
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import lru_cache
 
 import aiohttp
 from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtGui import QImage
 
-from lingua.paths import data_dir
+from lingua.paths import asset, data_dir
 
 _HEADER = struct.Struct("<II")
 _MAX_FRAME = 1024 * 1024
 _MAX_AVATAR = 64 * 1024
 _SCOPE = "rpc.voice.read"
+# Discord only gives a sign-in to an application with this address under Redirects, and wants it named when the code is
+# exchanged. Nothing is ever opened there: the code comes through the local connection.
+_REDIRECT = "http://localhost"
 _RETRY = 1
 _HISTORY = 60
 _NOISE = 0.2
 _SKEW = 0.12
 _CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
                    "SPEAKING_START", "SPEAKING_STOP")
+_AVATAR = r"(?:a_)?[a-f0-9]{32}"
+BUILT_IN = asset("discord-app-id.txt")  # written by the build, because Discord forbids IDs in public code
+# Discord does not document how a cancelled approval differs from an account it does not let in, so this fits both.
+_NOT_INVITED = ("Discord did not give permission. Until Discord approves Lingua, only invited people can connect this "
+                "way, but your own ID works too.")
 
 
 @dataclass(frozen=True)
@@ -53,16 +62,40 @@ class _ProtocolError(Exception):
 
 
 class _Refused(Exception):
-    pass
+    """Discord said no. The text is its reason, see _reason."""
 
 
 class _UserAction(Exception):
     """Only fixed, local messages may reach the UI."""
 
 
+class _Denied(_UserAction):
+    """Discord does not let this account use this application."""
+
+    def __init__(self, message, reason):
+        super().__init__(f"{message} (Discord: {reason})")
+        self.reason = str(reason)
+
+
 def valid_client_id(value):
     return (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None
             and int(value) < 2**64)
+
+
+@lru_cache(maxsize=None)
+def built_in_id():
+    """Lingua's own application ID, or "" when this build has none."""
+    try:
+        value = BUILT_IN.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return ""
+    return value if valid_client_id(value) else ""
+
+
+def _reason(code, text):
+    """Discord's error code and the fixed OAuth words in its message, never the message itself."""
+    words = re.findall(r"access_denied|redirect_uri|(?:invalid|unauthorized|unsupported)_[a-z_]{1,30}", str(text))
+    return " ".join(dict.fromkeys([str(code), *words]))
 
 
 def _object(value):
@@ -131,7 +164,7 @@ class _RPC:
                     if type(code) is not int:
                         raise _ProtocolError
                     if code == 4000:
-                        raise _UserAction("Discord rejected the application ID. Check it and connect again.")
+                        raise _Denied("Discord rejected the application ID. Check it and connect again.", code)
                     if code == 4003:
                         raise _UserAction("Discord revoked the connection. Connect again.")
                 raise EOFError
@@ -169,9 +202,10 @@ class _RPC:
                 if response["cmd"] != cmd:
                     raise _ProtocolError
                 if response.get("evt") == "ERROR":
-                    if type(_object(response["data"]).get("code")) is not int:
+                    data = _object(response["data"])
+                    if type(data.get("code")) is not int:
                         raise _ProtocolError
-                    raise _Refused
+                    raise _Refused(_reason(data["code"], data.get("message")))
                 if event and response.get("evt") != event:
                     raise _ProtocolError
                 return response["data"]
@@ -259,7 +293,13 @@ async def _token_request(http, client_id, **form):
     async with http.post("https://discord.com/api/oauth2/token", data={"client_id": client_id, **form},
                          allow_redirects=False) as response:
         if response.status in (400, 401, 403):
-            raise _UserAction("Discord refused the connection. Check Public Client and connect again.")
+            if form["grant_type"] == "refresh_token":  # the user took the permission back, or Public Client is off
+                raise _UserAction("Discord ended the connection. Connect again. With your own ID, also check Public Client.")
+            answer = b""
+            with suppress(_ProtocolError):
+                answer = await _limited(response, 8192)
+            raise _Denied("Discord refused the connection. Check Public Client and the redirect, then connect again.",
+                          _reason(response.status, answer.decode("utf-8", "replace")))
         if response.status != 200 or response.content_type != "application/json":
             raise _ProtocolError
         result = _object(json.loads(await _limited(response, 8192)))
@@ -281,9 +321,11 @@ async def _authorize(rpc, http, client_id):
             "client_id": client_id, "scopes": [_SCOPE], "prompt": "consent",
             "code_challenge": challenge, "code_challenge_method": "S256",
         }, timeout=120)
-    except (_Refused, TimeoutError):
+    except TimeoutError:
         raise _UserAction("Discord approval did not finish. Connect again and approve in Discord.") from None
-    return await _token_request(http, client_id, grant_type="authorization_code",
+    except _Refused as error:
+        raise _Denied("Discord did not give permission. Connect again and approve in Discord.", error) from None
+    return await _token_request(http, client_id, grant_type="authorization_code", redirect_uri=_REDIRECT,
                                 code=_credential(_object(result).get("code")), code_verifier=verifier)
 
 
@@ -294,7 +336,7 @@ def _member(data):
     for name in (data.get("nick"), user.get("global_name"), user.get("username")):
         if isinstance(name, str) and 0 < len(name) <= 128 and name.isprintable() and name.strip():
             avatar = user.get("avatar")
-            if not isinstance(avatar, str) or not re.fullmatch(r"(?:a_)?[a-f0-9]{32}", avatar):
+            if not isinstance(avatar, str) or not re.fullmatch(_AVATAR, avatar):
                 avatar = ""
             return user_id, (name.strip(), avatar)
     return user_id, ("", "")
@@ -338,6 +380,29 @@ async def _avatar(http, user_id, avatar, attempted):
         return ""
 
 
+def _forget_files():
+    """Delete the saved sign-in and pictures. False if something is left."""
+    gone, folder = True, data_dir() / "avatars"
+    found = [_token_path()]
+    try:
+        if not folder.is_symlink() and not folder.is_junction():
+            with os.scandir(folder) as entries:
+                found += [entry.path for entry in entries if entry.is_file(follow_symlinks=False)
+                          and re.fullmatch(_AVATAR + r"\.(?:png|tmp)", entry.name)]
+    except FileNotFoundError:
+        pass
+    except OSError:
+        gone = False
+    for path in found:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            gone = False
+    return gone
+
+
 class Discord(QObject):
     changed = pyqtSignal()
 
@@ -350,6 +415,7 @@ class Discord(QObject):
         self._task = None
         self._stop = False
         self._forget = False
+        self._denied = False
         self._attempted = set()
         self._members = {}
         self._avatars = {}
@@ -357,15 +423,19 @@ class Discord(QObject):
         self._history = deque()
         self._since = math.inf
         self._prune_timer = None
-        if sys.platform == "win32" and valid_client_id(self.settings.discord_client_id):
+        if sys.platform == "win32" and valid_client_id(self._client_id()):
             self._start(explicit=False)
 
+    def _client_id(self):
+        return self.settings.discord_client_id or built_in_id()
+
     def state(self):
+        """Status text, connected or trying, stopping, and whether Discord turned the built-in ID down."""
         with self._lock:
-            return self._status, self._worker is not None, self._stop
+            return self._status, self._worker is not None, self._stop, self._denied
 
     def connect(self):
-        if valid_client_id(self.settings.discord_client_id):
+        if valid_client_id(self._client_id()):
             self._start(explicit=True)
         else:
             self._set_status("Enter your Discord application ID.")
@@ -380,10 +450,10 @@ class Discord(QObject):
         with self._lock:
             if self._worker:
                 return
-            self._stop = self._forget = False
+            self._stop = self._forget = self._denied = False
             self._status = "Opening Discord…"
             self._worker = threading.Thread(target=self._work, name="discord", daemon=True,
-                                            args=(self.settings.discord_client_id, explicit))
+                                            args=(self._client_id(), explicit))
             self._worker.start()
         self.changed.emit()
 
@@ -412,13 +482,14 @@ class Discord(QObject):
 
     def _work(self, client_id, explicit):
         status = "Discord is off."
-        invalid_token = False
+        invalid_token = denied = False
         try:
             asyncio.run(self._run(client_id, explicit))
         except asyncio.CancelledError:
             pass
         except _UserAction as error:
-            status = str(error)
+            denied = isinstance(error, _Denied) and client_id == built_in_id()
+            status = f"{_NOT_INVITED} (Discord: {error.reason})" if denied else str(error)
             invalid_token = True
         except Exception:
             status = "Discord could not connect. Open Discord and connect again."
@@ -426,15 +497,15 @@ class Discord(QObject):
             with self._lock:
                 self._task = None
                 forget = self._forget or (sys.platform == "win32" and invalid_token)
+                self._denied = denied
                 if not forget:
                     self._worker = None
                     self._stop = False
                     self._status = status
             if forget:
-                try:
-                    _token_path().unlink(missing_ok=True)
-                except OSError:
-                    status = "Could not remove the Discord connection. Connect and try Disconnect again."
+                self._attempted.clear()  # the pictures are gone, so a new connection may fetch them again
+                if not _forget_files():
+                    status = "Could not delete everything Lingua saved from Discord. Connect and try Disconnect again."
                 with self._lock:
                     self._worker = None
                     self._stop = False
@@ -477,16 +548,16 @@ class Discord(QObject):
                         refreshed = True
                     try:
                         user_id = await self._authenticate(rpc, token)
-                    except _Refused:
+                    except _Refused as error:
                         if refreshed:
-                            raise _UserAction("Discord refused the saved connection. Connect again.") from None
+                            raise _Denied("Discord refused the saved connection. Connect again.", error) from None
                         token = await _token_request(http, client_id, grant_type="refresh_token",
                                                      refresh_token=token.refresh)
                         self._remember(client_id, token)
                         try:
                             user_id = await self._authenticate(rpc, token)
-                        except _Refused:
-                            raise _UserAction("Discord refused the connection. Connect again.") from None
+                        except _Refused as error:
+                            raise _Denied("Discord refused the connection. Connect again.", error) from None
                     if user_id != local_id:
                         raise _UserAction("Discord changed accounts. Connect again.")
                     online_since = time.monotonic()
@@ -498,10 +569,9 @@ class Discord(QObject):
                             delay = _RETRY
                             continue
                         raise
-                except _Refused:
-                    raise _UserAction(
-                        "Discord refused voice access. Check your application and connect again."
-                    ) from None
+                except _Refused as error:
+                    raise _Denied("Discord refused voice access. Check your application and connect again.",
+                                  error) from None
                 except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError,
                         _ProtocolError):
                     self._set_status("Waiting for Discord. Open the desktop app.")
