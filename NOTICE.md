@@ -13,6 +13,8 @@ removed, and recording everything except Lingua itself was added.
 |---|---|---|
 | Nemotron 3.5 ASR Streaming 0.6B, shown as Nemotron Live | [NVIDIA](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), converted to ONNX int8 by csukuangfj2 | [OpenMDW-1.1](https://openmdw.ai/license/1-1/) |
 | Whisper Base, Whisper Small | OpenAI, converted by Systran | MIT |
+| Parakeet TDT 0.6B v3, shown as Parakeet | [NVIDIA](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), converted to ONNX int8 by csukuangfj | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Whisper Large v3 Turbo, shown as Whisper Large Turbo | OpenAI, converted by ggerganov | MIT |
 | FuguMT | [staka](https://huggingface.co/staka) | CC BY-SA 4.0 |
 | OPUS-MT | Helsinki-NLP, University of Helsinki. Portuguese and German converted to CTranslate2 int8 by sankity | Apache 2.0, Russian to English and English to German CC BY 4.0 |
 | M2M100, M2M100 Large | Meta AI | MIT |
@@ -22,7 +24,12 @@ subtitles made with the model. Whoever passes the model on must include a copy o
 origin notices, and whoever sues over patents or copyright in the model loses the right to use it.
 
 **Live speech.** The installer includes [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4, Apache License 2.0, with
-[ONNX Runtime](https://github.com/microsoft/onnxruntime), MIT License, which run Nemotron Live.
+[ONNX Runtime](https://github.com/microsoft/onnxruntime), MIT License, which run Nemotron Live. Both licence texts are in
+the folder `licenses` of the installed app.
+
+**Graphics card.** The installer includes [whisper.cpp](https://github.com/ggml-org/whisper.cpp), MIT License, Copyright (c)
+2023-2026 The ggml authors, as built by [Whisper.net](https://github.com/sandrohanea/whisper.net) 1.9.6, MIT License,
+Copyright (c) 2024 sandrohanea. It runs Whisper Large Turbo. The text of the MIT License is in `licenses/onnxruntime`.
 
 **Dictionaries.** Not included. Lingua downloads the ones you choose and turns them into a search file on your PC, keeping
 the words, readings and meanings:

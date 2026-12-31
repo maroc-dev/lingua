@@ -1,13 +1,20 @@
 # Build with: pyinstaller installer/lingua.spec
 import os
 import sys
+from importlib.metadata import distribution
 from pathlib import Path
 
 root = Path(SPECPATH).parent
+licences = []  # the live speech model runs on these two, and whoever passes them on must pass on their licences
+for package, words in ("sherpa-onnx", "Apache License"), ("onnxruntime", "Permission is hereby granted"):
+    found = [str(file.locate()) for file in distribution(package).files if file.name == "LICENSE"]
+    if len(found) != 1 or words not in Path(found[0]).read_text("utf-8"):
+        raise SystemExit(f"The licence of {package} is missing: {found}")
+    licences.append((found[0], f"licenses/{package}"))
 a = Analysis(
     [str(root / "lingua" / "__main__.py")],
     pathex=[str(root)],
-    datas=[(str(root / "lingua" / "assets"), "lingua/assets"), (str(root / "LICENSE"), "."), (str(root / "NOTICE.md"), ".")],
+    datas=[(str(root / "lingua" / "assets"), "lingua/assets"), (str(root / "LICENSE"), "."), (str(root / "NOTICE.md"), "."), *licences],
     # This Python package is only for faster-whisper's own silence filter, which Lingua never turns on. The live speech
     # model has an onnxruntime.dll of its own, and Windows would give it whichever one of that name is loaded first.
     excludes=["onnxruntime", "hf_xet", "tkinter", "PIL", "pytest", "setuptools"],
@@ -24,6 +31,15 @@ if sys.platform == "win32":
     a.binaries = [(target, str(system / Path(target).name), kind)
                   if Path(target).name.lower() in runtime else (target, source, kind)
                   for target, source, kind in a.binaries]
+    # whisper.cpp for the graphics card, and Microsoft's OpenMP, which it needs and a new PC does not have
+    whisper = list((root / "build" / "whisper").glob("*.dll"))
+    if len(whisper) != 5:
+        raise SystemExit("Run python installer/fetch_whisper.py first.")
+    a.binaries += [(f"whisper/{file.name}", str(file), "BINARY") for file in whisper]
+    a.binaries += [("vcomp140.dll", str(system / "vcomp140.dll"), "BINARY")]
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Lingua", console=False,
           icon=str(root / "lingua" / "assets" / "lingua.ico"))
-COLLECT(exe, a.binaries, a.datas, name="Lingua")
+folder = Path(COLLECT(exe, a.binaries, a.datas, name="Lingua").name)
+for _, target in licences:
+    if not list(folder.glob(f"**/{target}/LICENSE")):
+        raise SystemExit(f"The installed folder has no {target}/LICENSE")

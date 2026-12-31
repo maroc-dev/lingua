@@ -19,6 +19,7 @@ jobs:
           cache: pip
       - run: python -m pip install --require-hashes -r requirements.txt
       - run: ruff check .
+      - run: python installer/fetch_whisper.py
       # A virtual sound card, so the tests can play and record real audio.
       - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
       - run: python -m pytest -q -rs
@@ -55,6 +56,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "Installer: {0:N0} MB" -f ((Get-Item dist\Lingua-Setup.exe).Length / 1MB)
           "Lingua's Discord ID is inside: {0}" -f (Test-Path dist\Lingua\_internal\lingua\assets\discord-app-id.txt)
+      - name: Start the process for the graphics card from the built program
+        if: ${{ !cancelled() }}
+        run: python -m pytest -q -rs tests/test_windows_second.py
+        env:
+          LINGUA_EXE: ${{ github.workspace }}\dist\Lingua\Lingua.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Lingua-Setup
@@ -67,3 +73,57 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+  # A job of its own, so the files for the software graphics card never touch the machine that builds the installer.
+  graphics:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python installer/fetch_whisper.py
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\downloads
+          key: mesa-26.2.5-vulkan-1.4.370.0-ggml-tiny-q5_1
+      # GitHub's machines have no graphics card. Mesa's lavapipe is one made of software.
+      - name: Install a software graphics card and a tiny speech model
+        run: |
+          $ErrorActionPreference = "Stop"
+          $downloads = "$env:RUNNER_TEMP\downloads"
+          New-Item -ItemType Directory -Force $downloads | Out-Null
+          $files = @(
+            @("mesa.7z", "https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z",
+              "997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2"),
+            @("vulkan.zip", "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan-runtime-components.zip",
+              "c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f"),
+            @("ggml-tiny-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
+              "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"))
+          foreach ($file in $files) {
+            $name, $url, $sha256 = $file
+            if (-not (Test-Path "$downloads\$name")) {
+              curl.exe --fail --silent --show-error --location --retry 3 --output "$downloads\$name" $url
+              if ($LASTEXITCODE) { throw "$name could not be downloaded." }
+            }
+            if ((Get-FileHash "$downloads\$name" -Algorithm SHA256).Hash -ne $sha256) {
+              Remove-Item "$downloads\$name"
+              throw "$name is not the pinned file."
+            }
+          }
+          7z x -y "-o$env:RUNNER_TEMP\mesa" "$downloads\mesa.7z" x64\vulkan_lvp.dll x64\lvp_icd.x86_64.json
+          if ($LASTEXITCODE) { throw "Mesa could not be unpacked." }
+          7z e -y "-o$env:RUNNER_TEMP\vulkan" "$downloads\vulkan.zip" "VulkanRT-X64-1.4.370.0-Components\x64\vulkan-1.dll"
+          if ($LASTEXITCODE) { throw "The Vulkan loader could not be unpacked." }
+          Copy-Item "$env:RUNNER_TEMP\vulkan\vulkan-1.dll" "$env:SystemRoot\System32"
+          # Like a real driver. The loader ignores environment variables in a process with administrator rights.
+          New-Item -Force HKLM:\SOFTWARE\Khronos\Vulkan\Drivers | Out-Null
+          New-ItemProperty HKLM:\SOFTWARE\Khronos\Vulkan\Drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
+          "LINGUA_TINY_WHISPER=$downloads\ggml-tiny-q5_1.bin" >> $env:GITHUB_ENV
+      - run: python -m pytest -q -rs tests/test_second.py tests/test_windows_second.py

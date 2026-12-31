@@ -179,6 +179,25 @@ SPEECH = {
     )),
 }
 
+# These hear a finished sentence a second time. The key says what they run on.
+CHECK = {
+    "processor": Model("Parakeet", "Corrects each finished sentence on the processor. Needs 1.7 GB of memory", frozenset(),
+        "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0",
+        "CC-BY-4.0", (
+        File("encoder.int8.onnx", 653312901, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
+        File("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+        File("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+        File("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    )),
+    "graphics": Model("Whisper Large Turbo", "Corrects each finished sentence on the graphics card. Needs 1 GB of its memory",
+        frozenset(), "ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1", "MIT", (
+        File("ggml-large-v3-turbo-q5_0.bin", 574041195,
+             "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
+    )),
+}
+CHECK_LANGUAGES = {"processor": {"en", "de", "pt", "ru"}, "graphics": set(LANGUAGES)}
+
+
 @dataclass(frozen=True)
 class DictionaryModel:
     title: str
@@ -282,7 +301,7 @@ def size_text(size):
 def describe(key, source="", target=""):
     """Title, size and what it is good for, as shown when choosing a model."""
     model = _model(key)
-    if key in SPEECH:
+    if key in SPEECH or key in CHECK:
         return model.title + (" (recommended)" if key == next(iter(SPEECH)) else ""), size_text(model.size), f"{model.note}."
     if isinstance(model, DictionaryModel):
         return model.title, size_text(model.size), model.source
@@ -295,7 +314,7 @@ def describe(key, source="", target=""):
 def _model(key):
     if key.startswith("dictionary-"):
         return DICTIONARY[key.removeprefix("dictionary-")]
-    return SPEECH.get(key) or TRANSLATION[key]
+    return SPEECH.get(key) or CHECK.get(key) or TRANSLATION[key]
 
 
 def dictionary_key(language):
