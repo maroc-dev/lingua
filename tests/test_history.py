@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -257,9 +258,11 @@ def long_history(store, sources, count):
         store.add(source.name, source, Subtitle(source.id, f"{number} " + "I like cats a lot. " * 14, text, 1.0))
 
 
-def test_new_lines_are_small_edits_that_keep_the_selection(qt):
+def test_new_lines_are_small_edits_that_keep_the_selection(qt, monkeypatch):
     """Finding 8: adding one line to 600 long ones stays under 20 ms and matches a full drawing."""
     chosen = settings.Settings(sources=[settings.Source(f"App {code}", learn=code) for code in ("ja", "ko", "zh", "es")])
+    clock = count()  # the one of Windows stands still for 16 ms, and all these lines would leave together
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: next(clock) / 1000))
     store = history.History(chosen)
     long_history(store, chosen.sources, MANY)
     window, page = page_for(fake_app(store, chosen))

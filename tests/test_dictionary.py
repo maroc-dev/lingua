@@ -13,7 +13,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QAbstractButton, QApplication, QLabel
@@ -861,8 +861,6 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
     assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
     assert len(earlier.rows) < 20 and not popup.translation.isHidden()
-    if not popup.window.isVisible():  # Windows closes it when another program is in front
-        popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
     for _ in range(9):
         bar.setValue(bar.maximum())
     assert len(earlier.rows) == 20, (popup.window.isVisible(), bar.value(), bar.maximum())  # the rest came while scrolling
@@ -941,7 +939,11 @@ def test_clear_empties_the_sentence_window():
     assert not popup.window.isVisible() and (popup.line, popup.sentence, popup.earlier.rows) == (None, "", [])
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
     assert not popup.sentence and popup.hear_sentence.isHidden()
-    popup.window.close()
+    app.history.add("Game", game, Subtitle(game.id, "Secret", "秘密", 1.0))
+    popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    assert popup.sentence and not popup.window.windowFlags() & Qt.WindowDoesNotAcceptFocus
+    QApplication.sendEvent(popup.window, QEvent(QEvent.WindowDeactivate))  # a click into the game behind it
+    assert not popup.window.isVisible() and not popup.sentence
 
 
 def test_the_window_shows_the_original_of_the_clicked_line():
@@ -992,7 +994,6 @@ def test_dictionary_page_and_popup(serve):
     popup.download.click()
     assert "Downloading" in popup.status.text()
     for _ in range(200):
-        popup.window.show()  # Windows closes it while another program is in front, and then nothing in it is renewed
         qt.processEvents()
         if not popup.downloads.active:
             break

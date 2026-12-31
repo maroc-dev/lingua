@@ -126,6 +126,11 @@ def menus():
     return Desktop(backend="win32").windows(process=running()[0].pid, class_name_re="Qt.*Popup.*")
 
 
+def word_window():
+    handle = user32.FindWindowW(None, "Lingua words")
+    return handle if handle and user32.IsWindowVisible(handle) else None
+
+
 def main(setup, shots):
     def picture(name):
         ImageGrab.grab(all_screens=True).save(shots / f"{name}.png")
@@ -187,16 +192,18 @@ def main(setup, shots):
         wait("the menu closes", lambda: not menus(), 10)
         with backdrop():
             left, top, right, bottom = rect(handle)
-            for y in range(bottom - 16, top + 60, -8):  # upwards until a click hits the text and not the empty card
-                mouse.click(coords=(left + 40, y))
-                time.sleep(0.5)
-                if menus():
-                    break
-            time.sleep(2)
-            picture("4a-word-window")
-            assert menus(), "the word window did not open over another program, or closed by itself"
-            keyboard.send_keys("{ESC}")
-            wait("the word window closes", lambda: not menus(), 10)
+            for name, leave in (("with Escape", lambda: keyboard.send_keys("{ESC}")),
+                                ("with a click elsewhere", lambda: mouse.click(coords=(20, 20)))):
+                for y in range(bottom - 16, top + 60, -8):  # upwards until a click hits the text, not the empty card
+                    mouse.click(coords=(left + 40, y))
+                    time.sleep(0.5)
+                    if word_window():
+                        break
+                time.sleep(2)
+                picture("4a-word-window")
+                assert word_window(), "the word window did not open over another program, or closed by itself"
+                leave()
+                wait(f"the word window closes {name}", lambda: not word_window(), 10)
         after = rect(handle)
         assert after[0] < before[0] and after[1] < before[1], f"dragging did nothing: {before} {after}"
         wait("the new place is saved", lambda: json.loads(

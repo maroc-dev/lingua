@@ -1,7 +1,7 @@
 """The window that takes a sentence apart: its words, the entry of one of them, and the subtitles before it."""
 import re
 
-from PyQt5.QtCore import QRect, QSize, Qt
+from PyQt5.QtCore import QEvent, QRect, QSize, Qt
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter
 from PyQt5.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QPushButton, QScrollArea, QShortcut,
                              QTextBrowser, QVBoxLayout, QWidget)
@@ -164,12 +164,26 @@ def words_of(line):
     return (line.translated, line.learn) if line.translated else (line.original, line.listen)
 
 
+class Window(QDialog):
+    """Takes the keyboard when it opens and closes once another window has it. A Qt.Popup would do neither over the
+    window of another program."""
+
+    def __init__(self):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("Lingua words")  # nobody sees it, but a screen reader says it
+
+    def event(self, event):
+        if event.type() == QEvent.WindowDeactivate:
+            self.reject()
+        return super().event(event)
+
+
 class WordPopup:
     def __init__(self, app):
         self.app = app
         self.downloads = DictionaryDownloads()
         self.downloads.changed.connect(self._download_changed)
-        self.window = QDialog(None, Qt.Popup | Qt.FramelessWindowHint)
+        self.window = Window()
         self.window.setAccessibleName("Sentence and words")
         outer = QVBoxLayout(self.window)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -260,6 +274,8 @@ class WordPopup:
         self.window.move(x, y)
         self._keep_on_screen()
         self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
         self._focus()
 
     def lines(self):

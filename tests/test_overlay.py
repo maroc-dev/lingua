@@ -237,7 +237,8 @@ def test_layout_cache_and_overflow(box, qt):
     box.resize(280, 116)
     for label in ("First", "Second", "Latest"):
         box.add(caption(box, "This is a caption", label))
-    assert shown(box) == ["This is a caption"] * 2 + ["Latest"]  # the oldest and the other original words had to go
+    # The oldest and most original words had to go. With the taller letters of Windows the last ones go too.
+    assert shown(box) in (["This is a caption"] * 2 + ["Latest"], ["This is a caption"] * 2)
     box.source.look.font_size = 48
     box.add(caption(box, "A caption that wraps", "An original subtitle with enough words to fill several lines."))
     assert all(block.language == box.source.learn for block in box._card().text)
