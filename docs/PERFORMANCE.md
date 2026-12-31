@@ -65,7 +65,8 @@ Measured with `python tools/measure_speech.py` on the same Windows test machine,
 | Nemotron Live | 79 ms for every 0.56 s of sound, so words appear while people talk | 14% of the time | 1016 MB |
 | Whisper Base | 462 ms for a piece of up to 5 s, after it was said | 9% of the time | 336 MB, the whole app |
 
-Nemotron Live calculates only while there is sound that could be a voice. All sources share one copy and take turns.
+Nemotron Live calculates only while there is sound that could be a voice. All sources share one copy of the model. Since
+this measurement each source calculates on one thread, and up to two sources at once.
 The translation of a sentence is renewed at every third new word (eight characters in Chinese and Japanese) and at its end.
 Each new translation words the start of a sentence a bit differently. With a new one for every word, 1.7 to 4.3 times the length
 of a sentence was written anew on the screen. This way it is about once, and twice from Japanese.
@@ -98,3 +99,133 @@ What it costs, on the development computer under Linux (16 threads, graphics bui
 On a busy computer the graphics card needed up to 8 s. A sentence that is not ready after 4 s keeps its live words, and Lingua
 then waits 20 s before it tries again. It never starts while a translation is still waiting. The loss of frames in a game has
 not been measured with this turned on.
+
+# What a game loses
+
+The budget: while one source talks without a pause, a game loses at most 3% of its average frames and at most 5% of its
+slowest one percent. While nobody talks Lingua does nothing.
+
+`python tools/measure_game.py` plays a game and runs the real Lingua next to it, in turns: alone, with, alone, with. The game
+is a process of its own. Each frame is the same work, a little on one thread and then a load spread over several threads, as fast
+as they go and with normal priority. One game uses every thread of the PC, the other half of them, or as many as
+`--game 6,12` says. Lingua runs with its real models, translation, dictionary and subtitle box. Only the recording is
+replaced, by people who talk without a pause.
+It downloads about 0.8 GB of models the first time. `python tools/measure_game.py D:\models` keeps them for the next time.
+`--sources 4` measures up to four sources that talk at once.
+
+A loss that the game alone also shows against itself is marked as noise. Close other programs until that spread is well
+below the budget, or the table says nothing.
+
+**The budget for the average frames is not met on the PCs measured here.** One source that talks costs 3 to 6% of them on
+eight real cores and 3 to 18% on two, instead of at most 3%. The slowest one percent stayed within its 5% with a game on every thread,
+but not in each run with a game on half of them. "Noise" means that the game alone varies by as much. Bold is over the budget.
+
+### Windows, two real cores
+
+GitHub's test machine: Windows Server 2025, 4 logical processors on two real cores, no graphics card. This is the hardest
+case. Minus means frames lost. The noise was 1.3% and 2.1% for the first game, 3.4% and 30.4% for the second.
+
+| Game | Lingua | Average frames | Slowest 1% | Processor | Words / translation after |
+|---|---|---|---|---|---|
+| 4 of 4 threads | 1 source, silent | +0.2%, noise | +0.9%, noise | 0.00 cores | nothing said |
+| | 1 source that talks | **-4.2%** | -2.2% | 0.18 cores | 4.29 s / 4.72 s |
+| | the same with "Subtitles first" | **-9.0%** | **-7.7%** | 0.33 cores | 0.71 s / 0.78 s |
+| | 2 sources that talk | **-4.8%** | -2.1%, noise | 0.21 cores | 4.82 s / 5.16 s |
+| | 3 sources that talk | **-6.4%** | -3.6% | 0.27 cores | 6.34 s / none in 6 s |
+| | 4 sources that talk | **-5.3%** | -3.4% | 0.22 cores | none in 6 s |
+| 2 of 4 threads | 1 source that talks | **-11.7%** | +7.2%, noise | 0.38 cores | 0.62 s / 0.69 s |
+| | 2 sources that talk | **-20.8%** | -21.5%, noise | 0.72 cores | 0.65 s / 0.72 s |
+| no game | 1 source that talks | | | 0.29 cores | 0.54 s / 0.62 s |
+| | 2 sources that talk | | | 0.58 cores | 0.65 s / 0.80 s |
+| | 3 sources that talk | | | 0.96 cores | 0.57 s / 0.58 s |
+| | 4 sources that talk | | | 1.17 cores | 0.67 s / 0.72 s |
+
+A silent source costs nothing that can be measured. A game on two threads fills both real cores. Whatever Lingua calculates
+then shares a core with the game, also at the lowest priority. Staying below 3% there would take about a quarter of the
+calculation of today, so a much smaller speech model or a processor with more real cores.
+
+Two earlier runs on other machines of the same kind: with one source the game on 4 threads lost 4.2 and 2.7% (noise 4.3 and
+6.9%), the game on 2 threads 11.2 and 17.7%. In the second of them that game also lost 7.7% of its slowest one percent.
+
+#### Most subtitles are missing when a game needs the whole PC
+
+With "Game first", which is on from the start, Lingua gets too little time on such a PC to follow. This is one source for
+60 seconds:
+
+| | Speech with words on the screen | with a translation | Words / translation after |
+|---|---|---|---|
+| without a pause, no game | all | all | 0.57 s / 0.64 s |
+| without a pause, game on 4 of 4 threads | **8 of 60 s** | 8 s | 6.77 s / 8.19 s |
+| 5 s of speech, 5 s of silence, no game | all, 31 s | 31 s | 0.59 s / 0.66 s |
+| the same, game on 4 of 4 threads | **18 of about 31 s** | 16 s | 5.89 s / 7.35 s |
+
+Nothing of what was missing had reached the history by the end of that minute. After a minute Lingua drops it.
+
+**If that happens on your PC, open Languages and choose "Subtitles first" next to "When your PC is fully busy".** The words
+then came after 0.7 instead of 4.3 seconds. It costs the game 9.0% instead of 4.2% of its average frames and 7.7% instead of
+2.2% of its slowest one percent. This was measured in turns of 6 seconds, not for a whole minute. A frame limit in the game
+that leaves some processor time free should help as well, but that was not measured.
+
+### 16 logical processors, eight real cores
+
+A laptop with a Ryzen 7 7735HS under Linux. Linux has other priorities than Windows, so the lowest one there stands in for
+the one of Windows. Other programs ran at the same time. The rows come from two runs. The slowest one percent varied by
+5 to 33% without Lingua, so it is left out.
+
+| Game | Lingua | Average frames | Noise | Processor | Words / translation after |
+|---|---|---|---|---|---|
+| 4 threads | 1 source that talks | **-3.3%** | 1.6% | 0.44 cores | 0.65 s / 0.83 s |
+| | 2 sources that talk | **-7.4%** | 1.6% | 1.00 cores | 0.67 s / 0.72 s |
+| 6 threads | 1 source that talks | **-3.7%** | 0.9% | 0.50 cores | 0.67 s / 0.84 s |
+| | 2 sources that talk | **-9.5%** | 0.9% | 1.10 cores | 0.71 s / 0.81 s |
+| 8 threads | 1 source that talks | **-6.3%** | 1.0% | 0.61 cores | 0.73 s / 0.87 s |
+| | 2 sources that talk | **-12.1%** | 1.0% | 1.24 cores | 0.73 s / 0.83 s |
+| 12 threads | 1 source, silent | +0.5%, noise | 2.9% | 0.01 cores | nothing said |
+| | 1 source that talks | **-5.2%** | 2.9% | 0.83 cores | 0.84 s / 1.07 s |
+| | 2 sources that talk | **-15.2%** | 2.9% | 1.93 cores | 0.95 s / 1.20 s |
+
+## What Lingua does about it
+
+- With "Game first", speech and translation only get the processor time that everything else leaves free. The window, the
+  subtitles and the recording keep their priority. The window was held up for 10 ms at most.
+- Each step of the speech model stays on one thread. With a second one Lingua needed 0.79 instead of 0.45 cores
+  without a game, measured in two separate runs.
+- It does not choose processors itself. Keeping the model on one real core was measured on eight cores: with one source the
+  game lost about the same, with two sources more, and the words came later.
+- When the speech model is more than 6 seconds behind, it goes on with what is said now. The older sentences follow in a
+  quiet moment and are only in the history. After a minute they are dropped.
+
+## What this cannot show
+
+- The graphics card. The game draws nothing.
+- What the Windows desktop does when a transparent window lies above a game. That can cost frames of its own, above all
+  when it takes the game out of its direct way to the screen.
+- What real game engines do: their own thread priorities, frame limits, anti-cheat, exclusive full screen.
+- The recording of the sound itself.
+
+## Measure it with your own game
+
+You need [PresentMon](https://github.com/GameTechDev/PresentMon/releases), a free tool from Intel. It watches the frames from
+outside and does not touch the game.
+
+1. Download `PresentMon-...-x64.exe` from that page and rename it to `PresentMon.exe`. Open the Start menu, type PowerShell,
+   and choose "Run as administrator". Go to the folder of the file with `cd`.
+2. Turn off the frame limit and V-Sync in the game. Go to a place that looks the same every time, such as a replay, a
+   benchmark or a spot where you stand still. Let it run for a minute first.
+3. Without Lingua, type this and go back to the game at once. It waits 10 seconds and then records one minute. Replace
+   `game.exe` with the name that Task Manager shows under Details.
+
+   `.\PresentMon.exe --process_name game.exe --delay 10 --timed 60 --terminate_after_timed --output_file alone.csv`
+4. Start Lingua, let it listen to a video where somebody talks all the time, and record again with `with.csv` as the name.
+5. Do both once more as `alone2.csv` and `with2.csv`. If the two runs without Lingua differ as much as those with it, the
+   difference is noise.
+6. This shows the average frames and the slowest one percent of each file:
+
+   ```powershell
+   foreach ($file in "alone", "with", "alone2", "with2") {
+     $ms = Import-Csv "$file.csv" | ForEach-Object { [double]::Parse($_.MsBetweenPresents, [cultureinfo]::InvariantCulture) } | Sort-Object
+     $slow = $ms | Select-Object -Last ([math]::Max(1, [math]::Floor($ms.Count / 100)))
+     "{0}: {1:N1} on average, slowest 1%: {2:N1}" -f $file, (1000 / ($ms | Measure-Object -Average).Average),
+       (1000 / ($slow | Measure-Object -Average).Average)
+   }
+   ```
