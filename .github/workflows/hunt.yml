@@ -1,5 +1,5 @@
 name: Hunt
-# Runs all tests over and over, and shows the native calls of a test process that ends by itself.
+# Runs groups of tests over and over in a debugger, and shows the native calls of a test process that ends by itself.
 on: push
 permissions:
   contents: read
@@ -7,11 +7,20 @@ jobs:
   hunt:
     if: contains(github.event.head_commit.message, '[hunt]')
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        number: [1, 2, 3, 4, 5, 6, 7, 8]
+        before:
+          - ""
+          - "tests/test_layouts.py"
+          - "tests/test_voices.py"
+          - "tests/test_second.py"
+          - "tests/test_overlay.py tests/test_look.py"
+          - "tests/test_lingua.py tests/test_history.py tests/test_live.py"
+          - "tests/test_discord.py tests/test_identity.py tests/test_update.py tests/test_dictionary.py"
+          - "tests/engine"
+          - "tests --deselect tests/test_windows_capture.py"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,23 +35,33 @@ jobs:
       - name: Test until it crashes
         env:
           LINGUA_SOUND_TESTS: "1"
+          _NT_SYMBOL_PATH: srv*C:\symbols*https://msdl.microsoft.com/download/symbols
+          BEFORE: ${{ matrix.before }}
         run: |
-          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\python.exe"
-          New-Item $key -Force | Out-Null
-          Set-ItemProperty $key DumpFolder C:\dumps
-          Set-ItemProperty $key DumpType 1 -Type DWord
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          "cdb is here: $(Test-Path $cdb)"
-          foreach ($try in 1..6) {
-            # pytest's own fault handler would end the process before Windows can keep the native calls
-            python -m pytest -q -p no:faulthandler --capture=sys
-            "try $try ended with {0:X}" -f $LASTEXITCODE
-            Start-Sleep 10  # Windows writes the dump after the process is gone
-            $dumps = Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue
-            if ($dumps) { break }
+          $python = (Get-Command python).Source
+          @(
+            'sxe -c ".echo == access violation; kn 60; gn" av'
+            'sxe -c ".echo == C++ exception; kn 30; gn" eh'
+            'g'
+            '.echo == stopped here'
+            '.lastevent'
+            'r'
+            'kn 100'
+            '~*k 25'
+            'lm'
+            'q'
+          ) | Set-Content C:\hunt.txt -Encoding ascii
+          $tests = @($env:BEFORE -split " " | Where-Object { $_ }) + "tests/test_windows_capture.py"
+          if ($env:BEFORE -like "*--deselect*") { $tests = @() }
+          $until, $crashes, $tries = (Get-Date).AddMinutes(22), 0, 0
+          while ((Get-Date) -lt $until -and $crashes -lt 3) {
+            $tries++
+            # pytest's own fault handler would end the process first. -hd: the heap as it is without a debugger
+            & $cdb -hd -G -cf C:\hunt.txt $python -m pytest -q -p no:faulthandler --capture=sys @tests > C:\out.txt 2>&1
+            $text = Get-Content C:\out.txt
+            $end = $text | Select-String "^\d+ (passed|failed)" | Select-Object -Last 1
+            if ($text -match "== stopped here") { $crashes++; "== try $tries crashed"; $text } else { "== try ${tries}: $end" }
+            Get-Process powershell -ErrorAction SilentlyContinue | Stop-Process -Force  # the sound player of a test that crashed
           }
-          foreach ($dump in $dumps) {
-            "== $($dump.Name)"
-            & $cdb -z $dump.FullName -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols" -c ".ecxr; k 80; !analyze -v; ~*k 30; lm; q"
-          }
-          if ($dumps) { exit 1 }
+          "== $crashes of $tries tries crashed"
