@@ -68,13 +68,21 @@ after each. Whisper Base calculates the first 5 s of that:
 | Nemotron Live | 79 ms for every 0.56 s of sound, so words appear while people talk | 14% of the time | 1016 MB |
 | Whisper Base | 462 ms for a piece of up to 5 s, after it was said | 9% of the time | 336 MB, the whole app |
 
-Nemotron Live calculates only while there is sound that could be a voice. All sources share one copy of the model. Since
-this measurement each source calculates on one thread, and up to two sources at once.
+TinyASR, the recommended model, was not part of that run. The whole installed app on such a machine, while
+one app talks:
+
+| Speech model | Processor | Memory | First subtitle |
+|---|---|---|---|
+| TinyASR | 0.17 cores | 288 MB | 1.6 s after the sound began |
+| Nemotron Live | 0.46 cores | 1017 MB | 1.8 s |
+
+Both calculate only while there is sound that could be a voice. All sources share one copy of the model, with TinyASR those of
+one language. Since the first of these measurements each source calculates on one thread, and up to two sources at once.
 The translation of a sentence is renewed at every third new word (eight characters in Chinese and Japanese) and at its end.
 Each new translation words the start of a sentence a bit differently. With a new one for every word, 1.7 to 4.3 times the length
 of a sentence was written anew on the screen. This way it is about once, and twice from Japanese.
 
-# What hearing each sentence again brings
+# How many mistakes the speech models make
 
 Share of words that are wrong, for Chinese, Japanese and Korean of characters, in 20 recordings of each language from the FLEURS
 collection. "Joined" plays them without a pause between them, so Lingua has to find the sentences itself, as in a long talk.
@@ -84,17 +92,28 @@ a sentence keeps its live words in the app. So the table does not say how many m
 
 | Mistakes in percent | en | de | pt | ru | ja | zh | ko |
 |---|---|---|---|---|---|---|---|
-| One by one, live words | 6.8 | 11.5 | 11.7 | 15.9 | 14.6 | 16.8 | 11.1 |
+| One by one, TinyASR while people talk | 7.4 | 12.2 | 11.5 | 12.4 | 10.6 | 6.9 | 9.4 |
+| One by one, TinyASR, finished sentences | 6.8 | 10.2 | 9.2 | 8.9 | 9.0 | 6.8 | 9.0 |
+| One by one, Nemotron Live | 6.8 | 11.5 | 11.7 | 15.9 | 14.6 | 16.8 | 11.1 |
 | One by one, again on the processor | 5.0 | 6.1 | 9.0 | 5.6 | – | – | – |
 | One by one, again on the graphics card | 4.2 | 4.6 | 5.5 | 6.5 | 4.1 | 5.9 | 8.1 |
-| Joined, live words | 7.9 | 11.5 | 10.0 | 16.1 | 15.0 | 17.6 | 11.6 |
+| Joined, TinyASR while people talk | 9.2 | 9.7 | 12.6 | 10.2 | 12.6 | 8.2 | 9.0 |
+| Joined, TinyASR, finished sentences | 7.9 | 10.2 | 9.8 | 8.9 | 10.6 | 7.4 | 10.8 |
+| Joined, Nemotron Live | 7.9 | 11.5 | 10.0 | 16.1 | 15.0 | 17.6 | 11.6 |
 | Joined, again on the processor | 4.7 | 5.9 | 8.1 | 7.0 | – | – | – |
 | Joined, again on the graphics card | 5.3 | 6.1 | 7.7 | 7.8 | 5.3 | 7.9 | 6.8 |
 
 A number written with digits instead of words counts as a mistake or not as the recording's own text has it. 20 recordings are
-few, so differences of one or two points between the processor and the graphics card say nothing.
+few, so differences of one or two points say nothing.
 
-What it costs, on the development computer under Linux (16 threads, graphics built into the processor: Radeon 680M):
+**TinyASR can lose words.** With every clip started at ten different moments, 2 of 1,400 runs wrote only a part of the sentence, both in the
+same English clip. That was not tried with Nemotron Live.
+
+## What hearing each sentence again brings
+
+"Again" in the table above is the setting "Hear each sentence again". It works the same with both live models.
+
+What it costs on top, on the development computer under Linux (16 threads, graphics built into the processor: Radeon 680M):
 
 | | Usual time for a sentence | Slowest | Memory |
 |---|---|---|---|
@@ -115,7 +134,7 @@ is a process of its own. Each frame is the same work, a little on one thread and
 as they go and with normal priority. One game uses every thread of the PC, the other half of them, or as many as
 `--game 6,12` says. Lingua runs with its real models, translation, dictionary and subtitle box. Only the recording is
 replaced, by people who talk without a pause.
-It downloads about 0.8 GB of models the first time. `python tools/measure_game.py D:\models` keeps them for the next time.
+It downloads about 0.2 GB of models the first time, or 0.8 GB with `--model live`, which measures Nemotron Live instead of TinyASR. `python tools/measure_game.py D:\models` keeps them for the next time.
 `--sources 4` measures up to four sources that talk at once. `--check processor` or `--check graphics` turns "Hear each
 sentence again" on, and counts the processor time and memory of its own process too. It downloads one more model of 0.6
 to 0.7 GB.
@@ -127,15 +146,15 @@ what came during the turn. Words that take longer are missing, so with a game th
 A loss that the game alone also shows against itself is marked as noise. Close other programs until that spread is well
 below the budget, or the table says nothing.
 
-**The budget for the average frames is not met on the PCs measured here.** One source that talks costs 3 to 7% of them on
-eight real cores and 3 to 18% on two, instead of at most 3%. The slowest one percent stayed within
-its 5% in the quietest run on two real cores, but not in every other one. On eight it lost up to 19%. "Noise" means that the
-game alone varies by as much. Bold is over the budget.
+**With TinyASR and one source that talks, the budget for the average frames is met on eight real cores:** the game lost 0.8 to 2.3% of
+them. With two sources it lost 3.4 to 4.4%, a little too much. With Nemotron Live it lost 4.1 to 10.1% and 9.2 to 18.5%. **On two real cores
+only Nemotron Live was measured so far**, and there it is not met: one source costs 3 to 18%.
+"Noise" means that the game alone varies by as much. Bold is over the budget.
 
 ### Windows, two real cores
 
 GitHub's test machine: Windows Server 2025, 4 logical processors on two real cores, no graphics card. This is the hardest
-case. All rows of this table come from one run. Minus means frames lost. The noise was 1.3% and 2.1% for the first game,
+case. **Everything in this part was measured with Nemotron Live**, before TinyASR came. All rows of this table come from one run. Minus means frames lost. The noise was 1.3% and 2.1% for the first game,
 3.4% and 30.4% for the second.
 
 | Game | Lingua | Average frames | Slowest 1% | Processor | Words / translation after |
@@ -203,36 +222,37 @@ processor time free may help as well, but that was not measured.
 ### 16 logical processors, eight real cores
 
 A laptop with a Ryzen 7 7735HS under Linux. Linux has other priorities than Windows, so the lowest one there stands in for
-the one of Windows. Other programs ran at the same time. The rows come from two separate runs, those for 4 and 8 threads
-from one and those for 6 and 12 threads from the other. The slowest one percent varied by
-5 to 33% without Lingua, so it is left out.
+the one of Windows. Both speech models were measured one right after the other. In brackets is the noise of that game.
 
-| Game | Lingua | Average frames | Noise | Processor | Words / translation after |
-|---|---|---|---|---|---|
-| 4 threads | 1 source that talks | **-3.3%** | 1.6% | 0.44 cores | 0.65 s / 0.83 s |
-| | 2 sources that talk | **-7.4%** | 1.6% | 1.00 cores | 0.67 s / 0.72 s |
-| 6 threads | 1 source that talks | **-3.7%** | 0.9% | 0.50 cores | 0.67 s / 0.84 s |
-| | 2 sources that talk | **-9.5%** | 0.9% | 1.10 cores | 0.71 s / 0.81 s |
-| 8 threads | 1 source that talks | **-6.3%** | 1.0% | 0.61 cores | 0.73 s / 0.87 s |
-| | 2 sources that talk | **-12.1%** | 1.0% | 1.24 cores | 0.73 s / 0.83 s |
-| 12 threads | 1 source, silent | +0.5%, noise | 2.9% | 0.01 cores | nothing said |
-| | 1 source that talks | **-5.2%** | 2.9% | 0.83 cores | 0.84 s / 1.07 s |
-| | 2 sources that talk | **-15.2%** | 2.9% | 1.93 cores | 0.95 s / 1.20 s |
-
-One source for 60 seconds without a pause, on the same laptop in another run. The columns mean the same as
-[above](#when-a-game-needs-the-whole-pc):
-
-| | Played | Found by the model | In the subtitle box | With a translation | Only in the history | Words / translation after | Window timer late by |
+| Game | Lingua | TinyASR: average frames | Slowest 1% | Processor | Nemotron Live: average frames | Slowest 1% | Processor |
 |---|---|---|---|---|---|---|---|
-| no game | 60 s | 49 s | 49 s | 48 s | 0 s | 0.65 s / 0.74 s | 2 ms |
-| game on 16 of 16 threads | 60 s | **26 s** | **26 s** | 26 s | 0 s | 4.54 s / 5.41 s | 3 ms |
-| the same with "Subtitles first" | 60 s | 49 s | 49 s | 47 s | 0 s | 1.14 s / 1.44 s | 11 ms |
+| 4 threads | 1 source that talks | -0.8%, noise (0.8) | noise (20.3) | 0.13 cores | **-4.1%** (0.4) | **-7.4%** (3.0) | 0.44 cores |
+| | 2 sources that talk | **-3.8%** | noise | 0.28 cores | **-9.2%** | **-19.8%** | 0.95 cores |
+| 8 threads | 1 source that talks | -2.3% (0.3) | noise (8.7) | 0.17 cores | **-7.9%** (0.8) | **-11.5%** (7.4) | 0.60 cores |
+| | 2 sources that talk | **-4.4%** | **-10.0%** | 0.33 cores | **-16.2%** | **-23.9%** | 1.34 cores |
+| 12 threads | 1 source that talks | -1.3% (1.0) | -1.4%, noise (3.3) | 0.25 cores | **-10.1%** (1.0) | **-23.6%** (3.5) | 0.95 cores |
+| | 2 sources that talk | **-3.4%** | **-7.4%** | 0.55 cores | **-18.5%** | **-23.7%** | 2.08 cores |
 
-A second run right after it brought the same seconds. The frames of the game were not counted in that minute.
+With TinyASR words came 0.44 to 0.46 s after the voice in every row, with Nemotron Live after 0.66 to 0.98 s. The whole app took up to
+469 MB of memory with TinyASR and 1280 MB with Nemotron Live.
+
+One source for 60 seconds without a pause, on the same laptop. The columns mean the same as [above](#when-a-game-needs-the-whole-pc):
+
+| | Speech model | Played | In the subtitle box | With a translation | Only in the history | Words / translation after | Window timer late by |
+|---|---|---|---|---|---|---|---|
+| no game | TinyASR | 60 s | 55 s | 54 s | 0 s | 0.44 s / 0.53 s | 1 ms |
+| | Nemotron Live | 60 s | 49 s | 48 s | 0 s | 0.65 s / 0.74 s | 1 ms |
+| game on 16 of 16 threads | TinyASR | 60 s | 54 s | 53 s | 0 s | 0.51 s / 0.76 s | 8 ms |
+| | Nemotron Live | 60 s | **34 s** | 34 s | 0 s | 4.59 s / 5.35 s | 3 ms |
+| the same with "Subtitles first" | TinyASR | 60 s | 53 s | 52 s | 0 s | 0.46 s / 0.65 s | 8 ms |
+| | Nemotron Live | 60 s | 49 s | 47 s | 0 s | 1.03 s / 1.37 s | 5 ms |
+
+So with TinyASR on such a PC hardly any words are missing next to a game that needs every thread, and "Subtitles first" changes little.
+The frames of the game were not counted in that minute. In two earlier runs Nemotron Live brought 26 s next to that game.
 
 ### With "Hear each sentence again"
 
-The same laptop, one source that talks without a pause, each of the three in a run of its own. "Off" was measured again right
+The same laptop with Nemotron Live, one source that talks without a pause, each of the three in a run of its own. "Off" was measured again right
 before, so they can be compared. In brackets is the noise of that run. Below it a loss says nothing.
 
 | Game | Hear each sentence again | Average frames | Slowest 1% | Processor | Heard again / given up |
@@ -274,7 +294,7 @@ game lost 11 to 18% in other runs. A game on 4 of 4 threads lost 3.5%, and no se
 
 - With "Game first", speech and translation only get the processor time that everything else leaves free. The window, the
   subtitles and the recording keep their priority.
-- Each step of the speech model stays on one thread. With a second one Lingua needed 0.79 instead of 0.45 cores
+- Each step of the speech model stays on one thread. With a second one Lingua with Nemotron Live needed 0.79 instead of 0.45 cores
   without a game, measured in two separate runs.
 - It does not choose processors itself. Keeping the model on one real core was measured on eight cores: with one source the
   game lost about the same, with two sources more in two of three games, and the words mostly came later.

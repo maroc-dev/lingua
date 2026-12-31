@@ -237,7 +237,7 @@ def listen(speech, translation, check, model):
         came = pyqtSignal(str)
     orders = Orders()
     orders.came.connect(change, Qt.QueuedConnection)
-    lingua.engine.recognizer.load()
+    _pack = lingua.engine.recognizer.load("en")  # a language pack is gone when nobody has it
     lingua.engine.translator.translate("Hello.", "en", "ja")
     reader = threading.Thread(target=lambda: ([orders.came.emit(line) for line in sys.stdin], os._exit(0)), daemon=True)
     if check != "off":

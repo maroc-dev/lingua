@@ -31,7 +31,7 @@ body:
     id: speech
     attributes:
       label: Speech model and languages
-      placeholder: Nemotron Live, Japanese to English
+      placeholder: TinyASR, Japanese to English
   - type: input
     id: hardware
     attributes:

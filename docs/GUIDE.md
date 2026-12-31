@@ -43,7 +43,7 @@ it off.
 
 ## Languages
 
-<img src="images/languages.png" alt="The Languages page with the speech models and the choice between word by word and whole sentences">
+<img src="images/languages.png" alt="The Languages page with the speech models and the downloads for each language">
 
 - **Speech recognition**: which model hears the speech. TinyASR and Nemotron Live show words while people talk. TinyASR is
   smaller and faster. The Whisper models show each sentence after it was said.

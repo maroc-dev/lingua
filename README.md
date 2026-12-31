@@ -109,11 +109,12 @@ Staying out of the way of your game comes first, so the results are public, also
 | Measured | Result |
 |---|---|
 | Nobody talks | No cost that could be measured |
-| One app talks, eight cores | A test game lost 3 to 7% of its average frames |
-| One app talks, two cores | It lost 3 to 18% |
-| Translation, no game running | 0.6 to 0.8 seconds after the voice |
+| One app talks, eight cores | A test game lost 1 to 2% of its average frames |
+| Two apps talk, eight cores | It lost 3 to 4% |
+| One app talks, two cores | It lost 3 to 18% with Nemotron Live, TinyASR was not measured there yet |
+| Translation, no game running | About half a second after the voice |
 
-The target is a loss of 3% at most, so this is not good enough yet. When your PC is fully busy, the game goes first and subtitles
+The target is a loss of 3% at most while one app talks. With TinyASR it is met on eight cores. When your PC is fully busy, the game goes first and subtitles
 come later or are left out. You can turn that around under **Languages**.
 [All measurements, and how to test your own game](docs/PERFORMANCE.md).
 
