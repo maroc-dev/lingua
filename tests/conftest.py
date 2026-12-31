@@ -1,8 +1,13 @@
+import os
 import sys
+import tempfile
+from contextlib import suppress
 
 import pytest
 
 from lingua.layouts import Layouts
+
+os.environ["LINGUA_DATA"] = tempfile.mkdtemp(prefix="lingua-tests-")  # whatever a test forgets, never the real settings
 
 
 @pytest.fixture(autouse=True)
@@ -18,9 +23,12 @@ def failures_in_slots():
 
 @pytest.fixture(autouse=True)
 def forgotten_apps(monkeypatch):
-    """Most tests drop their app without closing it. Windows would go on calling its foreground hook."""
+    """Most tests drop their app without closing it. Windows would go on calling its foreground hook, and settings that
+    were about to be saved would land in the folder of a later test."""
     apps, watch = [], Layouts.watch_front
     monkeypatch.setattr(Layouts, "watch_front", lambda self: (apps.append(self), watch(self)))
     yield
     for layouts in apps:
         layouts._unhook()
+        with suppress(AttributeError, RuntimeError):  # a stand-in for the app, or one that is gone
+            layouts.app._save_soon.stop()

@@ -47,11 +47,14 @@ A gaming PC has more to spare. To measure yours, run `python tools/measure_overl
 | Case | Processor | Memory | Repaints | Time per repaint |
 |---|---|---|---|---|
 | No overlay | 0.0% | 89 MB | 0 | – |
-| 1 overlay | 0.0% | 96 MB | 5 | 1.92 ms |
-| 2 overlays | 0.2% | 96 MB | 10 | 1.19 ms |
-| 4 overlays | 0.2% | 97 MB | 20 | 0.81 ms |
+| 1 overlay | 0.2% | 97 MB | 5 | 1.18 ms |
+| 2 overlays | 0.3% | 97 MB | 10 | 0.43 ms |
+| 4 overlays | 0.0% | 98 MB | 20 | 0.28 ms |
+| 1 with live words | 0.6% | 97 MB | 30 | 0.60 ms |
+| 4 with live words | 0.5% | 98 MB | 116 | 0.16 ms |
+| 4 waiting for speech | 0.0% | 98 MB | 0 | – |
 | 4 hidden | 0.0% | 91 MB | 0 | – |
-| 4 in Edit mode | 0.2% | 98 MB | 20 | 0.75 ms |
+| 4 in Edit mode | 0.5% | 99 MB | 20 | 0.28 ms |
 
 # What live speech recognition costs
 

@@ -760,9 +760,10 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
     assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
     assert len(earlier.rows) < 20 and not popup.translation.isHidden()
+    popup.window.show()  # Windows closes such a window when another program is in front, and a hidden one has no new size
     for _ in range(9):
         bar.setValue(bar.maximum())
-    assert len(earlier.rows) == 20  # the rest came while scrolling
+    assert len(earlier.rows) == 20, (popup.window.isVisible(), bar.value(), bar.maximum())  # the rest came while scrolling
 
     bar.setValue(100)
     row = next(row for row in earlier.rows if row.y() + row.height() > 100)
