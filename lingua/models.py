@@ -237,6 +237,8 @@ CHECK_LANGUAGES = {"processor": {"en", "de", "pt", "ru"}, "graphics": set(LANGUA
 _CHOTU = "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/662392cb74844d8e829ca5a0a444a9cab77346ee"
 _KITTEN = "https://huggingface.co/KittenML/kitten-tts-2-pico/resolve/a5632deac7d92f6178db814d933eba746a97f2dc"
 _WORDS = "https://github.com/cB-Sigma/uccharan/releases/download/v1.4.2"  # how words are said
+_CHIBI = "https://huggingface.co/simulacra-inc/chibi-tts/resolve/f1d97065f3bd87586e2af41aef24e9acc8569c95/chibi-runtime"
+_YOMI = "https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd"
 
 # These read aloud. Darian is not here, because it comes with Lingua.
 VOICE = {
@@ -302,6 +304,14 @@ VOICE = {
              f"{_KITTEN}/voices_ru.npz"),
         File("vocab.json", 1313, "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046",
              f"{_KITTEN}/vocab.json"),
+    )),
+    "chibi-ja": Model("Chibi-TTS", "Japanese, two voices", frozenset(),
+        "simulacra-inc/chibi-tts", "f1d97065f3bd87586e2af41aef24e9acc8569c95", "Apache-2.0", (
+        File("speech.gguf", 5050656, "38b778d93e4defa6567f4ecf976be129b7e39ae456b16996d4a2fe670a248b66",
+             f"{_CHIBI}/chibi-tts-int8.gguf"),
+        File("reader.gguf", 11232544, "340682bf27f951d72f36e963c93589c1267a05eaee698f82f9c539dc345feebc",
+             f"{_YOMI}/chibi-runtime/chibi-yomi-int8.gguf"),
+        File("words.tsv", 193974, "81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e", f"{_YOMI}/words.tsv"),
     )),
 }
 

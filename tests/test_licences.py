@@ -56,6 +56,12 @@ def test_the_kept_texts_are_for_the_versions_in_use(licences):
             assert VERSIONS[text.stem] in text.read_text("utf-8").split("=====")[0], f"{text.name}: look what is inside now"
 
 
+def test_the_notice_names_what_the_voices_are_built_from():
+    folders = (ROOT / "build" / "voices" / "licenses").glob("*")  # empty without installer/build_voices.py
+    notice = (ROOT / "NOTICE.md").read_text("utf-8").lower()
+    assert not [folder.name for folder in folders if folder.name.replace("cmudict", "cmu pronouncing") not in notice]
+
+
 def test_lingua_starts_without_what_the_installer_leaves_out():
     """The two packages are replaced as in the installed program, and nothing may still ask for what they bring."""
     code = ("import runpy, sys; runpy.run_path('installer/left_out.py'); "

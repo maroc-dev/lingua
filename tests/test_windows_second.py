@@ -158,6 +158,7 @@ except BaseException:
     ("darian", "clear", "Could you tell me how to get to the station?"),
     ("chotu", "af_heart", "Could you tell me how to get to the station?"),  # its engine, and words from a list
     ("kitten-ru", "olga", "Как пройти к вокзалу?"),  # the onnxruntime.dll of the live model, and words without a list
+    ("chibi-ja", "yamato", "駅までの行き方を教えてもらえますか？"),  # its engine
 ])
 def test_the_installed_program_speaks(downloaded, built, key, voice, text):
     context = multiprocessing.get_context("spawn")

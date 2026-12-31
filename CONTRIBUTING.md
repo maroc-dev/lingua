@@ -27,7 +27,8 @@ Three parts are made by scripts. Without them everything else works:
 
 - `python installer/build_tinyasr.py` for TinyASR, the speech model Lingua uses at first. It needs `git` and Rust.
 - `python installer/fetch_whisper.py` for hearing sentences again on the graphics card.
-- `python installer/build_voices.py` for the voices Darian Clear and Chotu. It needs `g++`.
+- `python installer/build_voices.py` for the voices Darian Clear, Chotu and Chibi. It needs `g++` and [Rust](https://rustup.rs) 1.85 or
+  newer.
 
 `requirements.txt` brings the official CTranslate2. It contains parts of Intel and NVIDIA that are not free software, which is fine
 on your own PC, but they must not be passed on with Lingua. So before you build an installer, put Lingua's own build in its

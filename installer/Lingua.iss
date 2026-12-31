@@ -20,6 +20,8 @@ CloseApplications=force
 AllowCancelDuringInstall=no
 SetupIconFile=..\lingua\assets\lingua.ico
 UninstallDisplayIcon={app}\Lingua.exe
+; Lingua has no file types. This makes Windows drop its stored copy of the icon, which can stay the old one after an update.
+ChangesAssociations=yes
 OutputDir=..\dist
 OutputBaseFilename=Lingua-Setup
 
