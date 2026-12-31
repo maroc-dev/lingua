@@ -9,7 +9,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QSpinBox
 
 from lingua import models, overlay, theme
-from lingua.discord import Speaker, Speakers
+from lingua.discord import UNKNOWN, Speaker, Speakers
 from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING, Subtitle
 from lingua.identity import Identities
 from lingua.overlay import FAINT, Overlay
@@ -263,14 +263,28 @@ def test_every_line_says_who_speaks_and_a_crowd_stays_short(box, tmp_path):
         box.add(caption(box, speaker=speaker))
     assert headers(box) == ["Alex · Discord"] * 2
     box.clear()
-    box.add(caption(box, speaker=Speakers(people, 4)))
+    box.add(caption(box, speaker=Speakers(people + people[:2] * 2)))
     assert headers(box) == ["Alex + Sam + Mia + 4 more · Discord"]
     box.grab()
     long = tuple(Speaker(str(i), name) for i, name in enumerate(("W" * 32, "Sam", "M" * 32)))
     box.resize(400, 205)
-    box.add(caption(box, speaker=Speakers(long, 12)))
+    box.add(caption(box, speaker=Speakers(long + people * 4)))
     first, second, third, more = headers(box)[-1].split(" + ")
     assert first.endswith("…") and second == "Sam" and third.endswith("…") and more == "12 more"
+
+
+def test_only_three_people_have_a_picture_and_an_uncertain_line_says_so(box):
+    people = tuple(Speaker(str(i), name) for i, name in enumerate(("Alex", "Sam", "Mia", "Tom", "Eva")))
+    box.resize(700, 205)
+    box.add(caption(box, speaker=Speakers(people)))
+    (header,), line = box._card().headers, box.as_line(box._lines[-1][1])
+    assert header.people == people[:3] and header.text == "Alex + Sam + Mia + 2 more · Discord"
+    assert line.speaker == "Alex + Sam + Mia + Tom + Eva"  # everywhere else all of them
+    box.clear()
+    box.add(caption(box, speaker=UNKNOWN))
+    assert headers(box) == ["Unknown speaker · Discord"] and not box._card().headers[0].people
+    box.grab()
+    assert box.as_line(box._lines[-1][1]).speaker == "Unknown speaker"
 
 
 def test_names_stay_when_older_original_words_have_to_go(box):

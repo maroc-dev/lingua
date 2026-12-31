@@ -13,7 +13,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
 
 from lingua import history, models, settings, theme
-from lingua.discord import Speaker
+from lingua.discord import UNKNOWN, Speaker, Speakers
 from lingua.engine import Subtitle
 from lingua.identity import Identities
 from lingua.pages.history import HistoryPage
@@ -192,6 +192,24 @@ def page_for(app):
     QVBoxLayout(window).addWidget(page := HistoryPage(app))
     window.resize(700, 600)
     return window, page
+
+
+def test_history_names_everybody_and_says_when_nobody_knows(qt):
+    chosen = settings.Settings(sources=[settings.Source("Discord")])
+    store, people = history.History(), tuple(Speaker(str(i), f"Person {i}") for i in range(7))
+    said(store, chosen.sources[0], 1, speaker=Speakers(people))
+    said(store, chosen.sources[0], 2, speaker=UNKNOWN)
+    said(store, chosen.sources[0], 3)
+    app = fake_app(store, chosen)
+    window, page = page_for(app)
+    window.show()
+    everybody = " + ".join(person.name for person in people)
+    assert f"{everybody}: 行 1" in page.lines.toPlainText() and "Unknown speaker: 行 2" in page.lines.toPlainText()
+    assert "\n行 3" in page.lines.toPlainText()
+    assert page.lines.horizontalScrollBar().maximum() == 0  # they wrap
+    page.search.setText("person 6")
+    page._update()
+    assert "行 1" in page.lines.toPlainText() and "行 2" not in page.lines.toPlainText()
 
 
 def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):

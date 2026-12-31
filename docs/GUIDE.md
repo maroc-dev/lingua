@@ -90,8 +90,11 @@ The last subtitles, with the names of the speakers. Each one is forgotten five m
 
 The colour of the words being said, text size, background, theme and shortcuts.
 
-**Discord names**: press **Connect** and approve in Discord to see who said each line. When several people talk at once, Lingua names
-the first three and how many more there were. A line has no name when Lingua is not sure who said it. [More about Discord names](DISCORD.md).
+**Discord names**: press **Connect** and approve in Discord to see who said each line. When you add Discord as a source,
+Lingua asks whether to show who is speaking. Press **Connect** and approve in Discord, or **Not now** and connect later in
+**Settings**. When another person takes over, a new line begins. When people talk at once, the line names all of them, and only the
+subtitle box shortens that to the first three and how many more there were. It says **Unknown speaker** when Lingua cannot
+tell. [More about Discord names](DISCORD.md).
 
 ## Performance
 
