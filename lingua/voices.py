@@ -1,4 +1,4 @@
-"""Reads words and sentences aloud with the voices installed in Windows."""
+"""Reads words and sentences aloud, with Lingua's own voices and the ones installed in Windows."""
 import math
 import queue
 import sys
@@ -7,12 +7,15 @@ import threading
 from loguru import logger
 from PyQt5.QtCore import QObject, pyqtSignal
 
+from lingua import speakers
+
 # Language packs add OneCore voices; the classic SAPI list only has the older desktop ones.
 ONECORE, CLASSIC = r"SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens", r"SOFTWARE\Microsoft\Speech\Voices\Tokens"
 LANGUAGE_IDS = {0x09: "en", 0x04: "zh", 0x11: "ja", 0x12: "ko", 0x19: "ru",
                 0x16: "pt", 0x07: "de"}  # primary language of a Windows LCID
 LONGEST = 500
 STEP = 50  # ms between checks for a newer request while a voice speaks
+IDLE = 60  # seconds without a request until the last model leaves the memory
 FAILED = "Lingua could not read that aloud. Choose another voice on the Pronunciation page or add one in Windows."
 
 
@@ -62,6 +65,13 @@ def choices(found, language):
     return [(token, name) for token, name, codes in found if language in codes]
 
 
+def offered(found, language):
+    """The same with Lingua's own voices. The first one speaks until somebody chooses: Darian for English, and a voice of
+    Windows for the other languages."""
+    own, windows = speakers.choices(language), choices(found, language)
+    return own + windows if language == "en" else windows + own
+
+
 def sapi_rate(speed):
     """SAPI goes from a third (-10) to three times (10) the normal speed."""
     return round(10 * math.log(max(0.5, min(1.5, speed)), 3))
@@ -76,7 +86,7 @@ class Voices(QObject):
         self._jobs, self._thread, self._closed = queue.SimpleQueue(), None, False
 
     def choices(self, language):
-        return choices(installed(), language)
+        return offered(installed(), language)
 
     def available(self, language) -> bool:
         return bool(self.choices(language))
@@ -127,7 +137,9 @@ class Voices(QObject):
             if self._cancelled():
                 return True
             try:
-                speaker = Speaker(token, sapi_rate(self.settings.voice_rate))
+                own = token.partition(":")[0] in speakers.NAMES
+                speaker = (speakers.Speaker(token, max(0.5, min(1.5, self.settings.voice_rate))) if own
+                           else Speaker(token, sapi_rate(self.settings.voice_rate)))
             except OSError as exc:
                 logger.warning("voice {} failed: {}", found[token], exc)
                 continue
@@ -155,7 +167,11 @@ class Voices(QObject):
         return self._cancelled()
 
     def _latest(self):
-        job = self._jobs.get()
+        try:
+            job = self._jobs.get(timeout=IDLE)
+        except queue.Empty:
+            speakers.Speaker.forget()
+            job = self._jobs.get()
         while job is not None and not self._jobs.empty():
             job = self._jobs.get()
         return job

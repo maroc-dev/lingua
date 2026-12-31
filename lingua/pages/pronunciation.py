@@ -1,11 +1,11 @@
 """Choose and try the voices that read words aloud."""
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import QComboBox, QSizePolicy, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QComboBox, QMessageBox, QSizePolicy, QVBoxLayout, QWidget
 
-from lingua import voices
+from lingua import models, speakers, voices
 from lingua.models import LANGUAGES
-from lingua.widgets import Panel, Row, button, clear, heading, section, slider
+from lingua.widgets import Download, Panel, Row, button, clear, heading, label, section, slider
 
 SAMPLES = {
     "en": "Excuse me, could you tell me how to get to the station?",
@@ -23,7 +23,7 @@ class Pronunciation(QWidget):
 
     def __init__(self, app):
         super().__init__()
-        self.app = app
+        self.app, self._job = app, None
         self._page = QVBoxLayout(self)
 
     def opened(self):
@@ -33,7 +33,7 @@ class Pronunciation(QWidget):
         clear(self._page)
         chosen, found, rows, boxes = self.app.settings.voices, voices.installed(), Panel(), []
         for code, language in LANGUAGES.items():
-            offered = voices.choices(found, code)
+            offered = voices.offered(found, code)
             if offered:
                 choice = QComboBox(accessibleName=f"{language} voice")
                 for token, name in offered:
@@ -48,7 +48,8 @@ class Pronunciation(QWidget):
                 rows.add(Row(language, button("Open Speech settings",
                                               lambda: QDesktopServices.openUrl(QUrl("ms-settings:speech")),
                                               f"Add a {language} voice"), detail="No voice yet, choose Add voices there"))
-        for part in (heading(self.title), Panel(Row("Speed", self._speed())), section("Voices"), rows):
+        for part in (heading(self.title), Panel(Row("Speed", self._speed())), section("Voices"), rows,
+                     section("More voices"), self._more(found)):
             self._page.addWidget(part)
         self._page.addStretch(1)  # with 0 the panels would grow too
         widest = max((box.sizeHint().width() for box in boxes), default=0)
@@ -63,6 +64,61 @@ class Pronunciation(QWidget):
             self.app.save_soon()
         return slider("Speed", 50, 150, round(self.app.settings.voice_rate * 100),
                       lambda number: f"{number / 100:.1f}×", change, step=10)[0]
+
+    def _more(self, found):
+        """Lingua's own voices. They need no internet once they are here."""
+        rows, self._rows = Panel(), {}
+        if speakers.usable("darian"):
+            row = rows.add(Row("Darian Clear", label("Included", "value"), kind="name",
+                               detail="English, one voice. The lightest, and it starts at once"))
+            row.beside(label("Recommended", "accent"))
+        for key, model in models.VOICE.items():
+            name = f"{model.title}, {LANGUAGES[speakers.language(key)]}"
+            if models.installed(key):
+                control = button("Remove", lambda key=key: self._remove(key, found), f"Remove {name}")
+            else:
+                control = button("Download", lambda key=key: self._download(key), f"Download {name}")
+            control.setEnabled(not self._job)
+            self._rows[key] = rows.add(Row(model.title, label(models.size_text(model.size), "value"), control,
+                                           detail=model.note, kind="name"))
+        return rows
+
+    def _download(self, key):
+        self._job = Download([key], self)
+        self.rebuild()
+        self._job.progress.connect(lambda percent: self._rows[key].say(f"Downloading, {percent}%"))
+        self._job.done.connect(lambda: self._downloaded(key))
+        self._job.failed.connect(self._failed)
+        self._job.start()
+
+    def _downloaded(self, key):
+        """Whoever downloads a voice wants to hear it."""
+        self._job = None
+        self.app.settings.voices[speakers.language(key)] = f"{key}:{next(iter(speakers.NAMES[key]))}"
+        self.app.save_soon()
+        self.rebuild()
+
+    def _failed(self, message):
+        self._job = None
+        self.rebuild()
+        QMessageBox.warning(self, "Lingua", message)
+
+    def _remove(self, key, found):
+        code, chosen = speakers.language(key), self.app.settings.voices
+        offered = [token for token, _ in voices.offered(found, code)]
+        now = chosen[code] if chosen.get(code) in offered else offered[0]
+        if now.startswith(f"{key}:") and QMessageBox.question(
+                self, "Lingua", f"You are currently using {models.VOICE[key].title} for {LANGUAGES[code]}. Remove it anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        speakers.Speaker.forget()
+        models.remove(key)
+        if chosen.get(code, "").startswith(f"{key}:") and not models.installed(key):
+            del chosen[code]
+            self.app.save_soon()
+        self.rebuild()
+        if models.installed(key):
+            QMessageBox.warning(self, "Lingua", "Lingua still has this voice open. Try again in a moment.")
 
     def _choose(self, code, choice):
         self.app.settings.voices[code] = choice.currentData()

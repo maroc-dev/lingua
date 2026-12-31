@@ -106,7 +106,9 @@ class SourceDialog(QDialog):
         keys = models.options(*pair)
         self._choices = [ModelChoice(self.translation, key, *models.describe(key, *pair),
                                      checked=key == (wanted if wanted in keys else keys[0])) for key in keys]
-        self._models.addWidget(Panel(*self._choices))
+        panel = Panel(*self._choices)
+        self._models.addWidget(panel)
+        panel.show()  # in an open form Qt shows it later, and the height below would leave it out
         body = self.scroll.widget()
         body.ensurePolished()
         body.layout().activate()

@@ -19,11 +19,11 @@ Lingua looks for a new version once a day and shows an **Update** button when th
 - **Click without edit mode**, in the same menu, lets you click words at any time. Clicks on the subtitles then no longer reach the app underneath.
 - Japanese and Chinese have a thin line below each word, once their dictionary is downloaded. **Mark words** in the same menu turns it off.
 - `Ctrl+Alt+H` hides or shows the subtitles. Lingua keeps listening while they are hidden.
-- **Languages**: another speech model, and removing models you no longer need.
+- **Languages**: another speech model, and a list of every downloaded model with its size. Press **Remove** to free the space of one you no longer use.
   - **Hear each sentence again** corrects the words and their translation once, a moment after each sentence. It makes [clearly fewer mistakes](docs/PERFORMANCE.md) and is off by default, because it costs memory and speed. It runs on the processor (English, German, Portuguese, Russian) or on a graphics card from NVIDIA, AMD or Intel (every language). With two cards, choose the one your game does not use.
   - **Advanced** sets how many threads of the processor Lingua may use.
 - **Dictionaries**: download one per language. They work offline.
-- **Pronunciation**: reads words aloud with the voices installed in Windows.
+- **Pronunciation**: reads words aloud. English starts with Darian Clear, a small voice that comes with Lingua. Chotu-TTS (English) and Kitten TTS 2 Pico (English, German, Portuguese, Russian) are optional downloads of 5 to 12 MB, and every voice installed in Windows works too.
 - **Layouts**: Gaming, Cinema, Communication and your own, with a shortcut or an app that switches to them.
 - **History**: the last subtitles. Each one is forgotten after five minutes, and none is saved.
 - **Performance**: what Lingua costs. [Measurements of the overlays](docs/PERFORMANCE.md).

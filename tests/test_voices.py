@@ -12,7 +12,7 @@ import pytest
 from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtWidgets import QApplication, QComboBox, QPushButton, QSlider
 
-from lingua import models, settings, source_dialog, voices
+from lingua import models, settings, source_dialog, speakers, voices
 from lingua.models import LANGUAGES
 from lingua.pages import pronunciation
 from voxgo.audio import process_loopback
@@ -26,6 +26,7 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 @pytest.fixture(autouse=True)
 def data(tmp_path, monkeypatch):
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    monkeypatch.setattr(speakers, "usable", lambda key: False)  # only the voices of Windows, see test_speakers.py
 
 
 @pytest.fixture(scope="session")

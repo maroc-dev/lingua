@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 license = "GPL-3.0-only"
 dependencies = [
     "aiohttp", "ctranslate2", "faster-whisper", "loguru", "numpy", "psutil", "PyQt5", "sentencepiece", "sherpa-onnx",
-    "soxr", "webrtcvad-wheels",
+    "soxr", "uccharan", "webrtcvad-wheels",
 ]
 
 [project.optional-dependencies]

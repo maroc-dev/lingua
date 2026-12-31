@@ -22,7 +22,7 @@ Lingua reads browser window titles to recognize a video website, and does not sa
 
 ## What goes over the internet
 
-- **Hugging Face and GitHub**, when you download a model or a dictionary.
+- **Hugging Face and GitHub**, when you download a model, a voice or a dictionary.
 - **GitHub**, at most once a day, to look for a new version, and when you press **Update**.
 - **A video website** such as YouTube, for its icon, when a source plays it and the icon is not on your PC yet.
 - **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak
@@ -41,7 +41,7 @@ when they speak. Lingua asks for no messages. Names stay in memory and are never
 - **Subtitles**: they go by themselves after five minutes. **Clear** on the History page forgets them at once.
 - **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, open **User Settings**,
   **Authorized Apps** in Discord and remove Lingua, or your own application if you connected with its ID.
-- **Models and dictionaries**: **Remove** on the Languages and Dictionaries pages. Uninstalling removes them all.
+- **Models and dictionaries**: **Remove** on the Languages, Pronunciation and Dictionaries pages. Uninstalling removes them all.
 - **Everything else**: quit Lingua and delete the folder `%LOCALAPPDATA%\Lingua`.
 
 Questions: [open an issue on GitHub](https://github.com/maroc-dev/lingua/issues). Issues are public.

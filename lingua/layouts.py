@@ -96,6 +96,8 @@ class Layouts(QObject):
         self.profiles = app.settings.layouts
         if not self.profiles:  # Custom is what the user has now, the built-ins fill themselves when first used
             self.profiles.extend(Profile(kind.capitalize(), kind) for kind in KINDS)
+            if not app.settings.sources:  # a new user; anyone else keeps the arrangement they have
+                self.active = "Communication"
         for profile in self.profiles:
             profile.kind = profile.kind if profile.kind in KINDS else "custom"
         if self.active not in [profile.name for profile in self.profiles]:
@@ -190,7 +192,10 @@ class Layouts(QObject):
 
     def added(self, source):
         """A new source gets the active built-in profile's look and a free place before anything remembers it."""
+        accent, original = source.look.accent, source.look.show_original
         self._load(self.get(self.active), [source])
+        source.look.accent = accent
+        source.look.show_original &= original  # switched off in the form just now
         overlay = self.app.overlays[source.id]
         overlay.place()
         self.uncover(overlay, [other.geometry() for other in self.app.overlays.values() if other is not overlay])

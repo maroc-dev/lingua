@@ -432,9 +432,16 @@ class Engine(QObject):
 
     def use_threads(self, speech, translation):
         """How many each of the two may use, also from the next start on, because the models must load again for it."""
-        self._speech_threads, self.translator = speech, Translator(translation)
+        self._speech_threads, self._translation_threads, self.translator = speech, translation, Translator(translation)
         self.use_speech_model(self.speech_model)
         self.use_check(*self._chosen)
+
+    def forget(self, key):
+        """Lets go of a model that will be removed. The caller stops the sources that use it."""
+        if key in models.TRANSLATION:
+            self.translator = Translator(self._translation_threads)
+        elif key == self.speech_model:
+            self.use_speech_model(key)
 
     def use_check(self, kind, card):
         """Takes effect at once, without a new start of the sources."""

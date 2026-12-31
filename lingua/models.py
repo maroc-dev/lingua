@@ -26,6 +26,7 @@ class File:
     name: str
     size: int
     sha256: str
+    url: str = ""  # for one that is not in the repository of its model under this name
 
 
 @dataclass(frozen=True)
@@ -198,6 +199,77 @@ CHECK = {
 }
 CHECK_LANGUAGES = {"processor": {"en", "de", "pt", "ru"}, "graphics": set(LANGUAGES)}
 
+_CHOTU = "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/662392cb74844d8e829ca5a0a444a9cab77346ee"
+_KITTEN = "https://huggingface.co/KittenML/kitten-tts-2-pico/resolve/a5632deac7d92f6178db814d933eba746a97f2dc"
+_WORDS = "https://github.com/cB-Sigma/uccharan/releases/download/v1.4.2"  # how words are said
+
+# These read aloud. Darian is not here, because it comes with Lingua.
+VOICE = {
+    "chotu": Model("Chotu-TTS", "English, six voices. Always speaks at normal speed", frozenset(),
+        "KingNish/Chotu-TTS-v0.3", "662392cb74844d8e829ca5a0a444a9cab77346ee", "Apache-2.0", (
+        File("model.ctts", 2970944, "c3d2d386bd1bbb673aac05533652fe9dd554ab32fb9278cb091b87eb7d31188e",
+             f"{_CHOTU}/chotu_v0_3_fp32.ctts"),
+        File("vocab.json", 1144, "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+             f"{_CHOTU}/vocab.json"),
+        File("af_heart.bin", 4992, "6d8274c3e22e2cbae7a528e676c000deb4ddc582e08af593f5710f17395505ec",
+             f"{_CHOTU}/voices_ctts/af_heart.bin"),
+        File("af_bella.bin", 4992, "9365a43e66a48f155b981036dfecb0a55b9cedb93118d28c5b814c155b873086",
+             f"{_CHOTU}/voices_ctts/af_bella.bin"),
+        File("af_nicole.bin", 4992, "274c59156a7ca65b363f52450d963a12ec90886390c8145ef42280a2d5a28557",
+             f"{_CHOTU}/voices_ctts/af_nicole.bin"),
+        File("am_adam.bin", 4992, "b01e2441eed67d8a2b3e756c8bcceaef7555be1c6cfb6937655bdf3ff71b4eb9",
+             f"{_CHOTU}/voices_ctts/am_adam.bin"),
+        File("am_fenrir.bin", 4992, "90bff87d3c60f4ffe290121de47222e66743474eddace5a777e178029342ba6f",
+             f"{_CHOTU}/voices_ctts/am_fenrir.bin"),
+        File("am_michael.bin", 4992, "fa9d622bbc760256bc108646852dbd5336b2d10320b52786bf2045dd93a0b555",
+             f"{_CHOTU}/voices_ctts/am_michael.bin"),
+        File("kokoro-en-us.ucd", 1914413, "05a70e6f2314c04fcfc7b0a50387025a4919436551cb69a6074417df0641aa76",
+             f"{_WORDS}/kokoro-en-us.ucd"),
+    )),
+    "kitten-en": Model("Kitten TTS 2 Pico", "English, four voices. Slower to start", frozenset(),
+        "KittenML/kitten-tts-2-pico", "a5632deac7d92f6178db814d933eba746a97f2dc", "Apache-2.0", (
+        File("model.onnx", 7953526, "1968e082b71154a1e0e64ebea01d659b75683729b23869d021e183364dcd338a",
+             f"{_KITTEN}/kitten_tts_2_pico_en.onnx"),
+        File("voices.npz", 2089952, "48496124eef320b70ccf741d871e401889597d5e14e15e6b2116bdc6100f1a0c",
+             f"{_KITTEN}/voices_en.npz"),
+        File("vocab.json", 1313, "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046",
+             f"{_KITTEN}/vocab.json"),
+        File("kokoro-en-us.ucd", 1914413, "05a70e6f2314c04fcfc7b0a50387025a4919436551cb69a6074417df0641aa76",
+             f"{_WORDS}/kokoro-en-us.ucd"),
+    )),
+    "kitten-de": Model("Kitten TTS 2 Pico", "German, four voices. Slower to start", frozenset(),
+        "KittenML/kitten-tts-2-pico", "a5632deac7d92f6178db814d933eba746a97f2dc", "Apache-2.0", (
+        File("model.onnx", 7953526, "882d9b2bb7605751841398a5cc098973ac3c7b062929c22197ba80dbe1c96c51",
+             f"{_KITTEN}/kitten_tts_2_pico_de.onnx"),
+        File("voices.npz", 2089942, "fc4c7a8548f54e0378aa0d5e1b134a4d13ae9142b095edb2340248dc99a0398f",
+             f"{_KITTEN}/voices_de.npz"),
+        File("vocab.json", 1313, "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046",
+             f"{_KITTEN}/vocab.json"),
+        File("de.ucd", 372646, "5a604a6503873a2d7f1e53c647e39a463b7696d8a8b20baf6be4ad5c610ea9cf",
+             f"{_WORDS}/de.ucd"),
+    )),
+    "kitten-pt": Model("Kitten TTS 2 Pico", "Brazilian Portuguese, four voices. Slower to start", frozenset(),
+        "KittenML/kitten-tts-2-pico", "a5632deac7d92f6178db814d933eba746a97f2dc", "Apache-2.0", (
+        File("model.onnx", 7953526, "868599329a26a906c2c77f2a5c1e7e3ebef9be7a2f22c95e5c2d272592c13feb",
+             f"{_KITTEN}/kitten_tts_2_pico_pt.onnx"),
+        File("voices.npz", 2089960, "8fcc5244c6e9a6ba48e7c80bf2de490203b75729f2e905abaabce95d74f36ad7",
+             f"{_KITTEN}/voices_pt.npz"),
+        File("vocab.json", 1313, "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046",
+             f"{_KITTEN}/vocab.json"),
+        File("pt-br.ucd", 170933, "181a522f2df06ed6897ed67b2f0235f4162390ab215d15d72182caa863fb199c",
+             f"{_WORDS}/pt-br.ucd"),
+    )),
+    "kitten-ru": Model("Kitten TTS 2 Pico", "Russian, four voices. Slower to start", frozenset(),
+        "KittenML/kitten-tts-2-pico", "a5632deac7d92f6178db814d933eba746a97f2dc", "Apache-2.0", (
+        File("model.onnx", 7953526, "14ce38c483fcf234b707422158446d545c9cd07d51d95195297045617d30f41a",
+             f"{_KITTEN}/kitten_tts_2_pico_ru.onnx"),
+        File("voices.npz", 2089956, "76f67e934c4400dbc0f10efb135e8c9011781d0f23286bd45a0a9d29a6c43c3d",
+             f"{_KITTEN}/voices_ru.npz"),
+        File("vocab.json", 1313, "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046",
+             f"{_KITTEN}/vocab.json"),
+    )),
+}
+
 
 @dataclass(frozen=True)
 class DictionaryModel:
@@ -288,6 +360,12 @@ def options(source, target):
     return [key for key, model in TRANSLATION.items() if (source, target) in model.pairs]
 
 
+def translation(source):
+    """The key of the model that translates for a source. One it cannot use any more counts as the recommended one."""
+    keys = options(source.listen, source.learn)
+    return source.model if source.model in keys else keys[0]
+
+
 def other_languages(key, source, target):
     """What else this download is good for, as shown next to its size."""
     model = TRANSLATION[key]
@@ -315,7 +393,7 @@ def describe(key, source="", target=""):
 def _model(key):
     if key.startswith("dictionary-"):
         return DICTIONARY[key.removeprefix("dictionary-")]
-    return SPEECH.get(key) or CHECK.get(key) or TRANSLATION[key]
+    return SPEECH.get(key) or CHECK.get(key) or VOICE.get(key) or TRANSLATION[key]
 
 
 def dictionary_key(language):
@@ -354,8 +432,18 @@ def damaged(key):
 
 
 def remove(key):
+    """All of it, or nothing while Windows still has one of its files open."""
     _model(key)  # refuse anything that is not in the catalogue
-    shutil.rmtree(folder(key), ignore_errors=True)
+    if not folder(key).exists():
+        return
+    try:
+        gone = tempfile.mkdtemp(prefix=".download-", dir=models_dir())  # the next download clears what stays in it
+        try:
+            os.rename(folder(key), Path(gone) / key)
+        finally:
+            shutil.rmtree(gone, ignore_errors=True)
+    except OSError:
+        pass  # installed() still says yes
 
 
 def download(key, progress=lambda done, total: None, cancelled=lambda: False) -> Path:
@@ -377,7 +465,7 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
                 raise OSError(f"Not enough free disk space: {model.title} needs {size_text(model.size)}.")
             is_dictionary = isinstance(model, DictionaryModel)
             for item in (model.file,) if is_dictionary else model.files:
-                url = (model.url if is_dictionary else
+                url = (model.url if is_dictionary else item.url or
                        f"https://huggingface.co/{model.repository}/resolve/{model.revision}/{item.name}")
                 request = urllib.request.Request(url, headers={"User-Agent": "Lingua"})
                 digest, got = hashlib.sha256(), 0

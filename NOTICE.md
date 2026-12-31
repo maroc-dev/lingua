@@ -15,6 +15,8 @@ removed, and recording everything except Lingua itself was added.
 | Whisper Base, Whisper Small | OpenAI, converted by Systran | MIT |
 | Parakeet TDT 0.6B v3, shown as Parakeet | [NVIDIA](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), converted to ONNX int8 by csukuangfj | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Whisper Large v3 Turbo, shown as Whisper Large Turbo | OpenAI, converted by ggerganov | MIT |
+| Chotu-TTS v0.3 | [KingNish](https://huggingface.co/KingNish/Chotu-TTS-v0.3) | Apache 2.0 |
+| Kitten TTS 2 Pico | [KittenML](https://huggingface.co/KittenML/kitten-tts-2-pico) | Apache 2.0 |
 | FuguMT | [staka](https://huggingface.co/staka) | CC BY-SA 4.0 |
 | OPUS-MT | Helsinki-NLP, University of Helsinki. Portuguese and German converted to CTranslate2 int8 by sankity | Apache 2.0, Russian to English and English to German CC BY 4.0 |
 | M2M100, M2M100 Large | Meta AI | MIT |
@@ -32,6 +34,11 @@ the folder `licenses` of the installed app.
 Copyright (c) 2024 sandrohanea. Two parts of whisper.cpp have authors of their own, also under the MIT License: YaRN,
 Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng, and tinyBLAS from llamafile, Copyright 2024 Mozilla Foundation. It runs
 Whisper Large Turbo. The text of the MIT License, which is the same for all of them, is in `licenses/onnxruntime`.
+
+**Voices.** The installer includes [Darian](https://github.com/AustinAWay/Darian-Voice) with its voice Clear, MIT License, Copyright
+(c) Austin Way, with words from the CMU Pronouncing Dictionary; the engine of [Chotu-TTS](https://github.com/KingNish24/chotu-tts),
+Apache License 2.0; and [uccharan](https://github.com/cB-Sigma/uccharan) 1.4.2, Apache License 2.0, which turns text into sounds. Its
+word lists come with the voices you download. The licence texts are in the folder `licenses` of the installed app.
 
 **Dictionaries.** Not included. Lingua downloads the ones you choose and turns them into a search file on your PC, keeping
 the words, readings and meanings:

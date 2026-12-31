@@ -1434,6 +1434,16 @@ typing-extensions==4.16.0 \
     #   anyio
     #   httpx2
     #   huggingface-hub
+uccharan==1.4.2 \
+    --hash=sha256:34e3340318c95d26761b80a0f7ed52092d599c4b4d1f2d8c02df663743345697 \
+    --hash=sha256:55ac3c1912d164ac1dc38aa81cc2ad714871bec339b9ec33f0390080d8621e07 \
+    --hash=sha256:852e6dcd5eb53bafd5d567267ce23fcbf281063839c4838da6b417f80fb4c3c6 \
+    --hash=sha256:963c974d477670693c62be0642f52e801077aaaa05996b6933da048a175cfa26 \
+    --hash=sha256:a424a23a80e2bc33a74f1e9f1d2f1dc2ce95b58cfe0f3f53ffa9058dfc921940 \
+    --hash=sha256:b33e58694e1722f3b95af69e9371345a07a6f22297a497a0f8458bc5d9d73685 \
+    --hash=sha256:ba3b666e5b502b72a5685992ac850a88eb0e05b5cf6a72aec755894a3d338e99 \
+    --hash=sha256:fe8d9c69d1afa9cf35c8c4982b9faf94fbd37d90b40fb23b4095b95cbe92a970
+    # via lingua (pyproject.toml)
 webrtcvad-wheels==2.0.14.post1 \
     --hash=sha256:0719c8c11ebbaf295e8dd025bcad81b5fc3b186e04e3203fe2fa63a46eed8cf5 \
     --hash=sha256:082e09967ae59ee8da87ddb10353cd99da97eb113462c6059e55a75c0b57dff1 \

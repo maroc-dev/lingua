@@ -11,7 +11,7 @@ from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import lingua
-from lingua import settings, source_menu, theme
+from lingua import models, settings, source_menu, theme
 from lingua.dictionary import Dictionary
 from lingua.discord import Discord
 from lingua.engine import STALE_SECONDS, STOPPED, Engine
@@ -228,6 +228,15 @@ class App(QObject):
         self.engine.use_speech_model(key)
         for source in self.settings.sources:
             self.engine.restart(source)
+
+    def forget_model(self, key):
+        """Before its files are removed. Whatever uses it stops."""
+        if key == self.settings.check:
+            self.use_check("off", self.settings.graphics_card)
+        for source in self.settings.sources:
+            if key in (self.settings.speech_model, models.translation(source)):
+                self.engine.stop(source.id)
+        self.engine.forget(key)
 
     def use_check(self, kind, card=""):
         self.settings.check, self.settings.graphics_card = kind, card

@@ -4,18 +4,21 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QEvent, Qt
+from PyQt5.QtCore import QEvent, QRect, Qt
 from PyQt5.QtGui import QFocusEvent, QTextDocument
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QPushButton, QRadioButton,
-                             QSlider, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QMessageBox, QPushButton,
+                             QRadioButton, QSlider, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
 
-from lingua import app, history, models, settings, theme, widgets
+from lingua import app, history, models, settings, source_dialog, theme, widgets
 from lingua.engine import LISTENING, PAUSED, Subtitle
 from lingua.pages import dashboard
 from lingua.pages import languages as pages_languages
 from lingua.pages import performance as pages_performance
 from lingua.pages.settings import SettingsPage
+
+
+INSTALLED = models.installed
 
 
 @pytest.fixture(autouse=True)
@@ -386,3 +389,65 @@ def test_performance_says_how_long_the_second_hearing_takes(lingua, languages):
     lingua.engine.check.took.extend([None] * 4)
     page.show_numbers()
     assert "too busy" in page._again_row.detail.text()
+
+
+def test_the_source_form_keeps_room_for_the_models_after_another_language(qt, monkeypatch):
+    monkeypatch.setattr(source_dialog, "QGuiApplication", SimpleNamespace(primaryScreen=lambda: SimpleNamespace(
+        availableGeometry=lambda: QRect(0, 0, 1920, 1040))))
+    form = source_dialog.SourceDialog(settings.Settings(ready=True))
+    form.show()
+    for box in (form.listen, form.learn):
+        for index in range(box.count()):
+            box.setCurrentIndex(index)
+            qt.processEvents()
+            assert form.scroll.height() == form.scroll.widget().layout().heightForWidth(560), box.currentText()
+    form.close()
+
+
+def test_every_downloaded_model_can_be_removed_and_one_in_use_asks_first(qt, lingua, languages, monkeypatch):
+    lingua.settings.check = "processor"
+    for key in ("live", "processor", "graphics"):
+        for file in models._model(key).files:
+            path = models.folder(key) / file.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as out:
+                out.truncate(file.size)  # takes no real space
+    monkeypatch.setattr(models, "installed", INSTALLED)  # what is on the disk counts from here
+    told, asked, answer, stopped = [], [], [QMessageBox.No], []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *said: told.append(said[2]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *said: asked.append(said[2]) or answer[0])
+    monkeypatch.setattr(lingua.engine, "stop", stopped.append)
+    languages.rebuild()
+
+    def remove(title):
+        next(push for push in languages._have.findChildren(QPushButton) if title in push.accessibleName()).click()
+    rename, held = models.os.rename, [1, 1]
+
+    def busy(*paths):
+        if held:
+            held.pop()
+            raise PermissionError
+        rename(*paths)
+    monkeypatch.setattr(models.os, "rename", busy)
+    remove(models.CHECK["graphics"].title)
+    assert models.installed("graphics")  # Windows has a file open, so it is whole and not half of it
+    wait(qt, lambda: not models.folder("graphics").exists())
+    assert not asked and not told and not stopped
+    remove(models.CHECK["processor"].title)
+    assert "currently using Parakeet" in asked[0] and models.installed("processor") and lingua.settings.check == "processor"
+    answer[0] = QMessageBox.Yes
+    remove(models.CHECK["processor"].title)
+    assert not models.installed("processor") and settings.load().check == "off" and not stopped
+    remove("Nemotron")
+    assert not models.installed("live") and stopped == [source.id for source in lingua.settings.sources]
+    assert not told and not list(models.models_dir().glob(".download-*"))
+
+
+def test_removing_a_translation_model_stops_only_the_sources_that_use_it(lingua, monkeypatch):
+    game, film = lingua.settings.sources
+    game.listen, game.learn, game.model = "en", "ja", ""  # none chosen means the recommended one
+    film.listen, film.learn, film.model = "en", "ja", "m2m100"
+    stopped, before = [], lingua.engine.translator
+    monkeypatch.setattr(lingua.engine, "stop", stopped.append)
+    lingua.forget_model(models.options("en", "ja")[0])
+    assert stopped == [game.id] and lingua.engine.translator is not before

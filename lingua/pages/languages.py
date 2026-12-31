@@ -1,5 +1,6 @@
 """The language models."""
 import threading
+import time
 from contextlib import suppress
 
 from PyQt5.QtCore import QTimer, pyqtSignal
@@ -25,6 +26,8 @@ class Languages(QWidget):
         self._found.connect(self._show_cards)
         self._soon = QTimer(self, singleShot=True, interval=700)
         self._soon.timeout.connect(self._use_threads)
+        self._retry = QTimer(self, singleShot=True, interval=250)
+        self._retry.timeout.connect(self._try_to_remove)
         app.engine.check_failed.connect(lambda: self.isVisible() and self._show_cards(self._cards))
 
     def opened(self):
@@ -48,13 +51,14 @@ class Languages(QWidget):
         self.card = QComboBox(accessibleName="Graphics card", minimumWidth=240)
         self.card.activated.connect(lambda: self.app.use_check("graphics", self.card.currentText()))
         self._card_row = Row("Graphics card", self.card, detail="Best is one that your game does not use")
-        have = [self._translation(key) for key in models.TRANSLATION if models.installed(key)]
+        have = [self._downloaded_row(key) for key in (*models.SPEECH, *models.CHECK, *models.TRANSLATION)
+                if models.installed(key)]
+        self._have = Panel(*have) if have else label("None yet. Add a source to download one.", "muted")
         self.advanced = Fold("Advanced", self._threads(), self._open)
         self.advanced.head.toggled.connect(lambda opened: setattr(self, "_open", opened))
         for part in (heading("Languages"), section("Speech recognition", first=True), Panel(*self._speech.values()),
                      section("Hear each sentence again"), Panel(*self.checks.values(), self._card_row),
-                     section("Translation"),
-                     Panel(*have) if have else label("None yet. Add a source to download one.", "muted"), self.advanced):
+                     section("Downloaded models"), self._have, self.advanced):
             self._page.addWidget(part)
         self._page.addStretch(1)  # with 0 the panels would grow too
         self._show_cards(self._cards)
@@ -129,14 +133,20 @@ class Languages(QWidget):
             bar.setValue(getattr(Settings, field))
         self._use_threads()
 
-    def _translation(self, key):
-        model, pairs = models.TRANSLATION[key], sorted(models.TRANSLATION[key].pairs)
-        covers = "Every language" if len(pairs) > 1 else " to ".join(LANGUAGES[code] for code in pairs[0])
-        users = [self.app.identities.name(source) for source in self.app.settings.sources if source.model == key]
-        detail = f"{model.title}, {models.size_text(model.size)}" + (f", used by {' and '.join(users)}" if users else "")
-        if users:
-            return Row(covers, label("Downloaded", "value"), detail=detail)
-        return Row(covers, button("Remove", lambda: self._remove(key), f"Remove {model.title}, {covers}"), detail=detail)
+    def _downloaded_row(self, key):
+        settings, translation = self.app.settings, models.TRANSLATION.get(key)
+        model = translation or models.SPEECH.get(key) or models.CHECK[key]
+        if translation:
+            pairs = sorted(model.pairs)
+            does = "Translates " + ("every language" if len(pairs) > 1 else " to ".join(LANGUAGES[code] for code in pairs[0]))
+        else:
+            does = "Speech recognition" if key in models.SPEECH else "Hears each sentence again"
+        users = [self.app.identities.name(source) for source in settings.sources if models.translation(source) == key]
+        detail = f"{does}, {models.size_text(model.size)}" + (f", used by {' and '.join(users)}" if users else "")
+        used = bool(users) or key in (settings.speech_model, settings.check)
+        return Row(model.title, *([label("In use", "value")] if used else []),
+                   button("Remove", lambda: self._remove(key, model.title if used else ""), f"Remove {model.title}, {does}"),
+                   detail=detail)
 
     def _use_check(self, key):
         self.app.use_check(key, self.app.settings.graphics_card)
@@ -147,8 +157,8 @@ class Languages(QWidget):
             self.rebuild()
             return
         choices = self._speech | self.checks
-        for choice in choices.values():
-            choice.setEnabled(False)
+        for part in (*choices.values(), self._have):
+            part.setEnabled(False)
         self._job = Download([key], self)
         self._job.progress.connect(lambda percent: choices[key].say(f"Downloading, {percent}%"))
         self._job.done.connect(lambda: self._downloaded(key, use))
@@ -165,6 +175,24 @@ class Languages(QWidget):
         self.rebuild()
         QMessageBox.warning(self, "Lingua", message)
 
-    def _remove(self, key):
+    def _remove(self, key, used=""):
+        """used: its title when something uses it right now."""
+        stops = ("Sentences are not heard again until you choose it again." if key in models.CHECK else
+                 "Subtitles that need it stop until you download it again or choose another one.")
+        if used and QMessageBox.question(self, "Lingua", f"You are currently using {used}. Remove it anyway? {stops}",
+                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.app.forget_model(key)
+        self._have.setEnabled(False)
+        self._going = key, time.monotonic() + 10  # stopping the capture can take six seconds
+        self._try_to_remove()
+
+    def _try_to_remove(self):
+        key, until = self._going
         models.remove(key)
+        if models.installed(key) and time.monotonic() < until:
+            self._retry.start()
+            return
         self.rebuild()
+        if models.installed(key):
+            QMessageBox.warning(self, "Lingua", "Lingua still has this model open. Try again in a moment.")

@@ -629,3 +629,21 @@ def test_an_app_lent_to_another_layout_and_given_back_still_switches(lingua):
     layouts_.add_app("Gaming", "C:/game.exe")
     layouts_.foreground("C:/game.exe")
     assert layouts_.active == "Gaming"
+
+
+def test_a_new_user_starts_with_communication_and_the_form_still_counts(qt, monkeypatch):
+    settings.save(settings.Settings(look=settings.Look(accent="#7DB8F0")))
+    lingua = app.App(qt)
+    source = settings.Source("Game", look=replace(lingua.settings.look, show_original=False))
+    monkeypatch.setattr(app, "SourceDialog", lambda *_: SimpleNamespace(exec_=lambda: True, source=source))
+    monkeypatch.setattr(lingua, "start_source", lambda _: None)
+    lingua.add_source()
+    assert lingua.layouts.active == settings.load().active_layout == "Communication"
+    assert source.look.seconds == 10 and source.place.x > 0.5
+    assert source.look.accent == "#7DB8F0" and not source.look.show_original
+    lingua.window.close()
+    lingua.tray.hide()
+
+
+def test_someone_with_sources_from_before_layouts_keeps_their_arrangement(lingua):
+    assert lingua.layouts.active == "Custom" and lingua.settings.sources[0].place == settings.Place()
