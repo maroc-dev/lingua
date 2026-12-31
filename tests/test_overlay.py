@@ -2,7 +2,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QPoint, QPointF, Qt
+from PyQt5.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QMouseEvent, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QSpinBox
@@ -638,3 +638,14 @@ def test_the_box_comes_above_others_once_for_each_sentence(box, monkeypatch):
     monkeypatch.setattr(QApplication, "activePopupWidget", lambda: box)  # it must not cover an open word window
     box.add(caption(box))
     assert len(raised) == 3
+
+
+def test_a_long_live_sentence_fits_every_size_of_the_box(qt):
+    words = ("We have to cross the old stone bridge before the sun goes down " * 4).split()
+    for height in range(100, 420, 10):
+        before = None
+        for count in range(1, len(words), 2):
+            line = Subtitle("x", " ".join(words[:count]), "日が沈む前に古い石の橋を渡らなければなりません" * (1 + count // 12), 1.0,
+                            line=1, final=False)
+            before = overlay.CardLayout(QRect(0, 0, 400, height), Source("App"), "App", [line], False, before=before)
+            assert 0 <= before.card.top() <= before.card.bottom() == height - 1

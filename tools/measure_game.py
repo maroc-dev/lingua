@@ -6,7 +6,6 @@ Lingua is the real app with the real models. Only the recording is replaced, by 
 (CC BY 4.0). While the game plays alone, Lingua is stopped in its tracks, so both are measured in turns within seconds.
 """
 import argparse
-import ctypes
 import faulthandler
 import hashlib
 import itertools
@@ -20,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -79,21 +79,20 @@ def play(threads):
 def listen(speech, translation):
     """Lingua. Each line it reads says how many sources to start, how they talk, and whether the game goes first."""
     faulthandler.enable()
-    if sys.platform == "win32":  # Qt brings these from 2020, and the speech engine crashes on them. The installer does the same.
-        for name in ("msvcp140.dll", "msvcp140_1.dll"):
-            ctypes.WinDLL(str(Path(os.environ["SystemRoot"]) / "System32" / name))
+    from lingua import app, engine, settings  # before Qt, which brings a C++ runtime too old for the speech engine
+    from lingua.paths import data_dir
     import soxr
     from loguru import logger
     from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
     from PyQt5.QtWidgets import QApplication
 
-    from lingua import app, engine, settings
-    from lingua.paths import data_dir
     from voxgo.audio.capture import SystemAudioCapture
     from voxgo.runtime import priority
 
     logger.remove()
     logger.add(sys.stderr, level="WARNING")
+    # PyQt ends the program after an error in a slot, and without a console Windows never shows which one it was.
+    sys.excepthook = lambda *error: (traceback.print_exception(*error), os._exit(1))
     said = soxr.resample(np.load(data_dir() / "measure-speech.npy"), engine.RATE, 44100)
     said = (np.clip(said, -1, 1) * 32767).astype("<i2")
     quiet = np.zeros(4410, "<i2").tobytes()

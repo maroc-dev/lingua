@@ -32,3 +32,4 @@ def forgotten_apps(monkeypatch):
         layouts._unhook()
         with suppress(AttributeError, RuntimeError):  # a stand-in for the app, or one that is gone
             layouts.app._save_soon.stop()
+            layouts.app.engine.close()  # or its threads stay until the last test

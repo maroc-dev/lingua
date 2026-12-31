@@ -281,7 +281,7 @@ class CardLayout:
             height = self.bottom + PAD
             if lines[-1].line:  # a sentence that still grows has its room from the start, so the card stays as it is
                 height = max(height, self._reserve(source) + PAD, before.card.height() if before else 0)
-            self.card.setTop(area.bottom() + 1 - min(area.height(), height))
+            self.card.setTop(area.bottom() + 1 - min(area.height(), ceil(height)))  # a fraction once rows roll away
         self.origin = QPointF(self.card.topLeft() + QPoint(PAD, 0))
         self.clip = QRectF(self.card.adjusted(PAD, top, -PAD, -PAD))
         self.avatars = {header.speaker.avatar: _avatar(header.speaker.avatar, self.icon)

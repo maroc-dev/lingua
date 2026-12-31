@@ -418,7 +418,7 @@ class Engine(QObject):
         self.sessions = {}
         self.numbers = count(1)  # of the lines
         self._waiting = OrderedDict()  # source id: {line number: (session, sentence)}, both oldest first
-        self._work, self._translating = threading.Condition(), False
+        self._work, self._translating, self._closed = threading.Condition(), False, False
         self.check, self._chosen = Check(self), (check, card)
         self.use_threads(*threads)
         threading.Thread(target=self._translate, name="translator", daemon=True).start()
@@ -488,6 +488,9 @@ class Engine(QObject):
         for source_id in list(self.sessions):
             self.stop(source_id)
         self.check.close()
+        with self._work:
+            self._closed = True
+            self._work.notify_all()
         until = time.monotonic() + 1
         for worker in self._stopping:
             worker.join(max(0, until - time.monotonic()))
@@ -558,6 +561,8 @@ class Engine(QObject):
             self._translating = False
             self._work.notify_all()
             while not self._waiting:
+                if self._closed:
+                    return None
                 self._work.wait()
             self._translating = True
             source_id = next((key for key, jobs in self._waiting.items() if next(iter(jobs.values()))[1].line.final),
@@ -575,8 +580,9 @@ class Engine(QObject):
         return session.paused or self.sessions.get(session.source.id) is not session
 
     def _translate(self):
-        while True:
-            self._translate_one(*self._next())  # no variable here may hold a sentence while this waits
+        while job := self._next():
+            self._translate_one(*job)
+            del job  # nothing here may hold a sentence while this waits
 
     def _translate_one(self, session, sentence):
         source, line = session.source, sentence.line  # more words can come in the meantime, but this one stays
