@@ -16,7 +16,7 @@ import pytest
 from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QAbstractButton, QApplication, QLabel
+from PyQt5.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
 from lingua import dictionary as dictionary_module, history as history_module, models, theme
 from lingua.dictionary import Dictionary, Entry, Word
@@ -946,7 +946,10 @@ def test_clear_empties_the_sentence_window():
     QApplication.sendEvent(popup.window, QEvent(QEvent.WindowDeactivate))  # left over from the last time it was open
     QApplication.processEvents()
     assert popup.window.isVisible() and popup.sentence
-    QApplication.setActiveWindow(None)  # a click into the game behind it
+    behind = QWidget()  # a click into the game behind it
+    behind.show()
+    behind.activateWindow()
+    assert QTest.qWaitForWindowActive(behind)
     QApplication.processEvents()
     assert not popup.window.isVisible() and not popup.sentence
 
