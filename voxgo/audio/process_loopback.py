@@ -3,7 +3,8 @@
 Uses the public ActivateAudioInterfaceAsync API (Windows build 20348+).
 All COM/audio operations live on one worker; no system-audio fallback.
 Lingua change: "system" mode captures every process except this one, so our own
-speech output is never subtitled and no output device has to be chosen.
+speech output is never subtitled and no output device has to be chosen. An app that
+started this one cannot be captured, because its process tree includes this one.
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -11,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 import numpy as np
@@ -85,6 +87,10 @@ class ProcessUnavailable(RuntimeError):
     """A saved identity is gone or cannot be selected unambiguously."""
 
 
+class OwnVoice(RuntimeError):
+    """The recording of this app would include what Lingua reads aloud."""
+
+
 class _ProcessEntry(C.Structure):
     _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("pid", W.DWORD), ("heap", C.c_size_t),
                 ("module", W.DWORD), ("threads", W.DWORD), ("parent", W.DWORD), ("priority", C.c_long),
@@ -111,16 +117,50 @@ def root_process(rows, name):
     return [pid for pid, parent in same.items() if parent not in same]
 
 
+def _started_us(rows):
+    """This process and the running ones that started it. The recording of any of them includes this one."""
+    parents = {pid: parent for pid, parent, _ in rows}
+    found, pid, started = set(), os.getpid(), float("inf")
+    while pid in parents and pid not in found:
+        item = process_identity(pid)
+        if item:
+            if item["started"] > started:  # Windows gave the number of a closed parent to a newer program
+                break
+            started = item["started"]
+        found.add(pid)
+        pid = parents[pid]
+    return found
+
+
+def own_voice_problem(path):
+    """Why this app cannot be chosen, "" if it can."""
+    if path and not support_error():
+        try:
+            resolve_target(SimpleNamespace(process_path=path))
+        except OwnVoice as problem:
+            return str(problem)
+        except ProcessUnavailable:
+            pass
+    return ""
+
+
 def resolve_target(config):
     """Find a running app by its path, including apps that only live in the tray."""
     path = str(config.process_path or "").casefold()
     if not path:
         raise RuntimeError("Select an application first")
-    found = [process_identity(pid) for pid in root_process(list(_processes()), os.path.basename(path))]
+    rows = list(_processes())
+    found = [process_identity(pid) for pid in root_process(rows, os.path.basename(path))]
     found = [item for item in found if item and item["path"].casefold() == path]
     if not found:
         raise ProcessUnavailable("Waiting for the application to start.")
-    return min(found, key=lambda item: item["started"])
+    target = min(found, key=lambda item: item["started"])
+    if target["pid"] == os.getpid():
+        raise OwnVoice("Lingua cannot listen to itself. Choose another app or All PC audio.")
+    if target["pid"] in _started_us(rows):
+        raise OwnVoice("This app started Lingua, so it would also record what Lingua reads aloud. "
+                       "Choose All PC audio instead.")
+    return target
 
 
 class _Guid(C.Structure):

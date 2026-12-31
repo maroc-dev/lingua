@@ -7,18 +7,21 @@ speaker confidently, the subtitle appears without a name.
 
 1. Open the official Discord desktop app and sign in.
 2. In Lingua, open **Settings** and choose **Connect**.
-3. Approve the voice access request in Discord.
+3. Approve the voice access request in Discord. Discord may ask a second time, see below.
 4. Start a source that listens to Discord. Names appear while it runs. Hidden subtitles still count, paused ones do not.
 
 With Lingua's own Discord application this works only for up to 50 people who were invited as App Testers and accepted.
 [Discord RPC restrictions](https://docs.discord.com/developers/topics/rpc#restrictions)
 Everybody else can use an application of their own. If Discord gives no permission, Lingua says so and opens that part.
-The words in brackets are Discord's own error code. `invalid_scope` means that this account neither owns the application
-nor accepted an invitation to it.
+The words in brackets are Discord's own error code. `invalid_scope` means that Discord refused the permission Lingua asked
+for. It does not say why, and the owner of an application can get it too.
 
 Lingua asks for permission to read voice activity and nothing else. If Discord refuses that on its own, Lingua asks once
 more together with Discord's general `rpc` permission, which would also allow controlling the Discord app. Lingua only
 uses it to read who is in your voice channel and who speaks.
+
+One press on **Connect** leads to these two questions at most. If anything fails before you are signed in, Lingua says
+what to do and waits until you choose **Connect** again. A saved sign-in reconnects by itself, without a question.
 
 ## Use your own ID
 
@@ -41,7 +44,7 @@ and redirect settings, then try **Connect** again. [Discord OAuth2](https://docs
 - An access token and renewal token encrypted for your Windows user in Lingua's data folder. Lingua refreshes them as
   needed. While connected, Lingua reconnects after a restart with a pause between attempts.
 - Names and voice activity in memory while the channel is current. Lingua keeps up to 60 seconds of speech history.
-  Names also go into the subtitle history, which is saved only if you turn on **Keep history on this PC**.
+  Names also stand beside the subtitles on the History page, which are forgotten after five minutes and never saved.
 - Small, checked 64-pixel PNG avatars in the `avatars` folder of Lingua's data folder, named after Discord's avatar hashes.
   Avatars are requested from Discord's CDN when a participant speaks and a hash is available.
 

@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -11,9 +12,11 @@ import pytest
 from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtWidgets import QApplication, QComboBox, QPushButton, QSlider
 
-from lingua import settings, voices
+from lingua import models, settings, source_dialog, voices
 from lingua.models import LANGUAGES
 from lingua.pages import pronunciation
+from voxgo.audio import process_loopback
+from voxgo.audio.capture import AudioConfig
 
 VOICES = [("token-ja", "Haruka", {"ja"}), ("token-ja2", "Ayumi", {"ja"}), ("token-en", "Zira", {"en"})]
 linux = pytest.mark.skipif(sys.platform == "win32", reason="uses the fake speaker")
@@ -209,6 +212,25 @@ def test_say_returns_at_once_keeps_only_the_newest_and_is_plain_text(fake):
 
 
 @linux
+def test_what_was_read_aloud_is_not_kept(fake):
+    fake.done.set()
+    speech, _ = speaker()
+    speech.say("a secret", "en")
+    assert wait_for(lambda: fake.log and fake.log[-1][0] == "close")
+
+    def kept():
+        frame, found = sys._current_frames().get(speech._thread.ident), []
+        while frame:
+            found += [value for name, value in frame.f_locals.items() if name in ("job", "text")]
+            frame = frame.f_back
+        return found
+
+    try:
+        assert wait_for(lambda: not any(kept())), kept()
+    finally:
+        speech.close()
+
+
 def test_one_failure_does_not_spoil_the_next_request(fake):
     fake.done.set()
     fake.fail_once.add("token-en")
@@ -412,7 +434,6 @@ sys.stdin.readline()
 def test_whole_pc_capture_leaves_our_voice_out(root):
     import winsound
 
-    from voxgo.audio import process_loopback
     token, language = next(((token, sorted(codes)[0]) for token, _, codes in voices.installed()
                             if token.split("\\", 1)[1].startswith(root) and codes), (None, None))
     if token is None:
@@ -460,3 +481,52 @@ def test_whole_pc_capture_leaves_our_voice_out(root):
     assert loudest(voice, *spoken) > 1000
     assert loudest(everything_else, *before) > 1000 and loudest(everything_else, *after) > 1000
     assert loudest([(spoken[0], b"\0\0"), *everything_else], *spoken) < 50  # Windows may send nothing while it is silent
+
+
+@pytest.fixture
+def running(monkeypatch):
+    """The programs that run: (name, start time) by process number, each with the one that started it."""
+    us = os.getpid()
+    programs = {4: (0, "Explorer.exe", 1), 5: (4, "Steam.exe", 2), us: (5, "Lingua.exe", 3), 7: (4, "Game.exe", 4),
+                8: (99, "Old.exe", 5)}
+    monkeypatch.setattr(process_loopback, "support_error", lambda: "")
+    monkeypatch.setattr(process_loopback, "_processes", lambda: [(pid, row[0], row[1]) for pid, row in programs.items()])
+    monkeypatch.setattr(process_loopback, "process_identity", lambda pid: pid in programs and {
+        "pid": pid, "path": f"C:/{programs[pid][1]}", "started": programs[pid][2]} or None)
+    return programs
+
+
+def test_no_app_that_contains_lingua_is_recorded(running):
+    for name in ("Explorer", "Steam", "Lingua"):
+        capture = process_loopback.ProcessAudioCapture(AudioConfig(source_mode="process", process_path=f"c:/{name}.exe"))
+        with pytest.raises(process_loopback.OwnVoice, match="itself" if name == "Lingua" else "started Lingua"):
+            capture.start()
+    assert process_loopback.resolve_target(SimpleNamespace(process_path="C:/Game.exe"))["pid"] == 7
+    running[5] = (8, *running[5][1:])  # what started Steam is closed, and Windows gave its number to a newer program
+    assert process_loopback.resolve_target(SimpleNamespace(process_path="C:/Old.exe"))["pid"] == 8
+
+
+def test_the_form_says_why_an_app_cannot_be_chosen(qt, running, monkeypatch):
+    monkeypatch.setattr(models, "installed", lambda key: True)
+    monkeypatch.setattr(source_dialog, "list_applications", lambda: [{"path": f"C:/{name}.exe"} for name in ("Steam", "Game")])
+    form = source_dialog.SourceDialog(settings.Settings(ready=True))
+    for path, reason in (("C:/Steam.exe", "started Lingua"), ("C:/Game.exe", ""), ("C:/Steam.exe", "started Lingua"), ("", "")):
+        form.app.setCurrentIndex(form.app.findData(path))
+        assert form.go.isEnabled() is not bool(reason) and reason in form.summary.text()
+    saved = settings.Source("Steam", "C:/Steam.exe")
+    form = source_dialog.SourceDialog(settings.Settings(ready=True), saved)
+    assert "started Lingua" in form.summary.text() and form.app.currentData() == saved.path
+    form.go.click()  # its other settings can still change
+    assert form.result() and saved.path == "C:/Steam.exe"
+
+
+@windows
+def test_windows_program_that_started_us_is_refused(tmp_path):
+    starter = shutil.copy(os.environ["COMSPEC"], tmp_path / "starter.exe")
+    code = "import sys; from voxgo.audio import process_loopback; print(process_loopback.own_voice_problem(sys.argv[1]))"
+    script = tmp_path / "ask.py"
+    script.write_text(code, encoding="utf-8")
+    repo = Path(__file__).resolve().parents[1]
+    said = subprocess.run([starter, "/d", "/c", sys.executable, str(script), starter], cwd=repo, text=True, timeout=60,
+                          stdout=subprocess.PIPE, env={**os.environ, "PYTHONPATH": str(repo)})
+    assert "started Lingua" in said.stdout

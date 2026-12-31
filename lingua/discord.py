@@ -48,8 +48,9 @@ BUILT_IN = asset("discord-app-id.txt")  # written by the build, because Discord 
 # Discord does not document how a cancelled approval differs from an account it does not let in, so this fits both.
 _NOT_INVITED = ("Discord did not give permission. Lingua's own ID works only for people who were invited as App Testers "
                 "and accepted. Without an invitation, use your own ID.")
-_NOT_TESTER = ("Discord does not let this account use the application. Sign in to the Discord app with the account that owns "
-               "it. If a team owns it, add yourself under App Testers.")
+# Discord sends invalid_scope to owners too, so it says nothing about the account.
+_NO_VOICE = ("Discord refused the voice permission and does not say why. Check that the Discord app uses the account that "
+             "owns the application or is one of its App Testers, then connect again.")
 
 
 @dataclass(frozen=True)
@@ -384,7 +385,7 @@ async def _authorize(rpc, http, client_id):
         if error.code == _WRONG_ID:
             raise
         if error.code in _NO_ACCESS:
-            raise _Denied(_NOT_TESTER if "invalid_scope" in str(error) else
+            raise _Denied(_NO_VOICE if "invalid_scope" in str(error) else
                           "Discord did not give permission. Connect again and approve in Discord.", error) from None
         # No automatic retry, it would open Discord's question again and again.
         raise _Unfinished(f"Discord did not finish the approval. Connect again. (Discord: {error})") from None
@@ -604,6 +605,13 @@ class Discord(QObject):
         if token is None and not explicit:
             self._forget = True  # the files belong to another ID or to no sign-in, so nothing else could delete them
             return
+
+        def trouble(problem, detail):
+            """Try again with a sign-in. Without one a new try would open Discord's question again."""
+            if token is None:
+                raise _Unfinished(f"{problem} Connect again. ({detail})") from None
+            self._set_status(f"{problem} Trying again. ({detail})")
+
         delay = _RETRY
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
             while True:
@@ -625,7 +633,7 @@ class Discord(QObject):
                     local_id = _id(_object(ready_data.get("user")).get("id"))
                     refreshed = False
                     if token is None:
-                        self._set_status("Approve the connection in Discord.")
+                        self._set_status("Approve the connection in Discord. It may ask twice.")
                         token = await _authorize(rpc, http, client_id)
                         self._remember(client_id, token)
                     elif time.time() >= token.renew:
@@ -663,10 +671,14 @@ class Discord(QObject):
                     if error.code in _NO_ACCESS:
                         raise _Denied("Discord refused voice access. Check your application and connect again.",
                                       error) from None
-                    self._set_status(f"Discord answered with an error. Trying again. (Discord: {error})")
+                    trouble("Discord answered with an error.", f"Discord: {error}")
                 except _ProtocolError as error:  # its text is only a command name
-                    self._set_status(f"Discord sent an answer Lingua does not know. Trying again. ({str(error) or 'unknown'})")
+                    trouble("Discord sent an answer Lingua does not know.", str(error) or "unknown")
                 except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
+                    if token is None:
+                        raise _Unfinished(
+                            "The connection to Discord broke off. Check that you are online, then connect again." if rpc
+                            else "Discord is not open. Open the desktop app, then connect again.") from None
                     self._set_status("Waiting for Discord. Open the desktop app.")
                 finally:
                     self._reset_voice()

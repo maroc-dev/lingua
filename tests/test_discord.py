@@ -315,9 +315,47 @@ def test_an_account_that_is_no_tester_is_told_so(transport, built_in, own):
             await until(lambda: not client.state()[1])
             client.connect()
             await until(lambda: not client.state()[1])
-            text = discord._NOT_TESTER if own else discord._NOT_INVITED
+            text = discord._NO_VOICE if own else discord._NOT_INVITED
             assert client.state() == (f"{text} (Discord: 5000 invalid_scope)", False, False, not own)
             assert len(server.scopes) == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure, status", [
+    ("closed", "Discord is not open. Open the desktop app, then connect again."),
+    ("server", "Discord sent an answer Lingua does not know. Connect again. (unknown)"),
+    ("offline", "The connection to Discord broke off. Check that you are online, then connect again."),
+    ("breaks off", "The connection to Discord broke off. Check that you are online, then connect again."),
+])
+def test_one_press_on_connect_asks_once_whatever_fails(transport, monkeypatch, failure, status):
+    def post(*args, **kwargs):
+        if failure == "offline":
+            raise discord.aiohttp.ClientConnectionError
+        return Response(b"", status=503)
+
+    class Leaves(FakeDiscord):
+        async def write(self, opcode, payload):
+            if payload.get("cmd") == "AUTHORIZE" and payload["evt"] is None:
+                self.writer.close()
+            else:
+                await super().write(opcode, payload)
+
+    monkeypatch.setattr(discord.aiohttp.ClientSession, "post", post)
+
+    async def scenario():
+        server = Leaves() if failure == "breaks off" else FakeDiscord()
+        server.allowed = [["rpc", "rpc.voice.read"]]
+        async with running(server, transport):
+            if failure == "closed":
+                monkeypatch.setattr(discord, "_ipc_addresses", lambda: [])
+            client = discord.Discord(Settings(discord_client_id=APP))
+            await until(lambda: not client.state()[1])
+            for press in (1, 2):
+                client.connect()
+                await until(lambda: not client.state()[1])
+                assert client.state()[0] == status
+                assert len(server.scopes) == (0 if failure == "closed" else 2 * press)
 
     asyncio.run(scenario())
 
@@ -939,10 +977,11 @@ def test_card_with_built_in_id(monkeypatch, built_in):
     app = SimpleNamespace(settings=settings, discord=client, save_soon=lambda: None)
     card = DiscordCard(app)
     try:
-        assert card.client_id.isHidden() and card.guide.isHidden() and not card.note.isHidden()
+        assert card.client_id.isHidden() and card.guide.isHidden()
+        assert "second time" in card.note.text() and not card.note.isHidden()
         card.action.click()
         card.choice.click()
-        assert not card.client_id.isHidden() and not card.guide.isHidden()
+        assert not card.client_id.isHidden() and not card.guide.isHidden() and not card.note.isHidden()
         card.client_id.setText("0")
         assert not card.action.isEnabled()
         card.client_id.setText("102")

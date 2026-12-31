@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import time
 import unicodedata
 import zipfile
 from contextlib import closing, nullcontext
@@ -17,12 +18,15 @@ _WORD = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f]|['’‑・·･-](?=[^\W_]
 _PART = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f])*")
 _HAN = re.compile(r"[々〇\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 _MAX_CJK = 16
+_KEEP = 5 * 60  # seconds that pieces of sentences may stay in memory
 _TONE = ("", "\u0304", "\u0301", "\u030c", "\u0300", "")
 # The usual reading of frequent characters whose CC-CEDICT entries rank another reading first.
 _ZH_READINGS = {
     "说": "shuō", "吗": "ma", "还": "hái", "了": "le", "的": "de", "着": "zhe", "得": "de", "地": "de", "都": "dōu",
     "会": "huì", "长": "cháng", "行": "xíng", "为": "wèi", "只": "zhǐ", "觉": "jué", "乐": "lè", "呢": "ne", "吧": "ba",
-    "没": "méi", "那": "nà", "么": "me", "重": "zhòng", "多少": "duō shao", "到了": "dào le",
+    "没": "méi", "那": "nà", "么": "me", "重": "zhòng", "啊": "a", "啦": "la", "过": "guo", "教": "jiāo",
+    "過": "guo", "过去": "guò qù", "過去": "guò qù", "女人": "nǚ rén", "温和": "wēn hé", "不是": "bù shì", "土地": "tǔ dì",
+    "佛": "Fó",
 }
 # Wiktionary lists one declension table under every personal pronoun, so these forms keep only their own lemma.
 _PRONOUNS = {language: {form: lemma for lemma, forms in table for form in forms.split()} for language, table in {
@@ -54,9 +58,18 @@ _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in t
         *((form, "prt", form) for form in "は が を に で も の へ や か ね よ な わ ぞ".split()),
         ("と", "prt", "と", "with"), ("どう", "adv", "どう"), ("どの", "adj-pn", "どの"),
         ("いる", "v1", "いる", "to be (of animate objects)"), ("しかない", "adj-i", "しかない"),
-        ("降る", "v5r", "降りそう"),
+        ("降る", "v5r", "降りそう"), ("すごい", "adj-i", "すごい", "amazing"), ("あげる", "v1", "あげる", "to give"),
+        ("いや", "int", "いや", "no"), ("ねえ", "int", "ねえ", "hey"), ("おかえり", "int", "おかえり", "welcome home"),
+        ("どうして", "adv", "どうして", "why"), ("もの", "n", "もの"), ("こと", "n", "こと"),
+        ("大丈夫", "adj-na", "大丈夫", "all right"),
     ),
-    "zh": (("才", "", "才", "then and only then"), ("被", "", "被", "passive voice")),
+    "zh": (
+        ("才", "", "才", "then and only then"), ("被", "", "被", "passive voice"), ("叫", "", "叫", "to call"),
+        ("让", "", "让", "to let"), ("跟", "", "跟", "with"), ("把", "", "把", "used to put the object"),
+        ("别", "", "别", "don't"), ("行", "", "行", "all right"), ("钱", "", "钱", "money"), ("给", "", "给", "to give"),
+        ("一起", "", "一起", "together"), ("错", "", "错", "wrong"), ("请", "", "请", "please"), ("种", "", "种", "kind"),
+        ("快", "", "快", "quick"), ("先生", "", "先生", "mister"),
+    ),
     "ko": (
         ("나", "pron", "나 나는 난 내가 나를 날"), ("내", "det", "내"), ("너", "pron", "너 너는 넌 네가 널"),
         ("저", "pron", "저는 제가", "humble"), ("제", "det", "제"), ("우리", "pron", "우리"), ("그", "det", "그"),
@@ -67,18 +80,33 @@ _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in t
         ("보다", "v", "봐 봐요 봐서 봐야 보고 보면 보는 보지 보자 보세요 볼 볼게 볼게요 볼까 본 본다 봅니다 봤어 봤어요 봤다"),
         ("있다", "adj", "있다 있어 있어요 있어서 있고 있으면 있는 있지 있을 있네 있습니다 있었어 있었어요 있었다", "to exist"),
         ("없다", "adj", "없다 없어 없어요 없어서 없고 없으면 없는 없지 없을 없네 없습니다 없었어 없었어요 없었다"),
+        ("말다", "v", "마 마요 마세요 마라 말아 말아요", "negate imperatives"), ("주다", "v", "줘 줘요"),
+        ("위하다", "v", "위해 위해서", "for the sake of"), ("일", "n", "일이", "work"), ("같이", "adv", "같이"),
+        ("한", "num", "한"), ("때", "n", "때 때가 때는", "time"), ("그럼", "adv", "그럼"), ("안녕하세요", "phrase", "안녕하세요", "hello"),
+        ("그렇게", "adv", "그렇게", "in that way"),
     ),
     "ru": (
         ("я", "pron", "я"), ("у", "prep", "у"), ("в", "prep", "в во"), ("и", "conj", "и"), ("а", "conj", "а"),
         ("о", "prep", "о об обо"), ("с", "prep", "с со"), ("к", "prep", "к ко"), ("по", "prep", "по"),
-        ("есть", "v", "есть", "there is"), ("все", "pron", "все", "everyone"), ("этот", "det", "эта"),
-        ("мой", "pron", "мое моё"), ("что", "pron", "что чего", "what"),
+        ("есть", "v", "есть", "there is"), ("все", "pron", "все", "everyone"), ("год", "n", "лет"),
+        ("мой", "pron", "мое моё"), ("что", "pron", "что чего", "what"), ("ничто", "pron", "ничего"),
+        # Two forms of these are words of their own as well: было "nearly", пошёл "go away!", может "maybe".
+        ("быть", "v", "был была было были буду будешь будет будем будете будут"), ("мочь", "v", "может"),
+        ("пойти", "v", "пошёл пошел"), ("прийти", "v", "пришёл пришел пришли"), ("себя", "pron", "себе"),
+        ("помочь", "v", "помоги помогите"), ("весь", "pron", "всех всем", "them"),
+        ("чтобы", "conj", "чтобы", "in order"),
+        ("должен", "adj", "должен должна должны", "must"),
     ),
     "de": (
         ("bitte", "adv", "bitte"), ("danke", "intj", "danke"), ("endlich", "adv", "endlich"), ("gern", "adv", "gerne"),
         ("haben", "v", "habe hast hat haben habt hatte hatten", "to have; to own"),
         ("heiß", "adj", "heiss"), ("Junge", "n", "jungs"), ("kosten", "v", "kostet"), ("Kraft", "n", "kraft"),
-        ("mal", "adv", "mal", "einmal"),
+        ("mal", "adv", "mal", "einmal"), ("sein", "det", "sein+"), ("werden", "v", "wurde wurden", "to become"),
+        ("Leben", "n", "leben", "life"), ("wirklich", "adv", "wirklich"),
+        ("natürlich", "adv", "natürlich", "of course"),
+        ("genau", "adv", "genau"), ("einfach", "adv", "einfach", "simply"), ("ganz", "adv", "ganz"),
+        ("los", "intj", "los"), ("fertig", "adj", "fertig", "finished; complete"),
+        ("Arbeit", "n", "arbeit", "job, task"),
         ("mehr", "adv", "mehr"), ("morgen", "adv", "morgen"), ("nächster", "adj", "nächste nächsten nächster nächstes"),
         ("nein", "intj", "nein"),
         ("passen", "v", "pass"), ("passieren", "v", "passiert"), ("schicken", "v", "schick"),
@@ -96,11 +124,16 @@ _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in t
         ("pensar", "v", "penso"), ("precisar", "v", "preciso"), ("pular", "v", "pula"), ("quanto", "det", "quanto"),
         ("ser", "v", "foi fui foram fosse for"), ("trazer", "v", "traz trago"), ("último", "adj", "última"),
         ("tu", "pron", "ti"), ("o", "pron", "-o -lo -no"), ("a", "pron", "-a -la -na"), ("os", "pron", "-os -los"),
-        ("as", "pron", "-as -las -nas"), ("se", "pron", "-se"),
-    ),
+        ("as", "pron", "-as -las -nas"), ("se", "pron", "-se"), ("achar", "v", "acho acha achas", "to think"),
+        ("claro", "intj", "claro"), ("ficar", "v", "ficar fica fico ficou", "to stay"),
+        ("homem", "n", "homem", "man (adult"),
+        ("vez", "n", "vezes"), ("primeiro", "adj", "primeiro primeira"),
+        ("sentir", "v", "sinto", "to feel (to experience an emotion"),
+        ("enquanto", "conj", "enquanto", "while"),     ),
 }.items()}
-# Short entries of our own: WordNet has no pronouns, and a few other very common words need several of their
-# dictionary's entries at once. They come before the entries of the dictionary.
+# Short entries of our own, where no ranking helps: WordNet has no pronouns, articles and prepositions, and the other
+# dictionaries only describe the grammar of a few very common words, or have what a learner needs in several entries.
+# They come before the entries of the dictionary. Keys as _in_context writes them.
 _OWN = {
     "en": {form: (form, tuple(meanings.split("; "))) for form, meanings in {
         "i": "the person who is speaking", "me": "the person who is speaking: help me",
@@ -126,18 +159,110 @@ _OWN = {
         "can": "be able to: I can swim; be allowed to", "will": "shows the future: I will call you",
         "may": "be allowed to: may I go?; perhaps: it may rain", "might": "perhaps: it might rain",
         "must": "have to: I must go; surely: you must be tired",
+        "the": "that one, the one we know: the house", "a": "one, any: a house", "an": "one, any: an apple",
+        "and": "also, together with: you and me", "or": "shows a choice: tea or coffee",
+        "but": "however: small but strong",
+        "of": "belonging to: the end of the game; made from: a cup of tea",
+        "to": "in the direction of: go to school; before a verb: I want to go",
+        "in": "inside: in the house; during: in May", "into": "to the inside of: come into the house",
+        "on": "touching the top of: on the table; working, not off: the light is on",
+        "at": "shows the place or time: at home, at six",
+        "for": "meant to help or reach: a gift for you; during: for a week",
+        "with": "together with: come with me; using: cut it with a knife", "without": "not having: without you",
+        "from": "shows where it starts: from Berlin", "by": "near: by the door; shows who did it: a book by her",
+        "about": "on the subject of: a book about cats; nearly: about ten",
+        "off": "away from, down from: get off the bus; "
+        "not working: the light is off", "over": "above, across: over the wall; finished: the game is over",
+        "than": "compares two things: bigger than me",
+        "as": "equally: as big as me; in the role of: as a friend; while",
+        "so": "very: so good; for that reason: I was tired, so I left", "not": "makes it the opposite: I am not here",
+        "no": "the opposite of yes; not any: no money", "if": "in the case that: if it rains",
+        "because": "for the reason that: because I love you",
+        "that": "the one over there: that house; joins two parts: I know "
+        "that he is here", "this": "the one here: this house", "these": "the ones here: these houses",
+        "those": "the ones over there: those houses",
+        "there": "in that place: he is there; says that something exists: there is "
+        "a house", "what": "asks for a thing: what is it?", "who": "asks for a person: who is it?",
+        "which": "asks for one of several: which house?", "where": "asks for a place: where is it?",
+        "when": "asks for a time: when do we go?; at the time that: when I was young",
+        "why": "asks for the reason: why not?", "how": "asks for the way or state: how are you?",
+        "would": "shows what is imagined: I would go; asks politely: would you help me?",
+        "could": "was able to: I could not sleep; perhaps: it could rain",
+        "should": "it would be right to: you should go",
+        "some": "a few, a little: some water", "any": "one, some, no matter which: any water?",
+        "all": "every one, the whole: all people",
+        "just": "only: just me; a moment ago: he just left; exactly: just right",
+        "now": "at this moment", "something": "a thing that is not named", "nothing": "not anything",
+        "anything": "any thing, no matter which", "everything": "all things", "someone": "a person who is not named",
+        "right": "correct: that is right; exactly: right now; the side that is not left",
+        "back": "to where it was before: go back home; the rear side", "oh": "shows surprise",
+        "hey": "calls somebody: hey, you!",
+        "like": "find pleasant: I like you; similar to: like me; for example",
+        "need": "must have: I need water; must: you need "
+        "to go", "thing": "an object, a fact or an action that is not named",
+        "great": "very good: a great idea; very large",
+        "yeah": "yes", "yes": "says that it is true or that you agree", "please": "asks politely: help me, please",
+        "sorry": "says that you regret it: I am sorry", "thanks": "thank you",
+        "don't": "do not", "doesn't": "does not", "didn't": "did not", "can't": "cannot", "won't": "will not",
+        "isn't": "is not", "aren't": "are not", "wasn't": "was not", "weren't": "were not", "haven't": "have not",
+        "hasn't": "has not", "wouldn't": "would not", "couldn't": "could not", "shouldn't": "should not",
     }.items()},
-    "de": {"ihr": ("ihr", ("you (several friends): ihr seid", "her, to her (dative of sie): mit ihr",
-                           "her, its, their: ihr Haus"))},
-    "pt": {"se": ("se", ("if: se eu for", "himself, herself, itself, themselves: ele se foi"))},
-    "ko": {"네": ("네", ("yes", "your: 네 이름", "four: 네 개")), "저": ("저", ("I, me (polite)", "that (over there): 저 사람")),
+    "de": {
+        "ihr": ("ihr", ("you (several friends): ihr seid", "her, to her (dative of sie): mit ihr",
+                        "her, its, their: ihr Haus")),
+        "ihr+": ("ihr", ("her, its, their: ihr Haus", "your (polite): Ihr Name")),
+        "es": ("es", ("it: es ist gut",)),
+        "sich": ("sich", ("himself, herself, itself, themselves, yourself: er freut sich",)),
+        "ob": ("ob", ("if, whether: ich weiß nicht, ob er kommt",)), "leid": ("leid", ("sorry: es tut mir leid",)),
+        "als": ("als", ("when: als ich kam", "than: größer als ich", "as: als Freund")),
+        "nach": ("nach", ("to: nach Hause", "after: nach dem Essen", "according to: nach dem Plan")),
+        "zu": ("zu", ("to: zu mir", "too: zu groß", "closed: die Tür ist zu")),
+        "doch": ("doch", ("yes, against a no: doch, ich weiß", "but, after all: das ist doch gut")),
+        "um": ("um", ("around: um das Haus", "at (a time): um acht Uhr", "in order to: um zu helfen")),
+        "bei": ("bei", ("at, with: bei mir", "near: bei Berlin", "during: beim Essen")),
+        "durch": ("durch", ("through: durch das Haus", "by: durch Zufall")),
+    },
+    "pt": {
+        "se": ("se", ("if: se eu for", "himself, herself, itself, themselves: ele se foi")),
+        "nos": ("nos", ("in the, on the (em + os): nos Estados Unidos", "us, to us: ele nos viu")),
+        "-nos": ("nos", ("us, to us: ele nos viu", "in the, on the (em + os): nos Estados Unidos")),
+        **dict.fromkeys(("seu", "sua", "seus", "suas"),
+                        ("seu", ("your: seu carro", "his, her, its, their: o seu carro"))),
+        "aos": ("aos", ("to the (a + os): aos pais",)), "mim": ("mim", ("me: para mim",)),
+        "sem": ("sem", ("without: sem mim",)),
+        **dict.fromkeys(("meu", "minha", "meus", "minhas"), ("meu", ("my, mine: meu amigo, minha casa",))),
+        **dict.fromkeys(("desculpa", "desculpe"), ("desculpar", ("sorry, excuse me",))),
+    },
+    "ru": {
+        "с": ("с", ("with: с другом", "from, off: со стола")), "со": ("с", ("with: со мной", "from, off: со стола")),
+        "за": ("за", ("behind: за домом", "for: спасибо за помощь")),
+        "на": ("на", ("on: на столе", "to, for: на работу")),
+        "по": ("по", ("along, around: по улице", "by, according to: по плану")),
+        "под": ("под", ("under: под столом", "towards: под вечер")),
+        "это": ("это", ("this, that, it: это мой дом",)), "вот": ("вот", ("here, here is: вот он",)),
+        "то": ("то", ("that: то место", "then: если он придёт, то я уйду")), "бы": ("бы", ("would: я бы пошёл",)),
+        "же": ("же", ("but, after all: я же сказал", "the same: тот же дом")),
+        ",что": ("что", ("that: я знаю, что он тут", "what, which: то, что я вижу")),
+        "его": ("его", ("him, it: я вижу его", "his, its: его дом")),
+        "ее": ("её", ("her, it: я вижу её", "her, its: её дом")),
+        "их": ("их", ("them: я вижу их", "their: их дом")),
+        "потому": ("потому", ("because (with что): потому что я устал", "that is why: потому я и пришёл")),
+        "лучше": ("лучше", ("better: он знает лучше", "it would be better to: лучше уйти")),
+        "больше": ("больше", ("more: больше воды", "no longer: он больше не придёт")),
+        **dict.fromkeys("этот эта эти этого этой этому этим этом эту этих".split(),
+                        ("этот", ("this, these: этот дом",))),
+        **dict.fromkeys("тот та те того той тому тем том ту тех".split(), ("тот", ("that, those: тот дом",))),
+    },
+    "ko": {"네": ("네", ("yes", "your: 네 이름", "four: 네 개")),
+           "수": ("수", ("way, possibility (can, cannot): 할 수 있다, 할 수 없다", "number", "a few, several: 수 년")),
+           "저": ("저", ("I, me (polite)", "that (over there): 저 사람")),
            **dict.fromkeys(("이에요", "예요", "입니다"), ("이다", ("to be",)))},
 }
 _OWN["en"]["i"] = ("I", _OWN["en"]["i"][1])
 # These are nouns as well: a gold mine, a can of beans, the will to live.
-_EN_ALSO_NOUNS = {"mine", "can", "will", "may", "might", "must"}
+_EN_ALSO_NOUNS = {"mine", "can", "will", "may", "might", "must", "right", "back", "like", "need", "thing", "great"}
 # As nouns these are only abbreviations, elements, units and letters.
-_EN_NOT_NOUNS = frozenset("a am an are as at be do does has have if in is no of on or so to was who".split())
+_EN_NOT_NOUNS = frozenset("am are be do does has have is was".split())
 # Entries that two everyday words make by chance: それは is "that" with a particle, 把门 is "the door" as object.
 _CHANCE = {
     "ja": re.compile("[こそあ]れは|[こそ]こに|誰が|時に|[はがも]いい|が[いあ]|かあ|とが|のこ|本の|[ぁ-ん]行"),
@@ -152,6 +277,17 @@ _POINTER = re.compile(
     r"(\([^)]*\) )?[^:;“]*\b(spelling|form|case|singular|plural|participle|gerund|indicative|imperative|subjunctive|"
     r"preterite|genitive|dative|accusative|acronym|initialism|abbreviation|synonym|clipping|misspelling) of [^:;“]*"
     r"(; \".*\")?|used instead of a gendered .*|pre-reform spelling .*", re.I)
+# Grammar before the meaning, as in "third-person masculine singular pronoun; he" or "Contraction of 조금: a little".
+_GRAMMAR = re.compile(r"(?!of\b).*\b(pronoun|nominative case|possessive)|"
+                      r".*\b(contraction|degree|form)( with com)? of .*|used to form .*", re.I)
+_TRANSLATED = re.compile(r"(?:\([^)]*\) )?[^(:;“]*\b(contraction|form) of .*“([^“”]+)”", re.I)
+# Entries of the Russian and Korean Wiktionary that only name another word, or that few people say.
+_ELSEWHERE = re.compile(r"(\([^)]*\) )?([\w’'-]+ ){0,4}(spelling|form|abbreviation|contraction|assertive|infinitive|"
+                        r"interrogative|synonym|short) (of|for) [^:]*|"
+                        r"\((Gyeongsang|Jeolla|North Korea|social media|sailors|archaic|obsolete|dated|rare)\b.*", re.I)
+# Senses of Chinese words that say nothing about how common a reading is, and the entries that have no other ones.
+_ZH_ASIDE = re.compile(r"\((literary|archaic|dialect|old)\)|CL:|Taiwan pr|also pr")
+_ZH_MINOR = re.compile(r"surname |(\w+ )?variant of |used in |see |Taiwan pr|also pr")
 # Wiktionary writes this after some headwords, as in "nós m pl or f pl by sense".
 _NOTE = re.compile(r" [mf] (pl )?or .* by sense$")
 _VERB_FORM = re.compile("person|participle|preterite|past|indicative|subjunctive|imperative")
@@ -189,6 +325,18 @@ def _pinyin(syllable):
     return unicodedata.normalize("NFC", letters[:position + 1] + _TONE[tone] + letters[position + 1:])
 
 
+def _zh_rank(word, reading, meanings):
+    # shortcut: CC-CEDICT has no frequency, so a surname or variant ranks last, 告诉 gàosu before gàosù, because everyday
+    # words lose their last tone, and then more senses first, with _ZH_READINGS for the frequent exceptions. Add a
+    # frequency list if subtitles show more.
+    first, *rest = (not re.search("[\u0300\u0301\u0304\u030c]", unicodedata.normalize("NFD", syllable))
+                    for syllable in reading.split() or [""])
+    usual = _ZH_READINGS.get(word) == reading
+    minor = all(map(_ZH_MINOR.match, meanings)) or meanings[0].startswith("surname ")
+    everyday = bool(rest) and rest[-1] and not first
+    return -2000 * usual + 1000 * minor - 100 * everyday - sum(not _ZH_ASIDE.match(m) for m in meanings[:99])
+
+
 def _cedict(path):
     with path.open(encoding="utf-8-sig") as source:
         for line in source:
@@ -199,10 +347,7 @@ def _cedict(path):
             traditional, simplified = heads.split()
             reading = " ".join(map(_pinyin, reading.split()))
             meanings = meanings.rstrip("/").split("/")
-            # shortcut: CC-CEDICT has no frequency, so a surname, variant or bound form ranks last and more senses
-            # first, with _ZH_READINGS for the frequent exceptions. Add a frequency list if subtitles show more.
-            minor = any(re.match(r"surname |(\w+ )?variant of |used in ", m) for m in meanings)
-            rank = -2000 * (_ZH_READINGS.get(simplified) == reading) + 1000 * minor - min(len(meanings), 99)
+            rank = _zh_rank(simplified, reading, meanings)
             for word in dict.fromkeys((simplified, traditional)):
                 yield word, reading, meanings, rank, ""
 
@@ -508,18 +653,18 @@ _KANA_END = re.compile("[ぁ-ん]*$")
 
 
 def _uninflected(word):
-    """Every (dictionary form, part of speech) that a Japanese word can be a form of."""
-    todo, seen = [(word, "")], set()
-    for form, needed in todo:
+    """Every (dictionary form, part of speech, number of endings) that a Japanese word can be a form of."""
+    todo, seen = [(word, "", 0)], set()
+    for form, needed, steps in todo:
         kana = len(form) - len(_KANA_END.search(form)[0])  # endings are never in kanji, except 来
         for offset in range(max(0, kana - 1, len(form) - _JA_TAIL), len(form) + 1):
             for kind, ending, pos in _JA_RULES.get(form[offset:], ()):
                 base = form[:offset] + ending, pos
                 if needed in ("", kind) and (offset or len(ending) >= 2) and base not in seen:
                     seen.add(base)
-                    todo.append(base)
+                    todo.append((*base, steps + 1))
                     if pos not in ("te", "masu"):
-                        yield base
+                        yield todo[-1]
 
 
 _EN_RULES = {
@@ -530,7 +675,8 @@ _EN_RULES = {
 }
 _EN_TAIL = re.compile("['’](m|re|s|ve|ll|d)$", re.I)  # she's, they've, the dog's
 _PT_PRONOUN = re.compile(r"[-‑](l?[oa]s?|n[oa]s?|[mts]e|lhes?|vos)(?![^\W_])", re.I)
-_KO_PARTICLES = ("에게서", "한테서", "입니다", "이에요", "에게", "한테", "에서", "으로", "부터", "까지", "처럼", "이다", "예요",
+_KO_PARTICLES = ("들에게", "들이", "들은", "들을", "들도", "들",
+                 "에게서", "한테서", "입니다", "이에요", "에게", "한테", "에서", "으로", "부터", "까지", "처럼", "이다", "예요",
                  "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "의", "만")
 
 
@@ -550,6 +696,10 @@ def _forms(word, language):
                 if suffix in ("ed", "ing") and stem[-1] == stem[-2]:
                     yield stem[:-1], "v"
     elif language == "ko":
+        if len(word) > 1 and word.endswith(("지", "줘")):  # 말하지 마, 도와줘
+            stem = word[:-1] + ("다" if word.endswith("지") else "주다")
+            yield stem, "v"
+            yield stem, "adj"
         for suffix in _KO_PARTICLES:
             if word.endswith(suffix) and len(word) > len(suffix):
                 if word[:-len(suffix)] == "저":
@@ -570,8 +720,26 @@ def _pt_before_pronoun(word, pronoun):
         yield word + "s", "v"
 
 
+def _in_context(db, sentence, start, end, language):
+    """The key in _FIRST and _OWN of a word whose neighbour decides what it means, "" for all others."""
+    word, after = _normalize(sentence[start:end], language), _WORD.match(sentence, end + 1)
+    if language == "ru" and word == "что" and sentence[:start].rstrip().endswith(","):
+        return ",что"
+    if not after or not sentence[end].isspace():
+        return ""
+    if language == "de" and word in ("ihr", "sein") and after[0][0].isupper() and not after[0].isupper():
+        return word + "+"  # before a noun
+    if language == "pt" and word in ("o", "a", "os", "as", "nos") and not (word == "a" and after[0].endswith("r")):
+        forms = tuple(_forms(after[0], language))
+        kinds = [row[4] for row in _ranked(_fetch(db, [forms], language), forms, language)]
+        thing = not {"n", "adj"}.isdisjoint(kinds) and (word in ("o", "a") or after[0].endswith("s"))
+        if "v" in kinds and not thing:
+            return "-" + word  # before a verb: ele nos viu, not nos Estados Unidos
+    return ""
+
+
 def _fetch(db, candidates, language):
-    keys = list(dict.fromkeys(key for forms in candidates for key, _ in forms))
+    keys = list(dict.fromkeys(key for forms in candidates for key, *_ in forms))
     found = {}
     for start in range(0, len(keys), 400):
         chunk = keys[start:start + 400]
@@ -603,6 +771,9 @@ def _fetch(db, candidates, language):
                 if lemma and _normalize(entry[0], "ru") not in (form, lemma):
                     continue  # dictionaries converted earlier still list the other pronouns under this one
                 entry[2] = tuple(meanings)
+                if language == "zh":  # also for dictionaries converted earlier
+                    # Their rank also knows the usual reading of a traditional character, such as 沒 for 没.
+                    entry[4] = min(_zh_rank(*entry[:3]), entry[4] if entry[4] < -1000 else 0)
                 found.setdefault(form, []).append(entry)
     return found
 
@@ -677,22 +848,42 @@ def _long_spans(db, text, starts, stop, language):
     return spans
 
 
+# Japanese words that are usually written in kana. Others in kana are first one of these: すみません, not 済む.
+_KANA_WORDS = {"prt", "int", "exp", "adv", "conj", "pn", "aux", "aux-v"}
+_KO_FIRST = {"det", "pron", "intj", "conj", "particle"}  # 새 is "new" before it is a bird
+
+
+def _place(rank, meanings, pos, language, steps, han):
+    """What orders the entries before their rank in the dictionaries that say little about how common a word is."""
+    if rank < -10**5:
+        return ()  # from _FIRST
+    if language == "ja":
+        kana = not han and not _KANA_WORDS.isdisjoint(pos.split())
+        return rank >= 900, not kana, bool(steps) or not (han or kana), steps, rank, -len(meanings)
+    if language in ("ru", "ko"):
+        aside = pos in (*_MINOR, "syllable", "phrase") or all(map(_ELSEWHERE.fullmatch, meanings))
+        return aside, rank, language == "ko" and pos not in _KO_FIRST, -len(meanings) if rank else 0
+    return ()
+
+
 def _ranked(found, forms, language):
     rows = []
-    for key, required in forms:
+    han = language == "ja" and any(_HAN.search(key) for key, required, *steps in forms if not steps and not required)
+    for key, required, *steps in forms:
         for word, reading, meanings, pos, rank in found.get(key, ()):
             tags = pos.split()
             if isinstance(required, tuple):  # from _FIRST
                 first, kind, *gloss = required
                 if word != first or kind not in ("", *tags) or not all(any(g in m for m in meanings) for g in gloss):
                     continue
-                meanings = tuple(sorted(meanings, key=lambda m: not all(g in m for g in gloss)))
-                rank -= 10**6
+                meanings = tuple(sorted(meanings, key=lambda m: (m not in gloss, not all(g in m for g in gloss))))
+                rank -= 10**6 + 1000 * (meanings[0] in gloss)
             elif required and required not in tags and not any(tag.startswith(required + "-") for tag in tags):
                 continue
-            rows.append((rank, word, reading, meanings, pos))
-    rows.sort(key=lambda row: row[0])  # an inflected form of a common verb beats a rare exact match
-    return rows
+            rows.append((rank, word, reading, meanings, pos, sum(steps)))
+    # An inflected form of a common verb beats a rare exact match.
+    rows.sort(key=lambda row: (_place(row[0], *row[3:5], language, row[5], han), row[0]))
+    return [row[:5] for row in rows]
 
 
 def _matches(found, forms, language):
@@ -707,8 +898,11 @@ _NUMBERS = frozenset("〇一二三四五六七八九十百千万")
 _KATAKANA = re.compile("[ァ-ヿ]")
 _PIECE = re.compile(r"[ァ-ヿ・]+|[A-Za-z0-9０-９Ａ-Ｚａ-ｚ'’-]+|[ぁ-ゟ]+|[^ァ-ヿA-Za-z0-9０-９Ａ-Ｚａ-ｚぁ-ゟ]")
 # Entries that are shown word by word: 雨が降る, 今日は, ですか, 过得 before 怎么样.
-_APART = {"ja": re.compile("(?!気)[^ぁ-ゟ]+[はにで][^ぁ-ゟ].*|(?!あり|気).+[をが].+|そう(だ|です)[かねよな]*|にな.+|.+を|.*(です|ます)[かねよ]"),
-          "zh": re.compile("过得|再说|坏了")}
+_APART = {"ja": re.compile("(?!気)[^ぁ-ゟ]+[はにで][^ぁ-ゟ].*|(?!あり|気).+[をが].+|(その|いい)人|"
+                         "そう言.+|そう(だ|です)[かねよな]*|にな.+|.+を|.*(です|ます)[かねよ]"),
+          "zh": re.compile("过得|再说|坏了|不想|到了")}
+_AGE = re.compile("[大小](?=[〇一二三四五六七八九十两]+(岁|歲|个月|個月))")  # 小三 is a mistress, but not in 小三岁
+_COUNTED = _NUMBERS | set("两兩几幾这這那哪每")
 
 
 def _cost(surface, rows, language):
@@ -733,7 +927,8 @@ def _split(known, start, end, text, language):
     ends = {at: [] for at in range(start, end)}
     for (at, stop), rows in known.items():
         always = language == "zh" or text[stop - 1] == "を" or text[at:at + 2] == "にな"
-        if rows and not (_APART[language].fullmatch(text, at, stop) and (always or "exp" in rows[0][4])):
+        if rows and not (_APART[language].fullmatch(text, at, stop) and (always or "exp" in rows[0][4])) and not (
+                language == "zh" and stop > at + 1 and _AGE.match(text, at)):
             ends[at].append((stop, _cost(text[at:stop], rows, language), rows))
     # Names and unknown words stay in one piece. Unknown is dearer than any word, but not than its single letters.
     for piece in _PIECE.finditer(text, start, end):
@@ -793,9 +988,17 @@ def _ruby(surface, word, reading):
 
 def _short(meanings):
     """A few words for below a word of a sentence."""
-    first = re.sub(r"\s*(\([^()]*\)|\[[^]]*(\]|$))\s*", " ", meanings[0]).strip(" ;,:") or meanings[0].strip("()")
-    parts = [part.strip() for part in re.split("[;:]", first)]
-    return next((part for part in parts if part and not _POINTER.fullmatch(part)), first)
+    first = meanings[0]
+    if translated := _TRANSLATED.match(first):
+        first = translated[2]
+    left = ""
+    while left != first:  # brackets inside brackets
+        left, first = first, re.sub(r"\s*(\([^()]*\)|\[[^]]*(\]|$))\s*", " ", first)
+    first = re.sub(r"\s+(?=[,;:]|\.(?!\.))", "", first).strip(" ;,:") or meanings[0].strip("()")
+    parts = [re.sub(r"^.*\bpronoun\b[ .,]+(?=\w)", "", part.strip()) for part in re.split("[;:]", first)]
+    parts = [part if part.endswith("..") else part.removesuffix(".") for part in parts]
+    return next((part for part in parts if part and not _POINTER.fullmatch(part) and not _GRAMMAR.fullmatch(part)),
+                parts[0] or first)
 
 
 @dataclass(frozen=True)
@@ -811,6 +1014,11 @@ class Word:
 class Dictionary:
     def __init__(self):
         self._rows = {}  # (language, piece of a sentence): its entries, as subtitles grow and repeat words
+        self._since = 0  # when the first of them came
+
+    def forget(self):
+        """Nothing that was said stays in memory. Safe on any thread: a running lookup keeps filling the old one."""
+        self._rows = {}
 
     def words(self, text, language) -> tuple:
         """Every Word of a sentence in its order, () if the language's dictionary is not there."""
@@ -859,6 +1067,8 @@ class Dictionary:
                  for stop in range(at + 1, min(end, at + _MAX_CJK) + 1)}
         for start, end in tokens:
             spans.update(_long_spans(db, text, range(start, end), end, language))
+        if time.monotonic() - self._since > _KEEP or len(self._rows) > 50_000:
+            self._rows, self._since = {}, time.monotonic()
         cache = self._rows
         new = {surface: at for at, stop in spans if (language, surface := text[at:stop]) not in cache}
         reach = {at: _reach(db, _normalize(text[at:at + _MAX_CJK], language)) for at in set(new.values())}
@@ -869,14 +1079,11 @@ class Dictionary:
             fits = min(stem, len(surface)) <= reach[at] or len(surface) > _MAX_CJK
             forms[surface] = tuple(_forms(surface, language)) if fits else ()
         found = _fetch(db, forms.values(), language)
-        rows = {surface: [row for row in _ranked(found, forms[surface], language)
-                          if language == "ja" or _ZH_READINGS.get(row[1], row[2]) == row[2]] for surface in forms}
+        rows = {surface: _ranked(found, forms[surface], language) for surface in forms}
         known = {}
         for start, end in spans:
             surface = text[start:end]
             known[start, end] = rows[surface] if surface in rows else cache.get((language, surface), [])
-        if len(cache) > 50_000:
-            self._rows = cache = {}
         cache.update({(language, surface): entries for surface, entries in rows.items()})
         result = []
         for start, end in tokens:
@@ -884,6 +1091,10 @@ class Dictionary:
             for at, stop, entries in _split(inside, start, end, text, language):
                 surface = text[at:stop]
                 if language == "zh":
+                    if len(surface) == 1 and surface != "点" and text[at - 1:at] in _COUNTED:  # 一只 zhī, 一张票
+                        entries = sorted(((*row[:3],
+                                           tuple(sorted(row[3], key=lambda m: "classifier for" not in m)), row[4])
+                                          for row in entries), key=lambda row: "classifier for" not in row[3][0])
                     ruby = ((surface, entries[0][2]),) if entries else tuple(  # a name is read letter by letter
                         (text[i], inside[i, i + 1][0][2] if inside[i, i + 1] else "") for i in range(at, stop))
                 else:
@@ -911,11 +1122,12 @@ class Dictionary:
         if not token:
             return []
         own = _OWN.get(language, {})
+        surface = _in_context(db, sentence, *token.span(), language)
         chosen = None
         if language in ("ja", "zh"):
-            start, end, rows, _ = next(
+            start, end, best, _ = next(
                 word for word in self._segment(db, sentence, language) if word[0] <= index < word[1])
-            if not rows:
+            if not best:
                 return []  # a name, not the meanings of its letters
             chosen = start, end
             first = max(token.start(), index - _MAX_CJK + 1)
@@ -931,6 +1143,10 @@ class Dictionary:
         else:
             spans = [token.span()]
         candidates = [tuple(_forms(sentence[start:end], language)) for start, end in spans]
+        if surface:
+            candidates[0] = (*_forms(surface, language), *candidates[0])
+        else:
+            surface = _normalize(sentence[slice(*spans[0])], language)
         if language == "en":
             word = candidates[0][0][0]
             if _is_abbreviation(sentence, *spans[0]):
@@ -946,11 +1162,12 @@ class Dictionary:
             part = next((m for m in parts if m.start() <= index < m.end()), None)
             if part and part.span() != token.span():  # fazê-lo, Team-Mitglied
                 spans = [part.span()]
+                surface = _normalize(part[0], language)
                 forms = tuple(_forms(part[0], language))
                 verbs = ()
                 if part.start() > token.start():
-                    own = {}
-                    forms = (*_forms("-" + part[0], language), *forms)
+                    surface = "-" + surface
+                    forms = (*_forms(surface, language), *forms)
                 if language == "pt" and (pronoun := _PT_PRONOUN.match(sentence, part.end(), token.end())):
                     verbs = tuple(_pt_before_pronoun(part[0], pronoun[1]))
                 found = _fetch(db, [forms, verbs], language)
@@ -959,8 +1176,9 @@ class Dictionary:
                     (compound := _compound(db, sentence, *part.span())):
                 spans, candidates, found = [compound[0]], [compound[1]], compound[2]
         matched = {span: rows for span, forms in zip(spans, candidates) if (rows := _matches(found, forms, language))}
-        if chosen:  # the word of the best split first, then the longest
-            matched = {span: matched[span] for span in sorted(matched, key=lambda span: span != chosen)}
+        if chosen:  # the word of the best split first, as it has it, then the longest
+            matched = {chosen: [row[1:4] for row in best]} | {
+                span: found for span, found in matched.items() if span != chosen}
         result = {}
         for (start, end), rows in matched.items():
             for word, reading, meanings in rows:
@@ -971,11 +1189,8 @@ class Dictionary:
                    for (word, reading, _), (start, end, meanings) in result.items()]
         if language == "en":  # "was" is not WA and "ate" is not the goddess Ate, unless written so
             entries.sort(key=lambda e: e.word != e.word.lower() and e.word != sentence[e.start:e.end])
-        if language == "zh":  # 到了 is "arrived" before it is dào liǎo, "finally"
-            entries.sort(key=lambda e: _ZH_READINGS.get(e.word, e.reading) != e.reading)
-        start, end = spans[0]
-        if mine := own.get(_normalize(sentence[start:end], language)):
-            entries.insert(0, Entry(mine[0], "", mine[1], start, end))
+        if mine := own.get(surface):
+            entries.insert(0, Entry(mine[0], "", mine[1], *spans[0]))
         if language in _RANKED:
             entries = sorted(entries, key=lambda e: _misfit(e, sentence, entries))
         return entries

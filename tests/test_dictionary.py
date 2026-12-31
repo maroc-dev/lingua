@@ -2,6 +2,7 @@ import hashlib
 import http.client
 import io
 import json
+import re
 import sqlite3
 import urllib.error
 import urllib.request
@@ -310,7 +311,7 @@ def test_portuguese_forms_and_pronouns(serve):
             ("pelo mar", "pelo", "pelo", "Contraction of por o; by the"), ("vem comigo", "comigo", "comigo", "with me"),
             ("era bom", "era", "ser", "to be"), ("uma parte", "parte", "parte", "part"),
             ("lá fora", "fora", "fora", "outside"), ("a casa", "a", "o", "the"), ("Nós somos", "Nós", "nós", "we"),
-            ("ele nos viu", "nos", "nós", "we"),
+            ("ele nos fizeram", "nos", "nos", "us, to us: ele nos viu"),
             ("Como vai?", "Como", "como", "how"), ("Ele está morto", "morto", "morto", "dead"),
             ("NÃO É FAZÊ-LO", "FAZ", "fazer", "to make")):
         assert first(sentence, clicked, "pt")[:2] == (word, meaning), (sentence, clicked)
@@ -381,14 +382,14 @@ def test_english_pronouns_are_not_elements_or_states(serve):
             ("TELL ME NOW", "ME", "the person who is speaking: help me"),
             ("the US army", "US", "United States"), ("US", "US", "United States"), ("IT helps", "IT", "computing"),
             ("in May", "May", "a month"), ("Vitamin A", "A", "a unit of length"),
-            ("come in", "in", "to the inside")):
+            ("the man", "the", "that one, the one we know: the house"), ("I don’t know", "don", "do not")):
         assert first(sentence, clicked, "en")[1] == meaning, (sentence, clicked)
     for sentence, clicked, meanings in (
             ("Help me", "me", ["the person who is speaking: help me"]),
             ("They love us", "us", ["the speaker and others: help us"]),
             ("It is mine", "mine", ["the one or ones belonging to me", "a hole for ore"]),
             ("I can go", "can", ["be able to: I can swim", "a metal container"]),
-            ("now or never", "or", []), ("at home", "at", []), ("A man", "A", [])):
+            ("come in", "in", ["inside: in the house"]), ("do so", "do", [])):
         assert [e.meanings[0] for e in Dictionary().lookup(sentence, sentence.index(clicked), "en")] == meanings
 
 
@@ -426,7 +427,7 @@ def japanese_words(*words):
     items = [dict(kanji=[dict(text=word, common=True)] if word != kana else [],
                   kana=[dict(text=kana, common=True, appliesToKanji=["*"])],
                   sense=[dict(appliesToKanji=["*"], appliesToKana=["*"], partOfSpeech=pos.split(),
-                              gloss=[dict(lang="eng", text=meaning)])] * senses)
+                              gloss=[dict(lang="eng", text=text) for text in meaning.split("; ")])] * senses)
              for word, kana, pos, meaning, senses in words]
     data = '{\n"words": [\n' + ",\n".join(map(json.dumps, items)) + "]\n}\n"
     return archive({"jmdict-eng-3.6.2.json": data})
@@ -673,6 +674,105 @@ def test_chinese_sentences_split_like_a_dictionary(serve):
         assert "|".join(word.text for word in dictionary.words(text, "zh")) == sentence
     name = dictionary.words("李明说", "zh")[0]
     assert (name.reading, name.meaning, dictionary.lookup("李明说", 1, "zh")) == ("Lǐ míng", "", [])
+
+
+def check_first(language, *expected):
+    """The window and the button of a word start with the same meaning, the one a learner needs."""
+    for sentence, clicked, meaning in expected:
+        at = sentence.index(clicked)
+        entry = Dictionary().lookup(sentence, at, language)[0]
+        word = next(word for word in Dictionary().words(sentence, language) if word.start <= at < word.end)
+        short = re.split(" ?[;:(]", meaning.removeprefix("(used to negate imperatives) "))[0]
+        assert (entry.meanings[0], word.meaning) == (meaning, short), (sentence, clicked)
+
+
+def test_frequent_japanese_words_start_with_the_everyday_meaning(serve):
+    models.download(serve("ja", japanese_words(
+        ("済む", "すむ", "v5m", "to finish", 9), ("すみません", "すみません", "int", "excuse me", 1),
+        ("分かつ", "わかつ", "v5t", "to divide", 3), ("分かる", "わかる", "v5r", "to understand; to see", 3),
+        ("岳", "だけ", "n", "peak", 2), ("だけ", "だけ", "prt", "only", 1), ("人", "ひと", "n", "person", 5),
+        ("その", "その", "adj-pn", "that", 1), ("その人", "そのひと", "exp", "the person in question", 1))))
+    check_first("ja", ("すみません", "す", "excuse me"), ("分かった", "分", "to understand"), ("だけ", "だ", "only"),
+                ("その人", "その", "that"), ("その人", "人", "person"))
+
+
+def test_frequent_chinese_words_start_with_the_everyday_reading(serve):
+    target = models.download(serve("zh", (
+        "喝 喝 [he1] /to drink/variant of 嗬[he1]/\n喝 喝 [he4] /to shout/\n比 比 [bi3] /compared to/\n"
+        "告訴 告诉 [gao4 su4] /to press charges/to file a complaint/\n告訴 告诉 [gao4 su5] /to tell/\n"
+        "女人 女人 [nu:3 ren2] /woman/\n女人 女人 [nu:3 ren5] /wife/\n江 江 [Jiang1] /surname Jiang/\n江 江 [jiang1] /river/\n"
+        "小 小 [xiao3] /small/\n小三 小三 [xiao3 san1] /mistress/\n三 三 [san1] /three/\n歲 岁 [sui4] /year of age/\n"
+        "一 一 [yi1] /one/\n隻 只 [zhi1] /classifier for animals/\n只 只 [zhi3] /only/\n貓 猫 [mao1] /cat/\n"
+        "沒 没 [mei2] /have not/\n沒 没 [mo4] /drowned/to end/to die/\n").encode()))
+
+    def check():
+        check_first("zh", ("我想喝水", "喝", "to drink"), ("告诉我", "告", "to tell"), ("女人", "女", "woman"),
+                    ("江", "江", "river"), ("比我小三岁", "小", "small"), ("比我小三岁", "三", "three"),
+                    ("一只猫", "只", "classifier for animals"), ("只", "只", "only"), ("沒", "沒", "have not"))
+        assert [word.reading for word in Dictionary().words("喝告诉", "zh")] == ["hē", "gào su"]
+
+    check()
+    with closing(sqlite3.connect(target / "dictionary.sqlite")) as db:  # as converted before these readings were known
+        db.execute("UPDATE entries SET rank = -length(meanings) WHERE word NOT IN ('只', '没', '沒')")
+        db.commit()
+    check()
+
+
+def test_frequent_words_with_endings_start_with_the_everyday_meaning(serve):
+    target = models.download(serve("ko", rows([
+        ("말다", "v", "to smash"), ("말다", "v", "(used to negate imperatives) to not do something"),
+        ("한", "det", "about, around"), ("한", "num", "one"), ("하다", "v", "to do")])))
+    add_aliases(target, ("마세요", "말다"))
+    check_first("ko", ("하지 마세요", "마", "(used to negate imperatives) to not do something"),
+                ("한 사람", "한", "one"))
+    target = models.download(serve("ru", rows([
+        ("быль", "n", "true story, fact"), ("быть", "v", "to be"), ("что", "conj", "that"), ("что", "pron", "what"),
+        ("помочь", "n", "belt"), ("помочь", "v", "to help")])))
+    add_aliases(target, ("были", "быль"), ("были", "быть"), ("помоги", "помочь"))
+    check_first("ru", ("Они были в школе", "были", "to be"), ("Что это?", "Что", "what"), ("помоги", "п", "to help"),
+                ("Я знаю, что он тут", "что", "that: я знаю, что он тут"), ("его", "е", "him, it: я вижу его"))
+
+
+def test_the_neighbour_decides_what_short_words_mean(serve):
+    models.download(serve("pt", wiktionary([
+        ("nós", "pron", ["we"], 9), ("ver", "v", ["to see"], 1), ("Estados Unidos", "name", ["United States"], 1),
+        ("o", "article", ["the"], 9), ("o", "pron", ["him, it"], 0), ("carro", "n", ["car"], 1),
+    ], [("nos", "nós", "accusative"), ("viu", "ver", "third-person"), ("carros", "carro", "plural")])))
+    check_first("pt", ("nos Estados Unidos", "nos", "in the, on the (em + os): nos Estados Unidos"),
+                ("Ele nos viu", "nos", "us, to us: ele nos viu"), ("Ele o viu", "o", "him, it"), ("o carro", "o", "the"))
+    models.download(serve("de", wiktionary([
+        ("ihr", "pron", ["you"], 5), ("sein", "v", ["to be"], 9), ("sein", "det", ["his"], 0),
+        ("Haus", "n", ["house"], 1),
+    ], [])))
+    check_first("de", ("ihr seid", "ihr", "you (several friends): ihr seid"),
+                ("ihr Haus", "ihr", "her, its, their: ihr Haus"),
+                ("sein Haus", "sein", "his"), ("gut sein", "sein", "to be"))
+
+
+def test_the_button_skips_the_grammar_before_the_meaning():
+    for meaning, short in (
+            ("third-person masculine singular nominative personal pronoun; he", "he"),
+            ("Contraction of em o (“in the”).", "in the"), ("first (ordinal form of um (“one”))", "first"),
+            ("(before a noun) one; a", "one"), ("used to put the object before the verb: 把 + {noun}",
+                                                "used to put the object before the verb")):
+        assert dictionary_module._short((meaning,)) == short
+
+
+def test_no_piece_of_a_sentence_is_kept_longer_than_five_minutes(serve, monkeypatch):
+    models.download(serve("ja", japanese_words(*JAPANESE)))
+    now = [1000.0]
+    monkeypatch.setattr(dictionary_module.time, "monotonic", lambda: now[0])
+    dictionary = Dictionary()
+    pieces = lambda: {piece for _, piece in dictionary._rows}  # noqa: E731
+    dictionary.words("東京都に住む", "ja")
+    now[0] += 299
+    dictionary.words("学校", "ja")
+    assert {"東京都", "学校"} <= pieces()
+    now[0] += 2
+    dictionary.words("学校", "ja")
+    assert "学校" in pieces() and "東京都" not in pieces()
+    dictionary.forget()
+    assert not pieces()
 
 
 def test_a_growing_sentence_looks_up_only_what_is_new(serve, monkeypatch):

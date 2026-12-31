@@ -10,7 +10,7 @@ from lingua import models, theme
 from lingua.identity import EVERYTHING, app_name, app_picture
 from lingua.settings import Source
 from lingua.widgets import Download, ModelChoice, label
-from voxgo.audio.process_loopback import list_applications
+from voxgo.audio.process_loopback import list_applications, own_voice_problem
 
 
 class SourceDialog(QDialog):
@@ -85,6 +85,7 @@ class SourceDialog(QDialog):
         self.listen.currentIndexChanged.connect(lambda: self._languages(self.learn, self.listen))
         self.learn.currentIndexChanged.connect(lambda: self._languages(self.listen, self.learn))
         self.translation.buttonClicked.connect(self._summarise)
+        self.app.currentIndexChanged.connect(self._summarise)
         self._show_models(shown.model)
         theme.match_title_bar(self, settings.theme)
 
@@ -116,7 +117,12 @@ class SourceDialog(QDialog):
 
     def _summarise(self):
         size = sum(models.size(key) for key in self._missing())
-        self.summary.setText(f"Downloads {models.size_text(size)} once, then works offline." if size else "Works offline.")
+        path = self.app.currentData()
+        problem = own_voice_problem(path)
+        self.summary.setText(problem or (
+            f"Downloads {models.size_text(size)} once, then works offline." if size else "Works offline."))
+        # A saved source keeps its app, because the next time something else may start Lingua.
+        self.go.setEnabled(not problem or bool(self.source) and path == self.source.path)
         self.go.setText("Download and start" if size else "Save" if self.source else "Start")
 
     def _enable(self, enabled):

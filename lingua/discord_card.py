@@ -23,7 +23,8 @@ class DiscordCard(Card):
         self.built_in = bool(built_in_id())
         self.own = bool(app.settings.discord_client_id)  # the own-ID part is open
         self.status = label(kind="muted", wrap=True)
-        self.note = label("Discord will ask for your permission.", "muted", wrap=True)
+        self.note = label("Discord will ask for your permission. It may ask a second time, for general access to the Discord "
+                          "app. Lingua only reads who is in your voice channel and who speaks.", "muted", wrap=True)
         self.guide = _linked(
             '1. Open the <a href="https://discord.com/developers/applications">Discord Developer Portal</a> '
             'with the account you use in Discord and create your own free application.<br>'
@@ -79,7 +80,7 @@ class DiscordCard(Card):
         for part in (self.field, self.client_id):
             part.setVisible(own)
         self.guide.setVisible(own and not active)
-        self.note.setVisible(not own and not active)
+        self.note.setVisible(not active)
         self.choice.setText("Use Lingua's ID" if own else "Use my own ID")
         self.choice.setVisible(self.built_in and not active)
         self.action.setEnabled(not stopping and (active or not own or valid_client_id(text)

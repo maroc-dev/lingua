@@ -111,6 +111,7 @@ class Voices(QObject):
                 except Exception as exc:  # one bad request must not end the worker
                     logger.warning("voice failed: {}", type(exc).__name__)
                     self.failed.emit(FAILED)
+                job = None  # what was read aloud isn't kept until the next request
         finally:
             if started:
                 com_end()
