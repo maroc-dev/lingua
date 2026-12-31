@@ -400,7 +400,9 @@ def main(arguments):
     # diagnose would write the values of variables, subtitles among them, below every error
     logger.configure(handlers=[dict(sink=sink, level="INFO", diagnose=False, **more) for sink, more in (
         (sys.stderr, {}), (data_dir() / "lingua.log", dict(rotation="1 MB", retention=2))) if sink])
-    faulthandler.enable(open(data_dir() / "crash.log", "a"))  # a crash in a library leaves no other trace
+    # A crash in a library leaves no other trace. Only the thread it happened in: Windows also calls this for harmless errors
+    # that it handles itself, and reading the other threads while they run then crashed Lingua.
+    faulthandler.enable(open(data_dir() / "crash.log", "a"), all_threads=False)
     # Without this, PyQt closes the whole app on any error in a button handler.
     sys.excepthook = lambda *error: logger.opt(exception=error).error("unexpected error")
     if install_ready():
