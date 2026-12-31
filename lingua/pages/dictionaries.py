@@ -11,6 +11,7 @@ from lingua.widgets import Download, Panel, Row, button, heading, label
 class DictionaryDownloads(QObject):
     """Keep a dictionary's progress visible in either place that can download it."""
     changed = pyqtSignal(str)
+    _key = staticmethod(models.dictionary_key)
 
     def __init__(self):
         super().__init__()
@@ -21,7 +22,7 @@ class DictionaryDownloads(QObject):
             self.active[language].cancel()
             self._update(language, "Cancelling…")
             return
-        job = self.active[language] = Download([models.dictionary_key(language)], self)
+        job = self.active[language] = Download([self._key(language)], self)
         job.progress.connect(lambda percent: self._progress(language, percent))
         job.waiting.connect(lambda message: self._say(language, message))
         job.done.connect(lambda: self._finish(language, ""))
@@ -45,9 +46,17 @@ class DictionaryDownloads(QObject):
         self._update(language, message)
 
     def remove(self, language):
-        key = models.dictionary_key(language)
+        key = self._key(language)
         models.remove(key)
         self._update(language, "Could not remove it, try again" if models.installed(key) else "")
+
+
+class PackDownloads(DictionaryDownloads):
+    """The same for the language packs of TinyASR."""
+    _key = staticmethod(lambda key: key)
+
+    def _progress(self, key, percent):
+        self._say(key, f"Downloading, {percent}%")
 
 
 class Dictionaries(QWidget):

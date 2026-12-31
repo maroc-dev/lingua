@@ -156,7 +156,7 @@ def main(setup, shots):
         started = time.monotonic()
         form.child_window(title="Download and start", control_type="Button").click_input()
         window = find("Lingua")
-        window.child_window(title_re="Listening|Speaking", control_type="Text").wait("exists", timeout=1800)  # about 810 MB
+        window.child_window(title_re="Listening|Speaking", control_type="Text").wait("exists", timeout=1800)  # about 160 MB
         step(f"downloaded and listening after {time.monotonic() - started:.0f} s")
         picture("2-listening")
         check_drawn("2a-before-the-first-subtitle", shots)

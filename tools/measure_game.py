@@ -35,7 +35,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
 FLEURS = "https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/audio/dev.tar.gz"
-MODELS = "live", "fugumt-en-ja", "dictionary-en", "dictionary-ja"
+MODELS = "fugumt-en-ja", "dictionary-en", "dictionary-ja"
 SECONDS = 6  # of each turn. Windows lifts a thread that waited 4 s for a processor above the game, and that must be in it
 MINUTE = 60
 START, STOP = 2, 0.6  # seconds that do not count, while Lingua begins and ends
@@ -158,7 +158,7 @@ def watch(paths):
     return told, tell
 
 
-def listen(speech, translation, check):
+def listen(speech, translation, check, model):
     """Lingua. Each line it reads says how many sources to start, how they talk, and whether the game goes first."""
     faulthandler.enable()
     from lingua import app, engine, second, settings  # before Qt, which brings a C++ runtime too old for the speech engine
@@ -204,7 +204,7 @@ def listen(speech, translation, check):
             return None
     engine.ProcessAudioCapture = Clip
     sources = [settings.Source(f"App {n}", f"C:/measure/{n}.exe", place=settings.Place(y=0.8 - 0.2 * n)) for n in range(4)]
-    chosen = settings.Settings(ready=True, sources=sources, **{
+    chosen = settings.Settings(ready=True, sources=sources, speech_model=model, **{
         name: value for name, value in (("speech_threads", speech), ("translation_threads", translation)) if value})
     settings.load, settings.save = lambda: chosen, lambda _: None  # never the real ones
     qt = QApplication(["measure"])
@@ -263,9 +263,9 @@ def listen(speech, translation, check):
     qt.exec_()
 
 
-def prepare(folder, check):
+def prepare(folder, check, model):
     from lingua import models
-    for key in (*MODELS, *([check] if check != "off" else ())):
+    for key in (models.speech(model, "en"), *MODELS, *([check] if check != "off" else ())):
         models.download(key)
     if (folder / "measure-speech.npy").exists():
         return
@@ -320,8 +320,9 @@ def spread(alone, turns):
 
 
 class Lingua:
-    def __init__(self, speech, translation, check):
-        self.process, self.told = child("--role", "listen", "--speech", speech, "--translation", translation, "--check", check), []
+    def __init__(self, speech, translation, check, model):
+        self.process, self.told = child("--role", "listen", "--speech", speech, "--translation", translation, "--check", check,
+                                        "--model", model), []
         self.checks = check != "off"
         self.start, self.seconds, self.stop = CHECKING if self.checks else (START, SECONDS, STOP)
         self.usage, self.ended = psutil.Process(self.process.pid), False
@@ -498,11 +499,12 @@ def main(options):
         folder.mkdir(parents=True, exist_ok=True)
         os.environ["LINGUA_DATA"] = str(folder)
         sys.path.insert(0, str(ROOT))
-        prepare(folder, options.check)
-        lingua = Lingua(options.speech, options.translation, options.check)
+        prepare(folder, options.check, options.model)
+        lingua = Lingua(options.speech, options.translation, options.check, options.model)
         threads = f"{options.speech or 'default'} for speech, {options.translation or 'default'} for translation"
         print(f"{platform.system()}, Python {platform.python_version()}, {processors} logical processors. "
-              f"Threads of Lingua: {threads}. Turns of {lingua.seconds} s. Hear each sentence again: {options.check}.", flush=True)
+              f"Threads of Lingua: {threads}. Turns of {lingua.seconds} s. Speech model: {options.model}. "
+              f"Hear each sentence again: {options.check}.", flush=True)
         for title, (threads, cases) in games.items():
             alone, busy, results, noise = measure(threads, cases, lingua)
             own = speed(alone)
@@ -538,12 +540,13 @@ if __name__ == "__main__":
     parser.add_argument("--sources", type=int, default=2, choices=range(1, 5), help="how many talk at most")
     parser.add_argument("--game", default="", help="threads of each game, such as 6,12")
     parser.add_argument("--check", choices=("off", "processor", "graphics"), default="off", help="what hears each sentence again")
+    parser.add_argument("--model", choices=("tiny", "live"), default="tiny", help="the speech model, live is Nemotron Live")
     parser.add_argument("--role", choices=("play", "listen"), help=argparse.SUPPRESS)
     parser.add_argument("--threads", type=int, help=argparse.SUPPRESS)
     chosen = parser.parse_args()
     if chosen.role == "play":
         play(chosen.threads)
     elif chosen.role == "listen":
-        listen(chosen.speech, chosen.translation, chosen.check)
+        listen(chosen.speech, chosen.translation, chosen.check, chosen.model)
     else:
         main(chosen)

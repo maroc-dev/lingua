@@ -80,7 +80,7 @@ The recommended ones are all you need to start. Lingua downloads only what you c
 
 | | Recommended | Download |
 |---|---|---|
-| **Speech** | Nemotron Live | 682 MB |
+| **Speech** | TinyASR | 32 to 39 MB for each language |
 | **Translation** | FuguMT or OPUS-MT, to or from English | 64 to 159 MB |
 | **Voice** | Darian Clear, English | Included |
 
@@ -89,7 +89,8 @@ The recommended ones are all you need to start. Lingua downloads only what you c
 
 | For | Model | Download | Good to know |
 |---|---|---|---|
-| Speech | Whisper Base | 148 MB | Shows each sentence after it was said |
+| Speech | Nemotron Live | 682 MB | Shows words while people talk, one model for every language |
+| | Whisper Base | 148 MB | Shows each sentence after it was said |
 | | Whisper Small | 486 MB | The same, best with one app |
 | Translation | M2M100 | 496 MB | Slower, one model for every language |
 | | M2M100 Large | 1.3 GB | Slowest, usually reads more naturally |
@@ -141,7 +142,7 @@ flowchart LR
     D --> G[Click a word:<br>dictionary and voice]
 ```
 
-Lingua is written in Python with PyQt5. Speech recognition runs on sherpa-onnx or faster-whisper, and translation on
+Lingua is written in Python with PyQt5. Speech recognition runs on TinyASR, sherpa-onnx or faster-whisper, and translation on
 CTranslate2. [Contributing](CONTRIBUTING.md) shows where to find each part in the code.
 
 ## Questions

@@ -30,7 +30,10 @@ class Speech:
         self.words, self.streams, self.sounds = words, 0, 0
         self.after = after  # blocks that must follow a word before it is written
 
-    def load(self):
+    again = False
+    late = live.LiveSpeech.late
+
+    def load(self, language=""):
         pass
 
     def stream(self, language):
@@ -380,7 +383,7 @@ def test_nothing_from_before_a_pause_comes_after_it_with_either_model(qt):
 
 def test_a_source_stopped_while_it_loads_translates_nothing_and_quit_does_not_wait(qt):
     lingua, loading, go, asked = engine.Engine("live"), threading.Event(), threading.Event(), []
-    lingua.recognizer = SimpleNamespace(load=lambda: loading.set() or go.wait(10))
+    lingua.recognizer = SimpleNamespace(load=lambda language: loading.set() or go.wait(10))
     lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text))
     source = settings.Source("Game")
     lingua.start(source)
@@ -668,6 +671,8 @@ def test_sources_calculate_at_once_but_never_more_than_the_threads():
 def test_words_both_streams_disagree_about_come_once(monkeypatch):
     """A new word every 0.3 s for 8 minutes, and every stream writes it differently."""
     class Disagree:
+        again = False
+        late = live.LiveSpeech.late
         streams = 0
 
         def stream(self, language):
@@ -1263,7 +1268,7 @@ def test_after_some_changes_in_a_row_only_the_newest_model_still_loads(qt, monke
     lingua, source = engine.Engine("live"), settings.Source("a")
     lingua.translator = SimpleNamespace(translate=lambda text, *_: text)
     for number in range(4):
-        lingua.recognizer = SimpleNamespace(load=lambda number=number: (loads.append(number), loading.set(), go.wait(10)))
+        lingua.recognizer = SimpleNamespace(load=lambda language, number=number: (loads.append(number), loading.set(), go.wait(10)))
         lingua.start(source)
         assert loading.wait(5)
     Capture.made = None

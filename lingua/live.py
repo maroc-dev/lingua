@@ -4,7 +4,7 @@ import threading
 import unicodedata
 from bisect import bisect_left
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import webrtcvad
@@ -42,6 +42,7 @@ LATIN = re.compile(f"[{_LATIN}]")
 class LiveSpeech:
     """One model for every source. Each step of it stays on the thread of its source: a second thread for the same step
     saves little time, but waits busily and takes that from a game. So the threads are for sources that talk at once."""
+    again = False  # whether finish() makes a final sentence better
 
     def __init__(self, threads=2):
         self._threads, self._turn = threads, threading.BoundedSemaphore(threads)
@@ -51,7 +52,11 @@ class LiveSpeech:
         """Applies to the next step. The model itself knows nothing of it and stays as it is."""
         self._threads, self._turn = threads, threading.BoundedSemaphore(threads)
 
-    def load(self):
+    def late(self, language):
+        """Seconds by which it gives the words of a language even later than LAG."""
+        return 0
+
+    def load(self, language=""):
         with self._loading:
             if self._model:
                 return
@@ -94,6 +99,7 @@ class Line:
     before: str = ""  # the words around a final sentence that can also be in its sound
     after: str = ""
     tail: float = 0  # seconds of the sound that come after its last word
+    said: str = ""  # the live words of a final sentence that got better ones
 
 
 def own_script(text, language):
@@ -232,7 +238,7 @@ class Listener:
     def _feed(self, sound, arrived):
         self._length += len(sound) / RATE
         self._clock.append((self._length, arrived))
-        if self._keep():
+        if self._speech.again or self._keep():
             self._sound.append(sound)
         else:
             self._sound.clear()
@@ -303,7 +309,7 @@ class Listener:
         first, last = self._times[0], self._times[-1]
         since = self._moment(last) - last
         for stopped, began in self._turns(since + first, since + last):
-            middle = (stopped + began) / 2 - since
+            middle = (stopped + began) / 2 - since + self._speech.late(self._language)
             if last >= middle + LAG and (end := handover(self._text, self._language, self._times, middle)):
                 return end
         return 0
@@ -323,6 +329,10 @@ class Listener:
             new = Line(line.number if line else next(self._numbers), said,
                        line.began if line else self._moment(first - LAG / 2), self._moment(last), final, *around)
             self._line = None if final else new
+            if final and self._speech.again and new.sound is not None:
+                alone = not self._turns(new.began - AROUND, new.ended + AROUND)
+                text = self._speech.finish(new, self._language, alone)
+                new = replace(new, text=text, said=said, sound=new.sound if self._keep() else None)
             self._say(new)
 
     def _between(self, first, last):

@@ -23,8 +23,9 @@ pip install --require-hashes -r requirements.txt
 python -m lingua
 ```
 
-Two parts are made by scripts. Without them everything else works:
+Three parts are made by scripts. Without them everything else works:
 
+- `python installer/build_tinyasr.py` for TinyASR, the speech model Lingua uses at first. It needs `git` and Rust.
 - `python installer/fetch_whisper.py` for hearing sentences again on the graphics card.
 - `python installer/build_voices.py` for the voices Darian Clear and Chotu. It needs `g++`.
 
@@ -88,6 +89,7 @@ Discord ID, so use [your own](docs/DISCORD.md) there.
 | `lingua/app.py` | Puts everything together |
 | `lingua/engine.py` | One session per source: sound, speech, translation, subtitle |
 | `lingua/live.py`, `lingua/second.py` | Words while people talk, and hearing a sentence again |
+| `lingua/tiny.py` | TinyASR, the small speech model with a pack for each language |
 | `lingua/translate.py`, `lingua/models.py` | Translation, and every download with its size and checksum |
 | `lingua/overlay.py`, `lingua/layouts.py` | The subtitles on the screen and their places |
 | `lingua/dictionary.py`, `lingua/word_popup.py` | Meanings, readings and the word window |

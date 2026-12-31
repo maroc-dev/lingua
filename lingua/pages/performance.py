@@ -111,7 +111,7 @@ class Performance(QWidget):
                 slow.append(source)
             for value, number in zip(numbers, (found[0] if found else None, usual, max(found, default=None))):
                 value.setText(seconds(number))
-        tips = ([f"choose {models.SPEECH['live'].title} in Languages"] if app.settings.speech_model != "live" else []) + (
+        tips = ([f"choose {models.SPEECH['tiny'].title} in Languages"] if app.settings.speech_model != "tiny" else []) + (
             ["run fewer sources at once"] if len(running) > 1 else []) + (
             ["try another translation model with the gear of the source on the Dashboard, then Change"]
             if any(len(models.options(source.listen, source.learn)) > 1 for source in slow) else [])

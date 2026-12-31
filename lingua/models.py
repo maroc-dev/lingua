@@ -154,8 +154,13 @@ TRANSLATION = {
     )),
 }
 
+_TINY = "TelegramMessenger/TinyASR", "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239", "Apache-2.0"
+_PACKS = f"https://huggingface.co/{_TINY[0]}/resolve/{_TINY[1]}/models"
+
 # Order matters here too: the first one is recommended.
 SPEECH = {
+    # without files, because the program comes with Lingua and each language is a pack of its own, see PACKS
+    "tiny": Model("TinyASR", "Shows words while people talk, 32 to 39 MB for each language", frozenset(), *_TINY, ()),
     "live": Model("Nemotron Live", "Shows words while people talk, needs 1 GB of memory", frozenset(),
         "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
         "ab43d895f5985b1bbab8b6eac8607fcdc05343f3", "OpenMDW-1.1", (
@@ -179,6 +184,36 @@ SPEECH = {
         File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
     )),
 }
+
+# The language packs of TinyASR. The note says which languages.
+PACKS = {
+    "tiny-en-ru": Model("TinyASR", "English and Russian", frozenset(), *_TINY, (
+        File("en-ru-uk.tzf.gz", 33400935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+             f"{_PACKS}/en-ru-uk.tzf.gz"),
+    )),
+    "tiny-pt": Model("TinyASR", "Portuguese", frozenset(), *_TINY, (
+        File("en-es-it-pt.tzf.gz", 32201841, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+             f"{_PACKS}/en-es-it-pt.tzf.gz"),
+    )),
+    "tiny-de": Model("TinyASR", "German", frozenset(), *_TINY, (
+        File("fr-de.tzf.gz", 32274593, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+             f"{_PACKS}/fr-de.tzf.gz"),
+    )),
+    "tiny-zh": Model("TinyASR", "Chinese", frozenset(), *_TINY, (
+        File("zh.tzf.gz", 37248428, "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
+             f"{_PACKS}/zh.tzf.gz"),
+    )),
+    "tiny-ja": Model("TinyASR", "Japanese", frozenset(), *_TINY, (
+        File("ja.tzf.gz", 38764152, "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7",
+             f"{_PACKS}/ja.tzf.gz"),
+    )),
+    "tiny-ko": Model("TinyASR", "Korean", frozenset(), *_TINY, (
+        File("ko.tzf.gz", 37771646, "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+             f"{_PACKS}/ko.tzf.gz"),
+    )),
+}
+PACK = {"en": "tiny-en-ru", "ru": "tiny-en-ru", **{code: f"tiny-{code}" for code in ("pt", "de", "zh", "ja", "ko")}}
+LIVE = "tiny", "live"  # these show words while people talk
 
 # These hear a finished sentence a second time. The key says what they run on.
 CHECK = {
@@ -367,6 +402,19 @@ def translation(source):
     return source.model if source.model in keys else keys[0]
 
 
+def speech(key, language):
+    """What a speech model needs for a language: one of its packs, or itself."""
+    return PACK[language] if key == "tiny" else key
+
+
+def missing(settings, language, translation):
+    """What has to be downloaded before a source can start that listens to this language."""
+    keys = [speech(settings.speech_model, language), translation]
+    if settings.speech_model in LIVE and language in CHECK_LANGUAGES.get(settings.check, ()):
+        keys.append(settings.check)
+    return [key for key in keys if not installed(key)]
+
+
 def other_languages(key, source, target):
     """What else this download is good for, as shown next to its size."""
     model = TRANSLATION[key]
@@ -382,7 +430,8 @@ def describe(key, source="", target=""):
     """Title, size and what it is good for, as shown when choosing a model."""
     model = _model(key)
     if key in SPEECH or key in CHECK:
-        return model.title + (" (recommended)" if key == next(iter(SPEECH)) else ""), size_text(model.size), f"{model.note}."
+        return (model.title + (" (recommended)" if key == next(iter(SPEECH)) else ""),
+                size_text(model.size) if model.size else "", f"{model.note}.")
     if isinstance(model, DictionaryModel):
         return model.title, size_text(model.size), model.source
     others = other_languages(key, source, target)
@@ -394,7 +443,7 @@ def describe(key, source="", target=""):
 def _model(key):
     if key.startswith("dictionary-"):
         return DICTIONARY[key.removeprefix("dictionary-")]
-    return SPEECH.get(key) or CHECK.get(key) or VOICE.get(key) or TRANSLATION[key]
+    return SPEECH.get(key) or PACKS.get(key) or CHECK.get(key) or VOICE.get(key) or TRANSLATION[key]
 
 
 def dictionary_key(language):

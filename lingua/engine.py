@@ -19,6 +19,7 @@ os.environ.setdefault("KMP_BLOCKTIME", "1")
 from lingua import models
 from lingua.live import AROUND, RATE, Line, Listener, LiveSpeech, whole_words
 from lingua.second import SecondEars, Unavailable, hear_again
+from lingua.tiny import TinySpeech
 from lingua.translate import Translator
 from voxgo.asr.language_profiles import effective_speech_config
 from voxgo.asr.pipeline import SpeechPipeline
@@ -72,7 +73,7 @@ class SharedRecognizer(SpeechRecognizer):
             raise FileNotFoundError(f"{models.SPEECH[key].title} is not downloaded yet.")
         self._model_path = str(models.folder(key))
 
-    def load(self):
+    def load(self, language=""):
         with self._turn, model_threads():
             self._apply_pending_config()
             self.initialize()
@@ -167,7 +168,7 @@ class Session:
 
     def _release(self):
         """Or this session would keep a model nobody uses any more, and what was said."""
-        self._speech = self._listener = self._late_listener = self.sentence = None
+        self._speech = self._pack = self._listener = self._late_listener = self.sentence = None
         self._late.clear()
 
     def _work(self):
@@ -176,7 +177,7 @@ class Session:
             with self._engine.loading:  # after some changes in a row only the last one still loads
                 if self._stop.is_set():
                     return
-                self._speech.load()
+                self._pack = self._speech.load(self.language)  # it stays loaded as long as this has it
                 if self._stop.is_set():
                     return
                 self._engine.translator.translate("Hello.", self.source.listen, self.source.learn, self.source.model)
@@ -528,7 +529,8 @@ class Engine(QObject):
     def use_speech_model(self, key):
         """Takes effect for sources started after this."""
         self.speech_model = key
-        self.recognizer = LiveSpeech(self.speech_threads) if key == "live" else SharedRecognizer(WhisperConfig(
+        live = {"tiny": TinySpeech, "live": LiveSpeech}.get(key)
+        self.recognizer = live(self.speech_threads) if live else SharedRecognizer(WhisperConfig(
             model_size=key, active_model_size=key, beam_size=1, model_dir=str(models.models_dir()),
             cpu_threads=self.speech_threads))
 
@@ -572,7 +574,7 @@ class Engine(QObject):
             self.start(source)
 
     def begin(self, source, started=None):
-        kind = Session if self.speech_model == "live" else WhisperSession
+        kind = Session if self.speech_model in models.LIVE else WhisperSession
         self.sessions[source.id] = session = kind(source, self)
         session.started = started or session.started
         session.start()
@@ -632,9 +634,10 @@ class Engine(QObject):
             changed = line.text != before
             sentence.line = line
             # A sentence cut at its comma loses words, so everything left was on the screen already.
-            cut = len(line.text) < len(before)
+            live = line.said or line.text
+            cut = len(live) < len(before)
             sentence.since = time.monotonic() - sentence.delay if cut else line.ended
-            if not line.text.startswith(sentence.done):  # it also has words the next sentence got, maybe of somebody else
+            if not live.startswith(sentence.done):  # it also has words the next sentence got, maybe of somebody else
                 sentence.translated = sentence.done = ""
             if changed or line.final:  # Discord can know more by now
                 sentence.speaker = self.who(session.source, line.began, line.ended)

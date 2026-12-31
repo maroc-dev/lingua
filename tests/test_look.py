@@ -409,8 +409,9 @@ def test_advanced_opens_with_the_keyboard_and_threads_change_once_when_the_slide
 
 @pytest.fixture
 def jobs(monkeypatch, languages):
-    """Only the live model is here, and downloads wait for the test."""
+    """Only Nemotron Live is here, and downloads wait for the test."""
     started = []
+    languages.app.settings.speech_model = "live"
     monkeypatch.setattr(models, "installed", lambda key: key == "live")
     monkeypatch.setattr(widgets.Download, "start", lambda job: started.append(job))
     languages.rebuild()
@@ -449,6 +450,61 @@ def test_a_download_and_the_last_choice_outlive_the_controls_of_the_page(qt, lin
     reopen(qt, lingua)
     jobs[3].done.emit()
     assert settings.load().speech_model == "base" and not languages._job and not languages._wanted
+
+
+def test_choosing_tinyasr_downloads_the_languages_of_all_sources_first(lingua, languages, jobs):
+    lingua.settings.sources[0].listen, lingua.settings.sources[1].listen = "ja", "de"
+    lingua.settings.sources[0].learn = lingua.settings.sources[1].learn = "en"
+    languages._speech["tiny"].radio.click()
+    assert [job.keys for job in jobs] == [["tiny-de", "tiny-ja"]] and lingua.settings.speech_model == "live"
+    jobs[0].progress.emit(5)
+    assert languages._speech["tiny"].detail.text() == "Downloading, 5%"
+    jobs[0].done.emit()
+    assert settings.load().speech_model == "tiny"
+
+
+def test_language_packs_are_downloaded_ahead_cancelled_and_removed(qt, lingua, languages, jobs, monkeypatch):
+    here, asked, answer, stopped = {"live"}, [], [QMessageBox.No], []
+    monkeypatch.setattr(models, "installed", lambda key: key in here)
+    monkeypatch.setattr(models, "remove", here.discard)
+    monkeypatch.setattr(lingua.engine, "stop", stopped.append)
+    monkeypatch.setattr(QMessageBox, "question", lambda *said: asked.append(said[2]) or answer[0])
+    languages.rebuild()
+    assert not languages._packs  # nobody uses them and none is on the disk
+    lingua.settings.speech_model = "tiny"
+    languages.rebuild()
+    assert list(languages._packs) == list(models.PACKS)
+    state, action, remove = languages._packs["tiny-ko"]
+    assert (state.text(), action.accessibleName(), remove.isHidden()) == ("38 MB", "Download Korean", True)
+    action.click()
+    jobs[0].progress.emit(5)
+    reopen(qt, lingua)
+    state, action, remove = languages._packs["tiny-ko"]
+    assert state.text() == "Downloading, 5%" and action.accessibleName() == "Cancel Korean"
+    action.click()
+    assert jobs[0]._cancelled and not action.isEnabled()
+    jobs[0].failed.emit("")
+    action.click()
+    here.add("tiny-ko")
+    jobs[1].done.emit()
+    assert state.text() == "Downloaded, 38 MB" and action.isHidden() and not remove.isHidden()
+
+    here.add("tiny-ja")
+    lingua.settings.sources[0].listen, lingua.settings.sources[1].listen = "ja", "en"
+    lingua.settings.sources[0].learn, lingua.settings.sources[1].learn = "en", "ja"
+    lingua.settings.speech_model = "live"
+    languages.rebuild()  # they still take space
+    assert list(languages._packs) == list(models.PACKS)
+    assert not [push for push in languages._have.findChildren(QPushButton) if "Korean" == push.accessibleName()[7:]]
+    lingua.settings.speech_model = "tiny"
+    languages.rebuild()
+    languages._packs["tiny-ko"][2].click()
+    assert "tiny-ko" not in here and not asked and not stopped
+    languages._packs["tiny-ja"][2].click()
+    assert asked[0].startswith("Game needs Japanese.") and "tiny-ja" in here
+    answer[0] = QMessageBox.Yes
+    languages._packs["tiny-ja"][2].click()
+    assert "tiny-ja" not in here and stopped == [lingua.settings.sources[0].id]
 
 
 def test_a_failed_download_says_so_only_to_somebody_who_still_wants_it(qt, lingua, languages, jobs, monkeypatch):
@@ -584,7 +640,7 @@ def test_the_source_form_keeps_room_for_the_models_after_another_language(qt, mo
 
 
 def test_every_downloaded_model_can_be_removed_and_one_in_use_asks_first(qt, lingua, languages, monkeypatch):
-    lingua.settings.check = "processor"
+    lingua.settings.speech_model, lingua.settings.check = "live", "processor"
     for key in ("live", "processor", "graphics"):
         for file in models._model(key).files:
             path = models.folder(key) / file.name

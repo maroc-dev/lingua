@@ -13,6 +13,7 @@ removed, and recording everything except Lingua itself was added.
 | Model | By | Licence |
 |---|---|---|
 | Nemotron 3.5 ASR Streaming 0.6B, shown as Nemotron Live | [NVIDIA](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), converted to ONNX int8 by csukuangfj2 | [OpenMDW-1.1](https://openmdw.ai/license/1-1/) |
+| TinyASR | [Telegram Messenger](https://huggingface.co/TelegramMessenger/TinyASR), trained mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) by ESPnet, CC BY 3.0 | Apache 2.0 |
 | Whisper Base, Whisper Small | OpenAI, converted by Systran | MIT |
 | Parakeet TDT 0.6B v3, shown as Parakeet | [NVIDIA](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), converted to ONNX int8 by csukuangfj | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Whisper Large v3 Turbo, shown as Whisper Large Turbo | OpenAI, converted by ggerganov | MIT |
@@ -29,6 +30,11 @@ origin notices, and whoever sues over patents or copyright in the model loses th
 **Live speech.** The installer includes [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4, Apache License 2.0, with
 [ONNX Runtime](https://github.com/microsoft/onnxruntime), MIT License, which run Nemotron Live. The
 libraries inside sherpa-onnx are named with their licences in `licenses/sherpa-onnx-core`.
+
+**TinyASR.** The installer includes the engine of [TinyASR](https://github.com/dkaraush/tinyasr), Apache License 2.0, changed for
+Lingua in December 2026: streams that keep what they heard for Japanese and Korean, and functions for Lingua. The changes are in
+`installer/tinyasr.patch`. The standard library of [Rust](https://www.rust-lang.org) is inside, MIT or Apache License 2.0. The
+licence is in `licenses/tinyasr`.
 
 **Graphics card.** The installer includes [whisper.cpp](https://github.com/ggml-org/whisper.cpp), MIT License, Copyright (c)
 2023-2026 The ggml authors, as built by [Whisper.net](https://github.com/sandrohanea/whisper.net) 1.9.6, MIT License,

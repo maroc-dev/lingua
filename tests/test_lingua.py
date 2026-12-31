@@ -648,7 +648,7 @@ def test_the_choice_of_a_second_hearing_is_checked(data, value, kept):
 
 
 def test_the_setup_form_downloads_the_second_hearing_only_when_it_is_chosen(qt, monkeypatch):
-    monkeypatch.setattr(models, "installed", lambda key: key == "live")
+    monkeypatch.setattr(models, "installed", lambda key: key in ("tiny-en-ru", "tiny-ko"))
     for chosen, listen, extra in (("off", "en", []), ("processor", "en", ["processor"]), ("processor", "ko", []),
                                   ("graphics", "ko", ["graphics"])):
         form = source_dialog.SourceDialog(settings.Settings(check=chosen), settings.Source("Game", listen=listen))
@@ -762,6 +762,7 @@ def test_every_press_of_the_shortcut_is_visible_and_start_shows_a_hidden_source(
     started, told = [], []
     monkeypatch.setattr(lingua.engine, "start", started.append)
     monkeypatch.setattr(lingua.tray, "showMessage", lambda *args: told.append(args))
+    monkeypatch.setattr(models, "installed", lambda key: True)
     game, chat = lingua.settings.sources
     lingua.toggle_visible()
     assert told and game.visible and not chat.visible  # nothing is running, so nothing would change on the screen

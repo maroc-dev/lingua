@@ -59,6 +59,7 @@ jobs:
       - run: python -m pip install --no-index --no-deps --force-reinstall --find-links build/ctranslate2 ctranslate2
       - run: python installer/fetch_whisper.py
       - run: python installer/build_voices.py
+      - run: python installer/build_tinyasr.py
       # A virtual sound card, so the tests can play and record real audio.
       - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759 # main of 2026-12-29, 4 commits after v1.0.6
       - name: Let Windows keep a dump of a program that crashes

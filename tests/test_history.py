@@ -502,7 +502,7 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     assert page._timer.isActive()
     assert [value.text() for value in page._numbers[0]] == ["4.0 s", "4.0 s", "5.0 s"]
     assert [value.text() for value in page._numbers[1]] == ["–", "–", "–"]
-    assert not page.hint.isHidden() and f"{models.SPEECH['live'].title} in Languages" in page.hint.text()
+    assert not page.hint.isHidden() and f"{models.SPEECH['tiny'].title} in Languages" in page.hint.text()
     assert "fewer sources" in page.hint.text() and "gear of the source on the Dashboard, then Change" in page.hint.text()
     page.hide()
     assert not page._timer.isActive()
@@ -515,7 +515,7 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
 
 def test_performance_follows_a_changed_source(qt, monkeypatch):
     """Findings 7 and 12: a new session starts afresh, its card shows the new name, and no hint names missing choices."""
-    chosen = settings.Settings(speech_model="live", sources=[settings.Source("Game")])
+    chosen = settings.Settings(sources=[settings.Source("Game")])
     store, source = history.History(), chosen.sources[0]
     said(store, source, 1, 4.0)
     time.sleep(0.05)  # the Windows clock moves in steps of about 16 ms

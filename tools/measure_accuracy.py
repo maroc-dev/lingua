@@ -5,6 +5,7 @@ Prints the error rate and the share of real time spent calculating. Chinese, Jap
 
 With requirements.txt installed and the models downloaded in Lingua, python tools/measure_accuracy.py ja graphics (or
 processor) runs the clips through Lingua itself, one by one and joined without a pause, and hears each sentence again.
+A last word tiny does it with TinyASR instead of Nemotron Live.
 """
 import csv
 import io
@@ -80,12 +81,12 @@ def trimmed(sound):
     return sound[max(0, said[0] - 800):said[-1] + 1120]
 
 
-def again(language, kind):
+def again(language, kind, model="live"):
     sys.path.insert(0, str(Path(__file__).parents[1]))
     from itertools import count
-    from lingua import live, second
-    speech, ears = live.LiveSpeech(), second.SecondEars(kind)
-    speech.load()
+    from lingua import live, second, tiny
+    speech, ears = (tiny.TinySpeech if model == "tiny" else live.LiveSpeech)(), second.SecondEars(kind)
+    pack = speech.load(language)  # noqa: F841, TinyASR keeps it only as long as somebody has it
     ears.load()
     found, took = clips(language), []
 

@@ -34,7 +34,7 @@ class App(QObject):
     def __init__(self, qt):
         super().__init__()
         self.settings = settings.load()
-        self.settings.live_lines |= self.settings.speech_model == "live"
+        self.settings.live_lines |= self.settings.speech_model in models.LIVE
         self.colors = theme.apply(qt, self.settings.theme, self.settings.look.accent)
         self._save_soon = QTimer(self, singleShot=True, interval=500)
         self._save_soon.timeout.connect(self.save)
@@ -197,6 +197,13 @@ class App(QObject):
             self.window.dashboard.rebuild()
             self.engine.restart(source)
 
+    def start_again(self, source):
+        """If one of its models was removed, the form opens, which says how big it is and downloads it."""
+        if models.missing(self.settings, source.listen, models.translation(source)):
+            self.edit_source(source)
+        else:
+            self.start_source(source)
+
     def start_source(self, source):
         """Start means the user wants to see the subtitles, also when they were hidden before."""
         if not source.visible:
@@ -245,7 +252,7 @@ class App(QObject):
     def use_speech_model(self, key):
         if key == self.settings.speech_model:
             return
-        if key == "live" and not self.settings.live_lines:
+        if key in models.LIVE and not self.settings.live_lines:
             self.settings.live_lines = True
             for look in self._looks():  # one was enough before, see Look.lines
                 look.lines = max(2, look.lines)
@@ -261,7 +268,7 @@ class App(QObject):
         if key == self.settings.check:
             self.use_check("off", self.settings.graphics_card)
         for source in self.settings.sources:
-            if key in (self.settings.speech_model, models.translation(source)):
+            if key in (models.speech(self.settings.speech_model, source.listen), models.translation(source)):
                 self.engine.stop(source.id)
         self.engine.forget(key)
 

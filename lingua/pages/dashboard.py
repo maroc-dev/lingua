@@ -46,7 +46,7 @@ class SourceCard(QFrame):
         name = app.identities.name(source)
         self.status, self.hidden = label(kind="muted"), label("Subtitles hidden", "muted")
         self.hidden.setAlignment(Qt.AlignRight)
-        self.start = button("Start", lambda: app.start_source(source))
+        self.start = button("Start", lambda: app.start_again(source))
         self.start.setAccessibleDescription(f"Start {source.name}")
         gear = button("", lambda: None, f"Options for {source.name}", "gear", "settings")
         self._menu = QMenu(gear)

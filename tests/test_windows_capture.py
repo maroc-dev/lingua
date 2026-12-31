@@ -56,12 +56,13 @@ def test_app_that_is_not_running():
         process_loopback.resolve_target(SimpleNamespace(process_path=r"C:\nowhere\missing.exe"))
 
 
-def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch):
-    """The real live model, in a folder like that of a user called José."""
+@pytest.mark.parametrize("model, download", [("live", "live"), ("tiny", "tiny-en-ru")])
+def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch, model, download):
+    """The real live models, in a folder like that of a user called José."""
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path / "José 日本"))
-    models.download("live")
+    models.download(download)
     qt, shown, states = QApplication.instance() or QApplication(["test"]), [], []
-    lingua = engine.Engine("live")
+    lingua = engine.Engine(model)
     lingua.translator = SimpleNamespace(translate=lambda text, *_: text.upper())
     lingua.subtitle.connect(shown.append)
     lingua.status.connect(lambda *state: states.append(state[1:]))
@@ -76,5 +77,7 @@ def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch):
     print(f"words after {[round(item.delay, 2) for item in shown if not item.final]} s: {[item.original for item in shown]}")
     assert any(not item.final for item in shown)
     assert "cabbage" in " ".join(item.original for item in shown).lower()
+    if model == "tiny":
+        return
     loaded = [Path(item.path) for item in psutil.Process().memory_maps() if Path(item.path).name.lower() == "onnxruntime.dll"]
     assert [path.parent.name for path in loaded] == ["lib"] and "sherpa_onnx" in loaded[0].parts

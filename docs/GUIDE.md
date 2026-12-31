@@ -45,10 +45,12 @@ it off.
 
 <img src="images/languages.png" alt="The Languages page with the speech models and the choice between word by word and whole sentences">
 
-- **Speech recognition**: which model hears the speech. Nemotron Live shows words while people talk. The Whisper models show each
-  sentence after it was said.
-- **Show subtitles**, with Nemotron Live: **Word by word** while people talk, or **Whole sentences** that appear once, together
-  with their translation. Whole sentences come later but read more calmly.
+- **Speech recognition**: which model hears the speech. TinyASR and Nemotron Live show words while people talk. TinyASR is
+  smaller and faster. The Whisper models show each sentence after it was said.
+- **Languages for TinyASR**: it has a small download for each language. A source brings its own, and here you can download
+  others ahead or remove them.
+- **Show subtitles**, with TinyASR or Nemotron Live: **Word by word** while people talk, or **Whole sentences** that
+  appear once, together with their translation. Whole sentences come later but read more calmly.
 - **Hear each sentence again** corrects the words and their translation once, a moment after each sentence. It makes [clearly fewer
   mistakes](PERFORMANCE.md#what-hearing-each-sentence-again-brings) and is off by default, because it costs memory and speed. It runs
   on the processor (English, German, Portuguese, Russian) or on a graphics card from NVIDIA, AMD or Intel (every language). With

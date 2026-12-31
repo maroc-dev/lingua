@@ -7,7 +7,8 @@ from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QComboBox, QMessageBox, QVBoxLayout, QWidget
 
 from lingua import models
-from lingua.models import LANGUAGES
+from lingua.models import LANGUAGES, LIVE
+from lingua.pages.dictionaries import PackDownloads
 from lingua.second import Unavailable, cards
 from lingua.settings import THREADS, Settings
 from lingua.widgets import (Choices, Download, Fold, ModelChoice, Panel, Row, Segments, button, clear, heading, label,
@@ -23,7 +24,9 @@ class Languages(QWidget):
         super().__init__()
         self.app, self._open = app, False
         # The controls below are made again each time the page opens, so what goes on is kept here and not in them.
-        self._job, self._state = None, ""  # the download that runs, and what it says
+        self._job, self._for, self._state = None, "", ""  # the download that runs, the choice it is for, and what it says
+        self._packs, self.packs = {}, PackDownloads()  # those of TinyASR, and what is being done with them
+        self.packs.changed.connect(self._show_pack)
         self._wanted = {}  # "speech" or "check": the model chosen last, while it is not downloaded yet
         self._going = None  # the model being removed, and when to give up
         self._speech, self.checks, self._bars = {}, {}, {}
@@ -67,16 +70,23 @@ class Languages(QWidget):
         self.card.activated.connect(lambda: self.app.use_check("graphics", self.card.currentText()))
         self._card_row = Row("Graphics card", self.card, detail="Best is one that your game does not use")
         have = [self._downloaded_row(key) for key in (*models.SPEECH, *models.CHECK, *models.TRANSLATION)
-                if models.installed(key)]
+                if models.size(key) and models.installed(key)]
         self._have = Panel(*have) if have else label("None yet. Add a source to download one.", "muted")
         self.advanced = Fold("Advanced", self._threads(), self._open)
         self.advanced.head.toggled.connect(lambda opened: setattr(self, "_open", opened))
-        for part in (heading("Languages"), section("Speech recognition", first=True), Panel(*self._speech.values(), *([show_as] if settings.speech_model == "live" else [])),
+        rows = [show_as] if settings.speech_model in LIVE else []
+        self._packs = {}
+        # also with another model, or nobody could free the space
+        packs = settings.speech_model == "tiny" or any(models.installed(key) for key in models.PACKS)
+        for part in (heading("Languages"), section("Speech recognition", first=True), Panel(*self._speech.values(), *rows),
+                     *((section("Languages for TinyASR"), Panel(*map(self._pack_row, models.PACKS))) if packs else ()),
                      section("Hear each sentence again"), Panel(*self.checks.values(), self._card_row),
                      section("Downloaded models"), self._have, self.advanced):
             self._page.addWidget(part)
         self._page.addStretch(1)  # with 0 the panels would grow too
         self._have.setEnabled(not self._job and not self._going)
+        for key in self._packs:
+            self._show_pack(key)
         self._show_cards(self._cards)
         if focused:
             (self._speech | self.checks)[focused].radio.setFocus(Qt.TabFocusReason)
@@ -92,13 +102,13 @@ class Languages(QWidget):
     def _show_cards(self, found):
         """What can be chosen on this PC, and what went wrong with the chosen one."""
         self._cards, names = found, found if isinstance(found, list) else []
-        settings, live = self.app.settings, self.app.settings.speech_model == "live"
+        settings, live = self.app.settings, self.app.settings.speech_model in LIVE
         for key, choice in (self._speech | self.checks).items():
             usable = key in self._speech or key == "off" or live and (key != "graphics" or bool(names))
             choice.setEnabled(usable and not (self._going and self._going[0] == key))
         if not live:
             for key in ("processor", "graphics"):
-                self.checks[key].say(f"Only works with {models.SPEECH['live'].title}")
+                self.checks[key].say(f"Only works with {' and '.join(models.SPEECH[live].title for live in LIVE)}")
         elif not names:
             self.checks["graphics"].say(found or "Looking for a graphics card")
         else:
@@ -117,7 +127,7 @@ class Languages(QWidget):
     def _show_downloads(self):
         for key in self._wanted.values():
             (self._speech | self.checks)[key].say(
-                self._state if self._job and self._job.keys == [key] else "Downloads next")
+                self._state if self._job and self._for == key else "Downloads next")
 
     def _threads(self):
         """The numbers count when the slider is let go, because the models load again for each one."""
@@ -131,16 +141,17 @@ class Languages(QWidget):
             both, self._bars[field], _ = slider(f"Threads for {title.lower()}", 1, THREADS, getattr(settings, field),
                                                 f"{{}} of {THREADS}".format, self._moved, width=64)
             self._bars[field].sliderReleased.connect(self._use_threads)
-            live = field == "speech_threads" and settings.speech_model == "live"
+            live = field == "speech_threads" and settings.speech_model in LIVE
             rows.append(Row(title, both, detail="" if not live else "Counts twice, because it also hears each sentence again"
-                            if settings.check == "processor" else "Nemotron Live uses one for each app that talks"))
+                            if settings.check == "processor" else
+                            f"{models.SPEECH[settings.speech_model].title} uses one for each app that talks"))
         self._sum = Row("", button("Reset", self._reset, "Reset the threads"))
         self._count()
         return Panel(*rows, self._sum)
 
     def _count(self):
         speech, translation = (bar.value() for bar in self._bars.values())
-        check = self.app.settings.check if self.app.settings.speech_model == "live" else "off"
+        check = self.app.settings.check if self.app.settings.speech_model in LIVE else "off"
         total = speech * (1 + (check == "processor")) + translation + 2 * (check == "graphics")  # see _Whisper.hear
         self._sum.name.setText(f"Lingua uses up to {min(total, THREADS)} of {THREADS} threads. More can be faster, but "
                                "leaves less for your game")
@@ -180,10 +191,38 @@ class Languages(QWidget):
                    button("Remove", lambda: self._remove(key, model.title), f"Remove {model.title}, {does}"),
                    detail=detail)
 
+    def _pack_row(self, key):
+        """The same controls as for a dictionary."""
+        model, state = models.PACKS[key], label(kind="muted")
+        action = button("", lambda: self.packs.toggle(key))
+        remove = button("Remove", lambda: self._remove(key, model.note), f"Remove {model.note}")
+        for choice in (action, remove):
+            choice.setFixedWidth(96)
+        row = Row(model.note, action, remove)
+        row.beside(state)
+        self._packs[key] = state, action, remove
+        return row
+
+    def _show_pack(self, key):
+        if key not in self._packs:
+            return
+        state, action, remove = self._packs[key]
+        busy = key in self.packs.active
+        installed, size = not busy and models.installed(key), models.size_text(models.size(key))
+        message = self.packs.status.get(key) or (f"Downloaded, {size}" if installed else size)
+        state.setText(message)
+        action.setText("Cancel" if busy else "Download")
+        action.setAccessibleName(f"{action.text()} {models.PACKS[key].note}")
+        action.setEnabled(message != "Cancelling…")
+        action.setVisible(not installed)
+        remove.setVisible(installed)
+        remove.setEnabled(not self._job and not self._going)
+
     def _users(self, key):
-        """The names of the sources this model translates for."""
+        """The names of the sources that need this translation model or language pack."""
+        tiny = self.app.settings.speech_model == "tiny"
         return [self.app.identities.name(source) for source in self.app.settings.sources
-                if models.translation(source) == key]
+                if key in (models.translation(source), tiny and models.PACK[source.listen])]
 
     def _in_use(self, key):
         return bool(self._users(key)) or key in (self.app.settings.speech_model, self.app.settings.check)
@@ -194,14 +233,19 @@ class Languages(QWidget):
         else:
             self.app.use_check(key, self.app.settings.graphics_card)
 
+    def _needed(self, key):
+        """What a choice still has to download. For TinyASR those are the languages of all sources."""
+        keys = {models.PACK[source.listen] for source in self.app.settings.sources} if key == "tiny" else {key}
+        return [key for key in sorted(keys) if not models.installed(key)]
+
     def _choose(self, group, key):
         """The last choice counts, also when an earlier one is still being downloaded."""
         self._wanted.pop(group, None)
-        if key == "off" or models.installed(key):
+        if key == "off" or not self._needed(key):
             self._use(group, key)
         else:
             self._wanted[group] = key
-        if self._job and self._job.keys[0] not in self._wanted.values():
+        if self._job and self._for not in self._wanted.values():
             self._job.cancel()
         self._download_next()
         self.rebuild()
@@ -209,7 +253,8 @@ class Languages(QWidget):
     def _download_next(self):
         if self._job or not self._wanted:
             return  # one at a time, and one that was cancelled ends first
-        self._job, self._state = Download([next(iter(self._wanted.values()))], self), "Downloading, 0%"
+        self._for = next(iter(self._wanted.values()))
+        self._job, self._state = Download(self._needed(self._for), self), "Downloading, 0%"
         self._job.progress.connect(lambda percent: self._say(f"Downloading, {percent}%"))
         self._job.waiting.connect(self._say)
         self._job.done.connect(self._downloaded)
@@ -222,7 +267,7 @@ class Languages(QWidget):
 
     def _ended(self):
         """The model the download was for, and which group still wants it, if any."""
-        key = self._job.keys[0]
+        key = self._for
         self._job.deleteLater()
         self._job = None
         return key, next((group for group, wanted in self._wanted.items() if wanted == key), None)
@@ -251,8 +296,12 @@ class Languages(QWidget):
         stops = ("Sentences are not heard again until you choose it again." if key in models.CHECK else
                  "Subtitles that need it stop until you download it again or choose another one.")
         # asked now, because a source can have changed its language since the page was opened
+        question = f"You are currently using {title}. Remove it anyway? {stops}"
+        if key in models.PACKS and (users := self._users(key)):
+            question = (f"{' and '.join(users)} {'need' if len(users) > 1 else 'needs'} {title}. Remove it anyway? The "
+                        "subtitles stop. Start on the Dashboard downloads it again.")
         if self._in_use(key) and QMessageBox.question(
-                self, "Lingua", f"You are currently using {title}. Remove it anyway? {stops}",
+                self, "Lingua", question,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self.app.forget_model(key)
