@@ -1,7 +1,9 @@
 """Shared configuration values used by persistence and editable UI copies."""
 
+import os
+
 DEFAULT_CPU_THREADS = 2
-MAX_CPU_THREADS = 4
+MAX_CPU_THREADS = os.cpu_count() or DEFAULT_CPU_THREADS
 
 
 def normalize_cpu_threads(value) -> int:

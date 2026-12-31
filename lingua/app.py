@@ -43,7 +43,7 @@ class App(QObject):
         self.engine = Engine(
             self.settings.speech_model,
             lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
-            self._read)
+            self._read, (self.settings.speech_threads, self.settings.translation_threads))
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
@@ -223,6 +223,13 @@ class App(QObject):
         self.settings.speech_model = key
         self.save()
         self.engine.use_speech_model(key)
+        for source in self.settings.sources:
+            self.engine.restart(source)
+
+    def use_threads(self, speech, translation):
+        self.settings.speech_threads, self.settings.translation_threads = speech, translation
+        self.save()
+        self.engine.use_threads(speech, translation)
         for source in self.settings.sources:
             self.engine.restart(source)
 

@@ -416,6 +416,24 @@ def test_another_speech_model_leaves_a_paused_source_paused_and_one_line_chosen_
     assert app.App(qt).settings.live_lines
 
 
+def test_the_number_of_threads_reaches_every_model_and_never_exceeds_the_pc(qt, monkeypatch):
+    began = []
+    monkeypatch.setattr(settings, "RANGES", settings.RANGES | {"speech_threads": (1, 4), "translation_threads": (1, 4)})
+    monkeypatch.setattr(app.Engine, "begin", lambda self, source, started=None: began.append(source.name))
+    settings.save(settings.Settings(ready=True, speech_threads=3, translation_threads=99, sources=[
+        settings.Source("Game"), settings.Source("Chat")]))
+    lingua = app.App(qt)
+    assert (lingua.engine.recognizer._threads, lingua.engine.translator._threads) == (3, 4)
+    game, chat = lingua.settings.sources
+    lingua.engine.sessions = {source.id: SimpleNamespace(source=source, paused=source is game, stop=lambda: None)
+                              for source in (game, chat)}
+    lingua.use_threads(1, 2)
+    assert (lingua.engine.recognizer._threads, lingua.engine.translator._threads) == (1, 2) and began == ["Chat"]
+    lingua.use_speech_model("base")
+    assert lingua.engine.recognizer.config.cpu_threads == 1
+    assert (settings.load().speech_threads, settings.load().translation_threads) == (1, 2)
+
+
 def test_a_late_translation_only_goes_to_the_history_and_the_words_are_forgotten_with_it(qt, monkeypatch):
     settings.save(settings.Settings(ready=True, sources=[settings.Source("Game")]))
     lingua = app.App(qt)

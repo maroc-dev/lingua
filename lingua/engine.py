@@ -245,14 +245,15 @@ class Engine(QObject):
     state = pyqtSignal(object, str, str)  # the same with the session, from the threads of this engine
     _ready = pyqtSignal(object, object)  # session, subtitle, from them as well
 
-    def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {}):
+    def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {},
+                 threads=(2, 2)):
         super().__init__()
         self._ready.connect(self._deliver)
         self.state.connect(self._deliver_state)
         self.who, self._read = who, read  # called from this engine's own threads
         self._stopping = []
-        self.use_speech_model(speech_model)
-        self.translator = Translator()
+        self.speech_model = speech_model
+        self.use_threads(*threads)
         self.sessions = {}
         self.numbers = count(1)  # of the lines
         self._waiting = OrderedDict()  # source id: {line number: (session, sentence)}, both oldest first
@@ -262,8 +263,14 @@ class Engine(QObject):
     def use_speech_model(self, key):
         """Takes effect for sources started after this."""
         self.speech_model = key
-        self.recognizer = LiveSpeech() if key == "live" else SharedRecognizer(WhisperConfig(
-            model_size=key, active_model_size=key, beam_size=1, model_dir=str(models.models_dir())))
+        self.recognizer = LiveSpeech(self._speech_threads) if key == "live" else SharedRecognizer(WhisperConfig(
+            model_size=key, active_model_size=key, beam_size=1, model_dir=str(models.models_dir()),
+            cpu_threads=self._speech_threads))
+
+    def use_threads(self, speech, translation):
+        """How many each of the two may use, also from the next start on, because the models must load again for it."""
+        self._speech_threads, self.translator = speech, Translator(translation)
+        self.use_speech_model(self.speech_model)
 
     def start(self, source):
         self.stop(source.id)

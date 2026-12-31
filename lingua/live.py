@@ -36,10 +36,10 @@ LATIN = re.compile(f"[{_LATIN}]")
 
 
 class LiveSpeech:
-    """Sources take turns with the model, so together they never use more than its two threads."""
+    """Sources take turns with the model, so together they never use more than its threads."""
 
-    def __init__(self):
-        self._turn, self._model = threading.Lock(), None
+    def __init__(self, threads=2):
+        self._threads, self._turn, self._model = threads, threading.Lock(), None
 
     def load(self):
         with self._turn:
@@ -51,7 +51,7 @@ class LiveSpeech:
             folder = models.folder("live")
             encoder, decoder, joiner, tokens = (str(folder / file.name) for file in models.SPEECH["live"].files)
             self._model = sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner, num_threads=2,
+                tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner, num_threads=self._threads,
                 decoding_method="greedy_search")
 
     def stream(self, language):

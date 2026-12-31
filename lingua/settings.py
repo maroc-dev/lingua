@@ -13,9 +13,11 @@ from lingua.paths import data_dir
 
 MAX_SOURCES = 4
 LONGEST_NAME = 40
+THREADS = os.cpu_count() or 1  # of this PC
 # what the sliders and number boxes offer, so a hand-edited file cannot ask for more
 RANGES = {"font_size": (14, 48), "background_opacity": (0, 1), "lines": (1, 4), "seconds": (2, 20),
-          "voice_rate": (0.5, 1.5), "x": (0, 1), "y": (0, 1), "width": (0, 1), "height": (0, 1)}
+          "speech_threads": (1, THREADS), "translation_threads": (1, THREADS), "voice_rate": (0.5, 1.5),
+          "x": (0, 1), "y": (0, 1), "width": (0, 1), "height": (0, 1)}
 unreadable = None  # the error, when settings.json is there but could not be read or set aside
 
 
@@ -77,6 +79,8 @@ class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "live"
     live_lines: bool = False  # the live model has raised Look.lines once
+    speech_threads: int = min(2, THREADS)
+    translation_threads: int = min(2, THREADS)
     theme: str = "dark"
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"
