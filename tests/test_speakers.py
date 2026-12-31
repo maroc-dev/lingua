@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PyQt5.QtCore import QCoreApplication, QEvent
+from PyQt5.QtCore import QCoreApplication, QEvent, Qt
 from PyQt5.QtWidgets import QApplication, QComboBox, QMessageBox, QPushButton
 
 from lingua import models, settings, speakers, voices
@@ -113,6 +113,33 @@ def test_a_voice_that_cannot_load_gives_way_to_the_next_one(played, model, monke
     speech.close()
 
 
+@pytest.mark.parametrize("stop", ["empty", "close"])
+def test_a_sound_that_was_cancelled_while_it_was_calculated_never_plays(played, model, monkeypatch, stop):
+    calculating, go = threading.Event(), threading.Event()
+
+    class Slow(speakers.MODELS["darian"]):
+        def say(self, *args):
+            calculating.set()
+            go.wait(5)
+            return super().say(*args)
+    monkeypatch.setitem(speakers.MODELS, "darian", Slow)
+    monkeypatch.setattr(speakers, "usable", lambda key: key == "darian")
+    monkeypatch.setattr(voices, "installed", lambda: [])
+    speech, failed = voices.Voices(settings.Settings()), []
+    speech.failed.connect(failed.append, Qt.DirectConnection)
+    speech.say("One. Two.", "en")
+    assert calculating.wait(5)
+    if stop == "close":
+        speech.close()
+        assert played == [None]  # silent as soon as it returns
+    else:
+        speech.say("", "en")
+    go.set()
+    speech.close()
+    speech._thread.join(5)
+    assert not speech._thread.is_alive() and not any(played) and not failed and len(model.said) == 1
+
+
 @needs_darian
 def test_darian_says_words_and_sentences_at_every_speed():
     darian = speakers.Darian("darian")
@@ -123,6 +150,8 @@ def test_darian_says_words_and_sentences_at_every_speed():
     assert 0.5 < abs(normal).max() <= 1 and np.isfinite(normal).all()
     assert not len(darian.say("clear", "駅", 1)) and not len(darian.say("clear", "", 1))
     assert len(darian.say("clear", "word " * 2000, 1)) >= 0  # too long, and still no crash
+    darian.say("clear", "private", 1)
+    assert speakers.ctypes.string_at(darian._engine.line(), 7) == bytes(7)  # nothing said is kept
 
 
 @needs_darian

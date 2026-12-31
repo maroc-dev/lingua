@@ -3,6 +3,7 @@ import math
 import queue
 import sys
 import threading
+from contextlib import suppress
 
 from loguru import logger
 from PyQt5.QtCore import QObject, pyqtSignal
@@ -84,6 +85,7 @@ class Voices(QObject):
         super().__init__()
         self.settings = settings
         self._jobs, self._thread, self._closed = queue.SimpleQueue(), None, False
+        self._own = False  # whether one of Lingua's own voices was asked
 
     def choices(self, language):
         return offered(installed(), language)
@@ -101,9 +103,13 @@ class Voices(QObject):
             self._thread.start()
 
     def close(self):
-        """Stops at once; the worker cuts the sound and lets go of the voice on its own."""
+        """Stops at once; the worker lets go of the voice on its own. When this returns, Lingua's own voices are silent and
+        stay so. The worker cuts the ones of Windows."""
         self._closed = True
         self._jobs.put(None)
+        if self._own:
+            with suppress(OSError):
+                speakers.silence()
 
     def _cancelled(self):
         return self._closed or not self._jobs.empty()
@@ -138,7 +144,9 @@ class Voices(QObject):
                 return True
             try:
                 own = token.partition(":")[0] in speakers.NAMES
-                speaker = (speakers.Speaker(token, max(0.5, min(1.5, self.settings.voice_rate))) if own
+                self._own |= own
+                speaker = (speakers.Speaker(token, max(0.5, min(1.5, self.settings.voice_rate)),
+                                            self._cancelled) if own
                            else Speaker(token, sapi_rate(self.settings.voice_rate)))
             except OSError as exc:
                 logger.warning("voice {} failed: {}", found[token], exc)

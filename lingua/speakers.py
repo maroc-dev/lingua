@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import wave
 from ctypes import POINTER, c_char_p, c_double, c_float, c_int, c_int32, c_size_t, c_uint32, c_void_p
@@ -76,6 +77,7 @@ class Darian:
         data = text.encode()[:self._engine.limit()]
         ctypes.memmove(self._engine.line(), data, len(data))
         length = self._engine.speak(len(data), speed, self._seed)
+        ctypes.memset(self._engine.line(), 0, len(data))  # what was read aloud is not kept
         return np.ctypeslib.as_array(self._engine.audio(), (length,)).copy()
 
 
@@ -228,6 +230,15 @@ class Kitten:
 MODELS = {"darian": Darian, "chotu": Chotu, "kitten": Kitten}
 
 
+_playing = threading.Lock()  # so nothing can start between the look at `cancelled` and the sound, or after silence()
+
+
+def silence():
+    """Stops the sound at once. Nothing cancelled before this call starts afterwards."""
+    with _playing:
+        play(None)
+
+
 def as_wave(sound):
     result = BytesIO()
     with wave.open(result, "wb") as file:
@@ -255,7 +266,8 @@ class Speaker:
     soon and a new request never waits for a long text."""
     _loaded = None, None  # the last model, only used by the thread of the voices
 
-    def __init__(self, voice, speed):
+    def __init__(self, voice, speed, cancelled=lambda: False):
+        self._cancelled = cancelled
         key, _, self._voice = voice.partition(":")
         self._speed, self._parts, self._until, self._data = speed, [], 0, None
         if Speaker._loaded[0] != key:
@@ -269,16 +281,19 @@ class Speaker:
 
     def speak(self, text):
         self._parts = sentences(text, self._language)
-        if not self._next():
+        if not self._next() and not self._cancelled():
             raise OSError("this voice has no sound for the text")
 
     def _next(self):
         """Says the next sentence that has a sound."""
-        while self._parts:
+        while self._parts and not self._cancelled():
             sound = self._model.say(self._voice, self._parts.pop(0), self._speed)
             if len(sound):
                 data = as_wave(sound)
-                play(data)
+                with _playing:
+                    if self._cancelled():  # calculating it took a while
+                        return False
+                    play(data)
                 self._data = data  # Windows reads from it until the sound is over
                 self._until = time.monotonic() + len(sound) / RATE + PAUSE
                 return True
@@ -293,7 +308,7 @@ class Speaker:
         return not self._next()
 
     def stop(self):
-        play(None)
+        silence()
 
     def close(self):
         self._model = None
