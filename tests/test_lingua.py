@@ -1,7 +1,10 @@
 import hashlib
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -303,7 +306,7 @@ def test_first_run_setup_only_opens_without_sources(qt, monkeypatch, sources, se
     monkeypatch.setattr(app, "_ask_running", lambda *_: False)
     for name in ("QGuiApplication", "QLocalServer", "QIcon", "logger", "faulthandler", "apply_game_friendly_process_priority"):
         monkeypatch.setattr(app, name, MagicMock())
-    monkeypatch.setattr(app, "QApplication", MagicMock())
+    monkeypatch.setattr(app, "QApplication", MagicMock(return_value=MagicMock(exec_=qt.processEvents)))
     monkeypatch.setattr(app.sys, "excepthook", app.sys.excepthook)
     monkeypatch.setattr(app.os, "_exit", lambda code: left.append("process"))
     app.main(["lingua"])
@@ -805,3 +808,24 @@ def test_the_engine_asks_discord_who_took_over_only_with_names_on(qt, monkeypatc
     source.speakers = False
     assert not lingua.engine.turns(source, 1, 2)
     lingua.window.close()
+
+
+def test_quit_ends_lingua_also_while_the_first_form_is_open(tmp_path):
+    """In a process of its own, with the form, both loops and the --quit of the uninstaller as they are."""
+    env = {**os.environ, "LINGUA_DATA": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"}
+    first = """import sys
+from lingua import app, source_dialog
+app.App.open = lambda self: None
+app.Update.check = lambda self: None
+show = source_dialog.SourceDialog.showEvent
+source_dialog.SourceDialog.showEvent = lambda self, event: (show(self, event), print("open", flush=True))[0]
+sys.exit(app.main(["lingua"]))"""
+    run = {"env": env, "cwd": Path(__file__).parents[1]}
+    lingua = subprocess.Popen([sys.executable, "-c", first], stdout=subprocess.PIPE, **run)
+    try:
+        assert lingua.stdout.readline().strip() == b"open"
+        subprocess.run([sys.executable, "-c", "from lingua import app; app.main(['lingua', '--quit'])"], timeout=20, check=True, **run)
+        assert lingua.wait(10) == 0
+    finally:
+        lingua.kill()
+        lingua.stdout.close()

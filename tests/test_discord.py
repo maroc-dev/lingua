@@ -886,6 +886,20 @@ def test_what_was_said_in_a_call_is_forgotten_after_a_minute(monkeypatch):
     in_loop(test)
 
 
+def test_after_a_connection_that_failed_words_are_forgotten_again(monkeypatch):
+    client = discord.Discord(Settings(discord_client_id=APP))
+
+    async def fails(*_):
+        client._since = 0
+        client._history.append(("a", 1, 2, ("Alice", "")))
+        client._reset_voice()
+        assert client._prune_timer
+        raise OSError
+    monkeypatch.setattr(client, "_run", fails)
+    client._work(APP, False)
+    assert not client._past and not client._prune_timer  # or the next connection would never start one
+
+
 def test_disconnect_and_close_forget_the_calls_at_once(monkeypatch):
     def test():
         for end in ("disconnect", "close"):

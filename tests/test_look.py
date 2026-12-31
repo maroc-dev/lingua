@@ -630,3 +630,12 @@ def test_removing_a_translation_model_stops_only_the_sources_that_use_it(lingua,
     monkeypatch.setattr(lingua.engine, "stop", stopped.append)
     lingua.forget_model(models.options("en", "ja")[0])
     assert stopped == [game.id] and lingua.engine.translator is not before
+
+
+def test_a_line_without_room_for_a_word_stays_empty(qt):
+    line = Elided("Where are you going?")
+    empty = Elided()
+    for width, words in ((30, False), (90, True)):
+        for one in (line, empty):
+            one.resize(width, 20)
+        assert (line.grab().toImage() != empty.grab().toImage()) == words

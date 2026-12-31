@@ -726,6 +726,29 @@ def test_only_a_box_that_lingua_placed_gets_taller_for_names(lingua, monkeypatch
     assert box.width() == 300 and box.height() < 215  # as before: only for the size of the text
 
 
+def test_a_locked_box_of_discord_keeps_the_height_it_was_shown_with(lingua, monkeypatch):
+    _screens(monkeypatch, Screen("", 0, 0, 1536, 824))
+    lingua.layouts.switch("Communication")
+    box = lingua.overlays[_add(lingua, monkeypatch, "Discord").id]
+    shown = box.geometry()
+    box.toggle_locked()
+    lingua.layouts.arrange()  # what the next start does
+    assert shown.height() > 200 and box.geometry() == shown
+    lingua.layouts.switch("Gaming")
+    lingua.layouts.switch("Communication")
+    assert box.geometry() == shown
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_box_of_discord_never_jumps_over_one_that_stays(locked):
+    screen = Screen("", 0, 0, 1536, 824)
+    places = [settings.Place("", 0.7, 0.79, 0.28, 0.19, automatic=True), settings.Place("", 0.7, 0.59, 0.28, 0.19, automatic=locked)]
+    before = layouts.fit(places, [screen], screen)
+    assert layouts.fit(places, [screen], screen, [1] if locked else [], [232, 0]) == before
+    places[1].y = 0.3  # with room between them it grows
+    assert [rect.height() for rect in layouts.fit(places, [screen], screen, [1] if locked else [], [232, 0])] == [232, 157]
+
+
 def test_an_app_that_updated_itself_still_brings_its_layout(lingua, monkeypatch):
     old, new = (f"C:/Local/slack/app-4.36.{n}/slack.exe" for n in (140, 141))
     lingua.layouts.add_app("Gaming", old)
