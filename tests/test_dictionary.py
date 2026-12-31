@@ -942,7 +942,12 @@ def test_clear_empties_the_sentence_window():
     app.history.add("Game", game, Subtitle(game.id, "Secret", "秘密", 1.0))
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
     assert popup.sentence and not popup.window.windowFlags() & Qt.WindowDoesNotAcceptFocus
-    QApplication.sendEvent(popup.window, QEvent(QEvent.WindowDeactivate))  # a click into the game behind it
+    QApplication.processEvents()
+    QApplication.sendEvent(popup.window, QEvent(QEvent.WindowDeactivate))  # left over from the last time it was open
+    QApplication.processEvents()
+    assert popup.window.isVisible() and popup.sentence
+    QApplication.setActiveWindow(None)  # a click into the game behind it
+    QApplication.processEvents()
     assert not popup.window.isVisible() and not popup.sentence
 
 

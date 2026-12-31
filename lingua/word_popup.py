@@ -1,7 +1,7 @@
 """The window that takes a sentence apart: its words, the entry of one of them, and the subtitles before it."""
 import re
 
-from PyQt5.QtCore import QEvent, QRect, QSize, Qt
+from PyQt5.QtCore import QEvent, QRect, QSize, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter
 from PyQt5.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QPushButton, QScrollArea, QShortcut,
                              QTextBrowser, QVBoxLayout, QWidget)
@@ -174,8 +174,12 @@ class Window(QDialog):
 
     def event(self, event):
         if event.type() == QEvent.WindowDeactivate:
-            self.reject()
+            QTimer.singleShot(0, self._left)  # the message can be left over from before the window opened again
         return super().event(event)
+
+    def _left(self):
+        if self.isVisible() and not self.isActiveWindow():
+            self.reject()
 
 
 class WordPopup:
