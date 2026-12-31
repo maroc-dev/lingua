@@ -85,11 +85,11 @@ a sentence keeps its live words in the app. So the table does not say how many m
 | Mistakes in percent | en | de | pt | ru | ja | zh | ko |
 |---|---|---|---|---|---|---|---|
 | One by one, live words | 6.8 | 11.5 | 11.7 | 15.9 | 14.6 | 16.8 | 11.1 |
-| One by one, again on the processor | 5.0 | 6.1 | 8.7 | 5.9 | – | – | – |
-| One by one, again on the graphics card | 4.2 | 5.3 | 6.0 | 7.3 | 4.1 | 5.7 | 8.1 |
+| One by one, again on the processor | 5.0 | 6.1 | 9.0 | 5.6 | – | – | – |
+| One by one, again on the graphics card | 4.2 | 4.6 | 5.5 | 6.5 | 4.1 | 5.9 | 8.1 |
 | Joined, live words | 7.9 | 11.5 | 10.0 | 16.1 | 15.0 | 17.6 | 11.6 |
-| Joined, again on the processor | 4.7 | 6.1 | 7.9 | 8.6 | – | – | – |
-| Joined, again on the graphics card | 5.3 | 6.6 | 7.5 | 8.3 | 5.3 | 7.7 | 6.8 |
+| Joined, again on the processor | 4.7 | 5.9 | 8.1 | 7.0 | – | – | – |
+| Joined, again on the graphics card | 5.3 | 6.1 | 7.7 | 7.8 | 5.3 | 7.9 | 6.8 |
 
 A number written with digits instead of words counts as a mistake or not as the recording's own text has it. 20 recordings are
 few, so differences of one or two points between the processor and the graphics card say nothing.
@@ -219,9 +219,9 @@ One source for 60 seconds without a pause, on the same laptop in another run. Th
 
 | | Played | Found by the model | In the subtitle box | With a translation | Only in the history | Words / translation after | Window timer late by |
 |---|---|---|---|---|---|---|---|
-| no game | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| game on 16 of 16 threads | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| the same with "Subtitles first" | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
+| no game | 60 s | 49 s | 49 s | 47 s | 0 s | 0.65 s / 0.74 s | 1 ms |
+| game on 16 of 16 threads | 60 s | **14 s** | **14 s** | 14 s | 0 s | 3.83 s / 4.60 s | 3 ms |
+| the same with "Subtitles first" | 60 s | 48 s | 48 s | 47 s | 0 s | 0.98 s / 1.21 s | 6 ms |
 
 The frames of the game were not counted in that minute.
 
