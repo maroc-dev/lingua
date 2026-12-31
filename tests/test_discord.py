@@ -761,7 +761,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 server.channel, server.users = "602", [member(ME, "Local"), member(FIRST, "New alias")]
                 await server.event("VOICE_CHANNEL_SELECT", {"channel_id": "602", "guild_id": "701"})
                 await until(lambda: ("SPEAKING_STOP", "602") in server.subscriptions)
-                await server.sync()
+                await until(lambda: client.speaker(PROGRAM, start, end) is not None)  # it asks who is there after that
                 assert all(channel != "601" for _, channel in server.subscriptions)
                 assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
 
