@@ -4,6 +4,7 @@ import tempfile
 from contextlib import suppress
 
 import pytest
+from PyQt5.QtCore import QCoreApplication
 
 from lingua.layouts import Layouts
 
@@ -31,5 +32,7 @@ def forgotten_apps(monkeypatch):
     for layouts in apps:
         layouts._unhook()
         with suppress(AttributeError, RuntimeError):  # a stand-in for the app, or one that is gone
+            # Python may delete the shortcuts on another thread. Qt would not notice and call them with the next message.
+            QCoreApplication.instance().removeNativeEventFilter(layouts.app.hotkeys)
             layouts.app._save_soon.stop()
             layouts.app.engine.close()  # or its threads stay until the last test
