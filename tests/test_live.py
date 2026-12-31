@@ -462,6 +462,24 @@ def test_words_of_the_next_person_never_stand_under_the_name_of_the_first(qt):
     assert shown[-1].translated == "ONE TWO THREE FOUR,"
 
 
+def test_whole_sentences_show_once_and_with_their_translation(qt):
+    lingua, asked, shown = engine.Engine("live"), [], []
+    lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text) or text.upper())
+    lingua.subtitle.connect(shown.append)
+    session, lingua.by_word = add(lingua, "a"), False
+    lingua.hear(session, job(session, 1, "We are going home"))
+    lingua.hear(session, job(session, 1, "We are going home today.", True))
+    wait(qt, lambda: shown)
+    assert [(item.original, item.translated, item.final) for item in shown] == [
+        ("We are going home today.", "WE ARE GOING HOME TODAY.", True)] and len(asked) == 1
+    lingua.by_word = True
+    lingua.hear(session, job(session, 2, "And you"))
+    wait(qt, lambda: len(shown) > 1)
+    assert not shown[1].final and shown[1].original == "And you"
+    lingua.hear(session, job(session, 2, "And you?", True))
+    wait(qt, lambda: shown[-1].final)
+
+
 def test_a_finished_sentence_is_finished_once(qt):
     lingua, shown = engine.Engine("live"), []
     older, free, asked = threading.Event(), threading.Event(), threading.Event()

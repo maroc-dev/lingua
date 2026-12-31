@@ -56,9 +56,10 @@ QPushButton#nav {{ background: transparent; color: {second}; text-align: left; m
 QPushButton#nav:hover {{ color: {text}; }}
 QPushButton#nav:checked {{ background: {raised}; color: {text}; }}
 QPushButton#nav:focus {{ border-color: {text}; }}
-QPushButton#add {{ background: transparent; border: 1px solid {line}; border-radius: 12px; text-align: left; }}
+QPushButton#add {{ background: transparent; border: 1px solid {line}; border-radius: 12px; text-align: left;
+    min-height: 82px; }}
 QPushButton#add:hover {{ background: {card}; }}
-QPushButton#add:focus {{ border: 2px solid {text}; }}
+QPushButton#add:focus {{ border: 2px solid {text}; min-height: 80px; }}
 QPushButton#quiet, QPushButton#gear, QFrame#row QPushButton#gear, QPushButton#earlier, QPushButton#word {{
     background: transparent; }}
 QPushButton#quiet {{ color: {second}; }}

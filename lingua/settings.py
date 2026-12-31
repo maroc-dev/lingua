@@ -78,6 +78,7 @@ class Profile:
 class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "live"
+    by_word: bool = True  # the live model shows words while people talk, or else each sentence once it is translated
     live_lines: bool = False  # the live model has raised Look.lines once
     check: str = "off"  # what hears each sentence again: off, processor or graphics
     graphics_card: str = ""  # its name, empty for the first one

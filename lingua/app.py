@@ -46,6 +46,7 @@ class App(QObject):
             self._read, (self.settings.speech_threads, self.settings.translation_threads), self.settings.check,
             self.settings.graphics_card)
         self.engine.use_game_first(self.settings.game_first)
+        self.engine.by_word = self.settings.by_word
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
@@ -254,6 +255,10 @@ class App(QObject):
         self.settings.game_first = on
         self.save()
         self.engine.use_game_first(on)
+
+    def use_by_word(self, on):
+        self.settings.by_word = self.engine.by_word = on
+        self.save()
 
     def use_theme(self, name):
         self.settings.theme = name

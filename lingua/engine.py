@@ -414,7 +414,7 @@ class Engine(QObject):
         self.state.connect(self._deliver_state)
         self.who, self._read = who, read  # called from this engine's own threads
         self._stopping = []
-        self.speech_model = speech_model
+        self.speech_model, self.by_word = speech_model, True  # by_word: False shows only finished sentences
         self.sessions = {}
         self.numbers = count(1)  # of the lines
         self._waiting = OrderedDict()  # source id: {line number: (session, sentence)}, both oldest first
@@ -512,7 +512,7 @@ class Engine(QObject):
 
     def hear(self, session, line):
         """New words of a live sentence: shown at once with the translation there is, then translated."""
-        if self._gone(session):
+        if self._gone(session) or not (self.by_word or line.final):
             return
         sentence = session.sentence
         if not sentence or sentence.line.number != line.number:
@@ -528,7 +528,8 @@ class Engine(QObject):
                 sentence.translated = sentence.done = ""
             if changed:
                 sentence.speaker = self.who(session.source, line.began, line.ended)
-                self._show(session, sentence)
+                if self.by_word:
+                    self._show(session, sentence)
             sentence.checking = line.final and self.check.takes(session, line)
             due = line.final or grown(sentence.done, line.text, session.source.listen)
         if due:

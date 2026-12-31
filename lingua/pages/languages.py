@@ -42,6 +42,10 @@ class Languages(QWidget):
         for key in models.SPEECH:
             self._speech[key] = ModelChoice(self._group, key, *models.describe(key), checked=key == settings.speech_model)
         self._group.buttonClicked.connect(lambda radio: self._use(radio.property("key"), self.app.use_speech_model))
+        self.show_as = Segments("Word by word", "Whole sentences", chosen=0 if settings.by_word else 1)
+        self.show_as.setAccessibleName("Show subtitles")
+        self.show_as.picked.connect(lambda number: self.app.use_by_word(number == 0))
+        show_as = Row("Show subtitles", self.show_as, detail="While people talk, or once each sentence is translated")
         self._again = QButtonGroup(self)
         self.checks = {"off": ModelChoice(self._again, "off", "Off (recommended)", "", "Lightest, best while you play",
                                           checked=settings.check == "off")}
@@ -56,7 +60,7 @@ class Languages(QWidget):
         self._have = Panel(*have) if have else label("None yet. Add a source to download one.", "muted")
         self.advanced = Fold("Advanced", self._threads(), self._open)
         self.advanced.head.toggled.connect(lambda opened: setattr(self, "_open", opened))
-        for part in (heading("Languages"), section("Speech recognition", first=True), Panel(*self._speech.values()),
+        for part in (heading("Languages"), section("Speech recognition", first=True), Panel(*self._speech.values(), *([show_as] if settings.speech_model == "live" else [])),
                      section("Hear each sentence again"), Panel(*self.checks.values(), self._card_row),
                      section("Downloaded models"), self._have, self.advanced):
             self._page.addWidget(part)

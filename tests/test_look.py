@@ -288,6 +288,24 @@ def wait(qt, check):
         time.sleep(0.01)
 
 
+def test_the_place_for_the_next_source_is_as_high_as_a_source(qt, lingua):
+    window = lingua.window
+    window.show()
+    window.open_page(0)
+    qt.processEvents()
+    assert window.dashboard.add.height() == dashboard.HEIGHT
+    window.hide()
+
+
+def test_whole_sentences_can_be_chosen_for_the_live_model_only(lingua, languages):
+    assert lingua.engine.by_word and languages.show_as.window() is languages.window()
+    languages.show_as.group.button(1).click()
+    assert not lingua.engine.by_word and not settings.load().by_word
+    lingua.settings.speech_model = "base"
+    languages.rebuild()
+    assert "Whole sentences" not in [button.text() for button in languages._speech["base"].parent().findChildren(QPushButton)]
+
+
 def test_hearing_again_is_off_until_somebody_chooses_it_and_the_card_can_be_picked(lingua, languages):
     assert languages.checks["off"].radio.isChecked() and lingua.engine.check.kind == "off"
     languages.pick("processor")
