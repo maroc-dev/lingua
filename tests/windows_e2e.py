@@ -135,6 +135,10 @@ def main(setup, shots):
     def picture(name):
         ImageGrab.grab(all_screens=True).save(shots / f"{name}.png")
 
+    ctypes.windll.kernel32.SetErrorMode(0)  # GitHub's own setting would hide a crash of Lingua from Windows
+    for process in psutil.process_iter(["cmdline"]):  # the sound of a test that crashed would fill the box too early
+        if "Media.SoundPlayer" in " ".join(process.info["cmdline"] or ()):
+            process.kill()
     step("install")
     subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=300)
     size = sum(file.stat().st_size for file in EXE.parent.rglob("*") if file.is_file())

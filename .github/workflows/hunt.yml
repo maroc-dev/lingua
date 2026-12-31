@@ -11,13 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [now]  # old: without the fix of bbcd478
-        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-        include:
-          - {kind: old, number: 1}
-          - {kind: old, number: 2}
-          - {kind: old, number: 3}
-          - {kind: old, number: 4}
+        # The one test in which it always crashed, each time in a new process like the app itself, and all tests.
+        tests: ["tests/test_windows_capture.py -k words", ""]
+        number: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +41,16 @@ jobs:
             '    print("error mode was", ctypes.windll.kernel32.SetErrorMode(0))  # the mode taken over from the runner hides crashes from Windows'
             '    if sys.argv[1] == "null": ctypes.windll.kernel32.CreateThread(None, 0, ctypes.c_void_p(8), None, 0, None); time.sleep(9)'
             '    if sys.argv[1] == "abort": import os; os.abort()'
-            '    import pytest; sys.exit(pytest.main(sys.argv[1:]))'
+            '    import os, pathlib, shutil, pytest'
+            '    from lingua import models'
+            '    first, kept = models.download, pathlib.Path("C:/models/live")'
+            '    def download(key, *more):  # once for each machine, not once for each try'
+            '        target = models.folder(key)'
+            '        if kept.exists(): shutil.copytree(kept, target, copy_function=os.link)'
+            '        else: first(key, *more); shutil.copytree(target, kept)'
+            '        return target'
+            '    if "words" in sys.argv: models.download = download'
+            '    sys.exit(pytest.main(sys.argv[1:]))'
           ) | Set-Content C:\hunt\run.py -Encoding ascii
           foreach ($how in "null", "abort") {
             python C:\hunt\run.py $how
@@ -65,15 +70,11 @@ jobs:
           LINGUA_SOUND_TESTS: "1"
           PYTHONPATH: C:\hunt;${{ github.workspace }}
         run: |
-          if ("${{ matrix.kind }}" -eq "old") {
-            (Get-Content tests/conftest.py) -notmatch "removeNativeEventFilter" | Set-Content tests/conftest.py
-            git diff --stat
-          }
           $until, $crashes, $tries = (Get-Date).AddMinutes(24), 0, 0
           while ((Get-Date) -lt $until) {
             $tries++
             # cmd, because PowerShell would wait for the sound player of a crashed test, which holds on to the output
-            cmd /c "python C:\hunt\run.py -q -rs > C:\out.txt 2>&1"
+            cmd /c "python C:\hunt\run.py -q -rs ${{ matrix.tests }} > C:\out.txt 2>&1"
             $code = "{0:X}" -f $LASTEXITCODE
             $end = Get-Content C:\out.txt | Select-String "^\d+ (passed|failed)" | Select-Object -Last 1
             if ($end -match "failed") { Get-Content C:\out.txt | Select-String "^(FAILED|E  )" | Select-Object -First 60 }
@@ -81,7 +82,7 @@ jobs:
             Get-Process powershell -ErrorAction SilentlyContinue | Stop-Process -Force  # the sound player of a test that crashed
             if ($crashes -ge 3) { break }
           }
-          "== $crashes of $tries tries crashed [${{ matrix.kind }}]"
+          "== $crashes of $tries tries crashed [${{ matrix.tests }}]"
           Start-Sleep 20
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
           foreach ($dump in Get-ChildItem C:\dumps -Filter *.dmp) {

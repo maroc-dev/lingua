@@ -22,6 +22,12 @@ jobs:
       - run: python installer/fetch_whisper.py
       # A virtual sound card, so the tests can play and record real audio.
       - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
+      - name: Let Windows keep a dump of a program that crashes
+        run: |
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key DumpFolder C:\dumps
+          Set-ItemProperty $key DumpType 1 -Type DWord
       - run: python -m pytest -q -rs
         env:
           LINGUA_SOUND_TESTS: "1"
@@ -65,6 +71,16 @@ jobs:
       - name: Install, use and uninstall it like a person would
         if: ${{ !cancelled() }}
         run: python tests/windows_e2e.py dist/Lingua-Setup.exe screenshots
+      - name: Show where a program crashed
+        if: ${{ !cancelled() }}
+        run: |
+          $dumps = Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue
+          foreach ($dump in $dumps) {
+            "== $($dump.Name)"
+            & "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -z $dump.FullName -c ".lastevent; .ecxr; kn 100; ~*k 40; q" `
+              -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
+          }
+          if ($dumps) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
