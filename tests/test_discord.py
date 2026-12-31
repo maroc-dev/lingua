@@ -617,6 +617,8 @@ def test_card_with_built_in_id(monkeypatch, built_in):
     built_in.write_text(APP)
     settings = Settings()
     client = discord.Discord(settings)
+    if worker := client._worker:  # on Windows it first looks for a saved sign-in
+        worker.join()
     requests = []
     monkeypatch.setattr(client, "connect", lambda: requests.append(settings.discord_client_id))
     app = SimpleNamespace(settings=settings, discord=client, save_soon=lambda: None)

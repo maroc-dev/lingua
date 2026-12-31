@@ -39,31 +39,40 @@ def site(path):
 def _browser(app, firefox):
     """The browser whose documented app id this media session carries, or ""."""
     if app in firefox:
-        return "firefox"
+        return firefox[app]
+    if app.startswith("Mozilla."):  # from the Microsoft Store, which gives an app its package name as id
+        return "another firefox"
     base = re.fullmatch(r"(\w+)(?:\.[A-Za-z2-7]{26})?", app)
     return next((exe for exe, (_, known) in websites.BROWSERS.items() if base and base[1] == known), "")
 
 
 def _firefox_ids(path):
-    """Firefox's app ids, which its installer keeps by install folder, and the one its private windows add."""
-    if sys.platform != "win32" or not path.lower().endswith("firefox.exe"):
-        return set()
+    """The app ids of every installed Firefox and of its private windows: "firefox" for the one at this path.
+
+    Its installer keeps them by install folder. The others count too, because one that plays makes the site uncertain.
+    """
     import winreg
 
-    # shortcut: only the captured Firefox is known, so another Firefox install that plays is not counted
-    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+    ids = {}
+    for root, view in ((winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY),
+                       (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY), (winreg.HKEY_CURRENT_USER, 0)):
         try:
-            with winreg.OpenKey(root, r"Software\Mozilla\Firefox\TaskBarIDs") as key:
-                app = winreg.QueryValueEx(key, os.path.dirname(path))[0]
-            return {app, app + ";PrivateBrowsingAUMID"}
+            with winreg.OpenKey(root, r"Software\Mozilla\Firefox\TaskBarIDs", 0, winreg.KEY_READ | view) as key:
+                for index in range(winreg.QueryInfoKey(key)[1]):
+                    folder, app, _ = winreg.EnumValue(key, index)
+                    name = "firefox" if f"{folder}\\firefox.exe".casefold() == path.casefold() else "another firefox"
+                    ids[app] = ids[f"{app};PrivateBrowsingAUMID"] = name
         except OSError:
             continue
-    return set()
+    return ids
 
 
 def _titles(path):
-    """Titles of the visible windows in the process tree that capture records for this browser."""
-    from voxgo.audio.process_loopback import _processes, resolve_target
+    """Titles of the browser's own visible windows in the process tree that capture records.
+
+    A program the browser started is in that tree too, and its titles are nobody's business.
+    """
+    from voxgo.audio.process_loopback import _processes, process_identity, resolve_target
 
     root = resolve_target(SimpleNamespace(process_path=path))["pid"]
     children = {}
@@ -87,12 +96,13 @@ def _titles(path):
     def visit(hwnd, _):
         pid, text = W.DWORD(), C.create_unicode_buffer(512)
         user.GetWindowThreadProcessId(hwnd, C.byref(pid))
-        if pid.value in tree and user.IsWindowVisible(hwnd) and user.GetWindowTextW(hwnd, text, len(text)):
-            titles.append(text.value)
+        if pid.value in tree and user.IsWindowVisible(hwnd):
+            owner = process_identity(pid.value)
+            if owner and owner["path"].casefold() == path.casefold() and user.GetWindowTextW(hwnd, text, len(text)):
+                titles.append(text.value)
         return True
 
-    user.EnumWindows(visit, 0)
-    return titles
+    return titles if user.EnumWindows(visit, 0) else []  # a window that was missed could show the same title
 
 
 def _playing(browser, firefox=()):

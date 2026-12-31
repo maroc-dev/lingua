@@ -7,7 +7,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 
 from lingua.hotkeys import parse
-from lingua.models import LANGUAGES
+from lingua.models import LANGUAGES, SPEECH, options
 from lingua.paths import data_dir
 
 MAX_SOURCES = 4
@@ -126,8 +126,15 @@ def _source(data):
     source = _build(Source, data)
     if "path" in data and source.path != data["path"]:
         raise ValueError("a damaged app path must not turn into everything playing on this PC")
-    source.listen = source.listen if source.listen in LANGUAGES else Source.listen
-    source.learn = source.learn if source.learn in LANGUAGES else Source.learn
+    # from the raw values, or a default would pass for the user's choice; a list, since a damaged one may not hash
+    listen, learn, known = data.get("listen"), data.get("learn"), list(LANGUAGES)
+    if listen not in known:
+        listen = "ja" if learn == "en" else "en"
+    if learn not in known or learn == listen:
+        learn = "en" if listen == "ja" else "ja"
+    source.listen, source.learn = listen, learn
+    if source.model not in options(listen, learn):
+        source.model = ""
     return source
 
 
@@ -181,6 +188,8 @@ def load() -> Settings:
         data = json.loads(path.read_text(encoding="utf-8"))
         result, ids = _build(Settings, data), set()
         taken = _pair(result)
+        if result.speech_model not in SPEECH:
+            result.speech_model = Settings.speech_model
         for source in _each(data.get("sources"), _source):
             if len(result.sources) < MAX_SOURCES:
                 source.id = source.id if source.id and source.id not in ids else uuid.uuid4().hex

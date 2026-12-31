@@ -146,6 +146,7 @@ def test_only_the_site_ending_right_after_the_playing_title_counts():
 
 def test_a_site_needs_the_captured_browser_to_play_and_one_window_to_agree(monkeypatch):
     monkeypatch.setattr(now_playing, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(now_playing, "_firefox_ids", lambda path: {})
     monkeypatch.setattr(now_playing, "_titles", lambda path: ["Talk - YouTube - Personal - Microsoft Edge", "Mail"])
     playing = {"msedge": "Talk"}
     monkeypatch.setattr(now_playing, "_playing", lambda browser, firefox: playing.get(browser, ""))
@@ -251,8 +252,71 @@ def test_only_the_one_playing_browser_session_is_asked_for_its_title(monkeypatch
     media = _media(monkeypatch, [("Chromium", PLAYING, "Talk")])
     assert now_playing._playing("chrome") == "" and media.asked == []
     media = _media(monkeypatch, [("308046B0AF4A39CB;PrivateBrowsingAUMID", PLAYING, "Talk")])
-    assert now_playing._playing("firefox", {"308046B0AF4A39CB", "308046B0AF4A39CB;PrivateBrowsingAUMID"}) == "Talk"
+    assert now_playing._playing("firefox", {"308046B0AF4A39CB;PrivateBrowsingAUMID": "firefox"}) == "Talk"
     assert now_playing._playing("firefox") == ""  # an id the installer did not write is no Firefox
+
+
+def test_a_playing_firefox_counts_when_another_browser_is_checked(monkeypatch):
+    """The registry in memory, with one Firefox for all users and one for this user."""
+    folders = {("machine", 64): [(r"C:\Program Files\Mozilla Firefox", "308046B0AF4A39CB", 1)],
+               ("user", 0): [(r"D:\Firefox", "E7CF176E110C211B", 1)]}
+
+    class Key(list):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            pass
+
+    def open_key(root, name, reserved, access):
+        if (root, access) not in folders:
+            raise FileNotFoundError(name)
+        return Key(folders[root, access])
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_LOCAL_MACHINE="machine", HKEY_CURRENT_USER="user", KEY_READ=0, KEY_WOW64_64KEY=64, KEY_WOW64_32KEY=32,
+        OpenKey=open_key, QueryInfoKey=lambda key: (0, len(key), 0), EnumValue=lambda key, index: key[index]))
+    monkeypatch.setattr(now_playing, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(now_playing, "_titles", lambda path: [
+        f"Talk - YouTube - {'Mozilla Firefox' if 'firefox' in path else 'Google Chrome'}"])
+    talk = ("Chrome", PLAYING, "Talk")
+    _media(monkeypatch, [talk, ("308046B0AF4A39CB", PAUSED, "Old")])
+    assert now_playing.site(r"C:\chrome.exe") == "YouTube"
+    for app in ("308046B0AF4A39CB", "E7CF176E110C211B;PrivateBrowsingAUMID", "Mozilla.Firefox_n80bbvh6b1yt2!App"):
+        media = _media(monkeypatch, [talk, (app, PLAYING, "Other")])
+        assert now_playing.site(r"C:\chrome.exe") == "" and media.asked == [], app
+    _media(monkeypatch, [("E7CF176E110C211B", PLAYING, "Talk")])
+    assert now_playing.site(r"d:\firefox\firefox.exe") == "YouTube"
+    assert now_playing.site(r"C:\Program Files\Mozilla Firefox\firefox.exe") == ""  # the other Firefox plays
+
+
+def test_only_the_browsers_own_windows_are_read_and_a_failed_look_gives_no_website(monkeypatch):
+    from voxgo.audio import process_loopback
+
+    chrome, shown = r"C:\Chrome\chrome.exe", {4: "Talk - YouTube - Google Chrome", 5: "Mail - Google Chrome"}
+    # 6 and 7 are programs the browser started, one of them another browser with the same file name. 8 is not its child.
+    paths = {4: chrome, 5: chrome.upper(), 6: r"C:\notes.exe", 7: r"D:\chrome.exe", 8: chrome}
+    read, whole = [], [1]
+
+    def title(hwnd, text, size):
+        read.append(hwnd)
+        text.value = shown.get(hwnd, "Private")
+        return len(text.value)
+
+    def owner(hwnd, out):
+        out._obj.value = hwnd
+
+    user = SimpleNamespace(EnumWindows=lambda visit, _: [visit(pid, 0) for pid in paths] and whole[0],
+                           IsWindowVisible=lambda hwnd: True, GetWindowTextW=title, GetWindowThreadProcessId=owner)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kwargs: user, raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", lambda *types: lambda function: function, raising=False)
+    monkeypatch.setattr(process_loopback, "_processes", lambda: [
+        (pid, 4 if 4 < pid < 8 else 0, path.rsplit("\\", 1)[1]) for pid, path in paths.items()])
+    monkeypatch.setattr(process_loopback, "process_identity", lambda pid: {"path": paths[pid]})
+    monkeypatch.setattr(process_loopback, "resolve_target", lambda config: {"pid": 4})
+    assert now_playing._titles(chrome) == list(shown.values()) and read == [4, 5]
+    whole[0] = 0  # Windows stopped before the last window
+    assert now_playing._titles(chrome) == []
 
 
 def test_every_site_has_an_https_icon_on_its_own_domain():

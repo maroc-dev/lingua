@@ -1,4 +1,5 @@
 import ctypes
+import itertools
 import json
 import sys
 from dataclasses import replace
@@ -9,7 +10,7 @@ from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from lingua import app, hotkeys, layouts, settings
+from lingua import app, hotkeys, layouts, overlay, settings
 from lingua.pages.layouts import LayoutsPage
 from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
 
@@ -33,8 +34,8 @@ def lingua(qt):
     yield result
     result.window.close()
     result.tray.hide()
-    for overlay in result.overlays.values():
-        overlay.deleteLater()
+    for box in result.overlays.values():
+        box.deleteLater()
     result.window.deleteLater()  # or every later style sheet change walks all old cards
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
@@ -495,3 +496,67 @@ def test_removing_and_adding_back_an_app_brings_its_profile_again(lingua):
     layouts_.remove_app("Gaming", "C:/other.exe")
     layouts_.foreground("C:/old.exe")
     assert layouts_.active == "Cinema"  # an unchanged association keeps the manual switch
+
+
+def _screens(monkeypatch, *screens):
+    """These screens instead of the real ones, the first one the primary."""
+    fake = SimpleNamespace(screens=lambda: list(screens), primaryScreen=lambda: screens[0], screenAt=lambda point: next(
+        (screen for screen in screens if screen.availableGeometry().contains(point)), None))
+    for module in (layouts, overlay):
+        monkeypatch.setattr(module, "QGuiApplication", fake)
+
+
+def _apart(lingua):
+    boxes = [box.geometry() for box in lingua.overlays.values()]
+    return not any(one.intersects(other) for one, other in itertools.combinations(boxes, 2))
+
+
+@pytest.mark.parametrize("name", ["Gaming", "Cinema", "Communication", "Custom"])
+def test_a_source_added_after_reset_lands_on_free_space(lingua, monkeypatch, name):
+    _screens(monkeypatch, Screen("A", 0, 0, 1280, 680))
+    monkeypatch.setattr(lingua.engine, "start", lambda source: None)
+    monkeypatch.setattr(app, "SourceDialog", lambda *_: SimpleNamespace(
+        exec_=lambda: True, source=settings.Source("New", "C:/new.exe")))
+    lingua.layouts.switch(name)
+    lingua.layouts.reset(name)
+    first = [box.geometry() for box in lingua.overlays.values()]
+    lingua.add_source()
+    assert _apart(lingua) and [box.geometry() for box in lingua.overlays.values()][:2] == first
+    lingua.layouts.switch("Cinema" if name != "Cinema" else "Gaming")
+    lingua.layouts.switch(name)
+    lingua.add_source()
+    assert len(lingua.overlays) == 4 and _apart(lingua)
+    lingua.layouts.arrange()  # what the next start does
+    assert _apart(lingua)
+
+
+def test_overlays_from_an_unplugged_screen_share_the_room_there_is():
+    main = Screen("A", 0, 0, 1920, 1040)
+    places = [settings.Place(name, .2, .3, .6, .4) for name in "AB"]  # one in the middle leaves no room for the other
+    one, two = layouts.fit(places, [main], main)
+    assert not one.intersects(two) and all(main.availableGeometry().contains(rect) for rect in (one, two))
+
+
+def test_a_pushed_overlay_stays_on_its_own_screen(lingua, monkeypatch):
+    main = Screen("A", 0, 0, 1920, 1040)
+    _screens(monkeypatch, main, Screen("B", 0, -1040, 1920, 1040))
+    game, chat = lingua.settings.sources
+    game.place, chat.place = settings.Place("A", .2, .18, .4, .12), settings.Place("A", .2, .01, .4, .12)
+    lingua.layouts.arrange()
+    lingua.change_look("font_size", 48)
+    assert game.place.screen == chat.place.screen == "A" and _apart(lingua)
+    assert all(main.availableGeometry().contains(box.geometry()) for box in lingua.overlays.values())
+
+
+def test_an_app_lent_to_another_layout_and_given_back_still_switches(lingua):
+    layouts_ = lingua.layouts
+    layouts_.add_app("Gaming", "C:/game.exe")
+    layouts_.foreground("C:/game.exe")
+    layouts_.switch("Cinema")
+    layouts_.add_app("Gaming", "C:/game.exe")
+    layouts_.foreground("C:/game.exe")
+    assert layouts_.active == "Cinema"  # the same layout again changes nothing
+    layouts_.add_app("Communication", "C:/game.exe")
+    layouts_.add_app("Gaming", "C:/game.exe")
+    layouts_.foreground("C:/game.exe")
+    assert layouts_.active == "Gaming"

@@ -179,6 +179,10 @@ class Identities(QObject):
             self._customs[path] = (stamp, QImage() if stamp is None else websites.read_image(path, CUSTOM_LIMIT))
         return self._customs[path][1]
 
+    def confirmed(self, source):
+        """The last answer for this source: a website, "" for none known, None before any answer."""
+        return self._sites.get(source.id, (None, None))[1]
+
     def name(self, source):
         return source.custom_name or self._site(source) or app_name(source.path)
 

@@ -16,6 +16,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=force
+; Stopping between removing the old files and copying the new ones would leave a Lingua that cannot start.
+AllowCancelDuringInstall=no
 SetupIconFile=..\lingua\assets\lingua.ico
 UninstallDisplayIcon={app}\Lingua.exe
 OutputDir=..\dist
@@ -55,3 +57,4 @@ Filename: "{app}\Lingua.exe"; Parameters: "--quit"; RunOnceId: "Quit"
 [UninstallDelete]
 ; The large language models go. The small settings file stays for a later reinstall.
 Type: filesandordirs; Name: "{localappdata}\Lingua\models"
+Type: filesandordirs; Name: "{localappdata}\Lingua\update"

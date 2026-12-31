@@ -134,6 +134,8 @@ class App(QObject):
             self.identities.forget(source_id)
         if source_id in self.overlays:
             self.overlays[source_id].set_paused(state == PAUSED)
+            if state == STOPPED:
+                self.overlays[source_id].clear()  # or a new start would put its website above these words
 
     def _show_identity(self, source_id):
         if source_id in self.overlays:
@@ -204,6 +206,8 @@ class App(QObject):
             for lower in placed:  # bigger text makes taller boxes, so push the ones above further up
                 if overlay.geometry().intersects(lower) and not overlay.source.locked:
                     overlay.make_room(overlay.geometry().translated(0, lower.top() - 9 - overlay.geometry().bottom()))
+            if not overlay.source.locked:
+                self.layouts.uncover(overlay, placed)  # at the top of the screen there is no further up
             placed.append(overlay.geometry())
             overlay.update()
         self.save_soon()
@@ -288,6 +292,6 @@ def main(arguments):
 
     app.open()
     app.updates.check()
-    if not app.settings.ready:
+    if not app.settings.ready and not app.settings.sources:
         app.add_source()
     return qt.exec_()

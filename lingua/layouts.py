@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict, replace
 
 from loguru import logger
-from PyQt5.QtCore import QObject, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, QRect, QTimer, pyqtSignal
 from PyQt5.QtGui import QGuiApplication
 
 from lingua.overlay import to_place, to_rect
@@ -48,6 +48,13 @@ def _free(rect, others, area):
     return min(free, key=lambda moved: (moved.center() - rect.center()).manhattanLength(), default=None)
 
 
+def _at_edges(rect, area):
+    """rect at each edge and corner of its screen."""
+    return [QRect(x, y, rect.width(), rect.height())
+            for x in (rect.x(), area.left(), area.right() + 1 - rect.width())
+            for y in (rect.y(), area.top(), area.bottom() + 1 - rect.height())]
+
+
 def fit(places, screens, primary):
     """Rectangles for the stored places on the screens there are now. Every one is fully visible, and one that now
     covers another it did not cover before moves. Every order is tried, at most 24 for four overlays, and the one
@@ -55,8 +62,10 @@ def fit(places, screens, primary):
     start = [to_rect(place, screens, primary) for place in places]
     areas = [next((s for s in screens if s.name() == place.screen), primary).availableGeometry() for place in places]
 
-    def attempt(order):
+    def attempt(order, first=None):
         rects = list(start)
+        if first:
+            rects[order[0]] = first
         for done, i in enumerate(order):
             others = [rects[j] for j in order[:done] if not _overlapped(places[i], places[j])]
             if any(rects[i].intersects(other) for other in others):
@@ -69,7 +78,12 @@ def fit(places, screens, primary):
                        for i in range(len(rects)) for j in range(i))
         moved = [(rect.center() - first.center()).manhattanLength() for rect, first in zip(rects, start) if rect != first]
         return overlaps, len(moved), sum(moved)
-    return min(map(attempt, itertools.permutations(range(len(places)))), key=cost)
+    orders = list(itertools.permutations(range(len(places))))
+    best = min(map(attempt, orders), key=cost)
+    if cost(best)[0]:  # one in the middle can leave no room on either side, so try with one at an edge or corner
+        best = min([best, *(attempt(order, first) for order in orders
+                            for first in _at_edges(start[order[0]], areas[order[0]]))], key=cost)
+    return best
 
 
 class Layouts(QObject):
@@ -174,8 +188,20 @@ class Layouts(QObject):
     def added(self, source):
         """A new source gets the active built-in profile's look and a free place before anything remembers it."""
         self._load(self.get(self.active), [source])
-        self.app.overlays[source.id].place()
-        self.app.overlays[source.id].refresh()
+        overlay = self.app.overlays[source.id]
+        overlay.place()
+        self.uncover(overlay, [other.geometry() for other in self.app.overlays.values() if other is not overlay])
+        overlay.refresh()
+
+    def uncover(self, overlay, others):
+        """Move the overlay to the nearest free place if it covers one of these rectangles. They are what the screen
+        shows, since a small or missing screen keeps overlays away from their stored places."""
+        rect = overlay.geometry()
+        if any(rect.intersects(other) for other in others):
+            screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+            free = _free(rect, others, screen.availableGeometry())
+            if free:
+                overlay.make_room(free)
 
     def _apply(self, profile):
         for overlay in self.app.overlays.values():
@@ -261,6 +287,8 @@ class Layouts(QObject):
         """A program belongs to one profile at most, so it is clear which one it brings."""
         key = os.path.normcase(path)
         for profile in self.profiles:
+            if profile.name != name:
+                self._forget_front(profile, path)
             profile.apps = [app for app in profile.apps if os.path.normcase(app) != key]
         self.get(name).apps.append(path)
         self._changed()

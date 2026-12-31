@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from PyQt5.QtCore import QRect
@@ -154,6 +155,71 @@ def test_damaged_records_never_reach_the_running_app(data, qt):
     lingua.save()
     assert [source.name for source in settings.load().sources] == ["Game", "Words"]
     lingua.window.close()
+
+
+def test_a_missing_speech_model_becomes_the_default(data):
+    (data / "settings.json").write_text('{"speech_model": "missing"}')
+    assert settings.load().speech_model == settings.Settings.speech_model
+
+
+@pytest.mark.parametrize("damaged, pair", [
+    ({"listen": "bad", "learn": "en"}, ("ja", "en")), ({"listen": "ja", "learn": "bad"}, ("ja", "en")),
+    ({"listen": 5, "learn": "en"}, ("ja", "en")), ({"learn": "en"}, ("ja", "en")), ({"listen": [], "learn": "ko"}, ("en", "ko")),
+    ({"listen": "ko", "learn": "ko"}, ("ko", "ja"))])
+def test_a_repaired_source_keeps_its_good_language_and_can_be_edited(data, qt, damaged, pair):
+    (data / "settings.json").write_text(json.dumps({"sources": [{"name": "Game", "model": "fugumt-en-ja", **damaged}]}))
+    source, = settings.load().sources
+    assert (source.listen, source.learn, source.model) == (*pair, "")
+    form = source_dialog.SourceDialog(settings.Settings(ready=True), source)
+    assert form.translation.checkedButton()
+
+
+@pytest.mark.parametrize("sources, setups", [([], 1), ([settings.Source("Game")], 0)])
+def test_first_run_setup_only_opens_without_sources(qt, monkeypatch, sources, setups):
+    opened = []
+    fake = SimpleNamespace(settings=settings.Settings(sources=sources), open=lambda: None,
+                           updates=SimpleNamespace(check=lambda: None), add_source=lambda: opened.append(1))
+    monkeypatch.setattr(app, "App", lambda _: fake)
+    monkeypatch.setattr(app, "_ask_running", lambda *_: False)
+    for name in ("QGuiApplication", "QLocalServer", "QIcon", "logger", "faulthandler", "apply_game_friendly_process_priority"):
+        monkeypatch.setattr(app, name, MagicMock())
+    monkeypatch.setattr(app, "QApplication", MagicMock())
+    monkeypatch.setattr(app.sys, "excepthook", app.sys.excepthook)
+    app.main(["lingua"])
+    assert len(opened) == setups
+
+
+def test_a_website_never_stands_above_words_another_one_said(qt, monkeypatch):
+    saved = settings.Settings(ready=True, sources=[settings.Source("Chrome", "C:/chrome.exe", look=settings.Look(lines=4))])
+    settings.save(saved)
+    lingua = app.App(qt)
+    source, now, answers = lingua.settings.sources[0], [100.0], []
+    box, session = lingua.overlays[source.id], SimpleNamespace(paused=False, stop=lambda: None)
+    monkeypatch.setattr(identity, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(identity, "threading", SimpleNamespace(Thread=lambda target, args, daemon: SimpleNamespace(
+        start=lambda: target == lingua.identities._look and answers.append(args))))
+
+    def say(text, site=None):
+        """A subtitle, and what the look it starts finds. None: no answer yet."""
+        lingua._show_subtitle(engine.Subtitle(source.id, "", text, 0.1))
+        if site is not None:
+            source_id, path, number = answers.pop()
+            lingua.identities._take_site(source_id, path, site, number)
+            now[0] += 4
+        return box._name, [subtitle.translated for _, subtitle in box._lines]
+    lingua.engine.sessions[source.id] = session
+    say("one")
+    now[0] += 1
+    say("two")
+    assert say("three", "YouTube") == ("YouTube", ["one", "two", "three"])  # nothing was known before
+    assert say("four", "YouTube") == ("YouTube", ["one", "two", "three", "four"])
+    assert say("five", "Netflix") == ("Netflix", ["five"])
+    assert say("six", "") == ("Chrome", ["five", "six"])  # no website is named, so no words are given to a wrong one
+    assert say("seven", "Twitch") == ("Twitch", ["seven"])
+    lingua.engine.stop(source.id)
+    assert not box._lines
+    lingua.engine.sessions[source.id] = session
+    assert say("eight", "Vimeo") == ("Vimeo", ["eight"])
 
 
 def test_hotkey_text():

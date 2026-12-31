@@ -298,6 +298,7 @@ class Overlay(QWidget):
         self._toolbar, self._settings, self._paused = None, None, False
         self._layout_key, self._layout = None, None
         self._lines = []  # (time it expires, subtitle), oldest first
+        self._site = None  # the website last confirmed for these lines, "" for none we know, None before any answer
         self._grab = None
         self._expiry = QTimer(self, singleShot=True)
         self._expiry.timeout.connect(self._expire)
@@ -305,7 +306,14 @@ class Overlay(QWidget):
         self.place()
 
     def identify(self, picture=True):
-        """Take over a new name or picture."""
+        """Take over a new name or picture. Lines from before another website was confirmed go, or its name would
+        stand above them. The newest line stays, since its arrival is what made Lingua look."""
+        site = self.identities.confirmed(self.source)
+        if site:
+            if self._site not in (None, site) and len(self._lines) > 1:
+                del self._lines[:-1]
+                self.refresh()
+            self._site = site
         self._name = self.identities.name(self.source)
         self.setWindowTitle(f"Lingua subtitles: {self._name}")
         if picture:
@@ -331,11 +339,13 @@ class Overlay(QWidget):
     def make_room(self, rect):
         """A move the user did not ask for, kept on the screen it is on. While the source's screen is missing only the
         window moves, so it still goes back to that screen when it returns."""
+        screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
+        rect = to_rect(to_place(rect, screen), [screen], screen)
         if self.source.place.screen in {"", *(screen.name() for screen in QGuiApplication.screens())}:
-            self.move_to(rect)
-        else:
-            screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
-            self.setGeometry(to_rect(to_place(rect, screen), [screen], screen))
+            self.source.place = to_place(rect, screen)
+        self.setGeometry(rect)
+        if self._settings:
+            self._settings.position_beside()
 
     def cancel(self):
         """Ends a drag and closes quick settings, for when the place and look change underneath them."""
@@ -351,6 +361,9 @@ class Overlay(QWidget):
             self._settings.position_beside()
 
     def add(self, subtitle):
+        site = self.identities.confirmed(self.source)
+        if site is not None or not self._lines:
+            self._site = site
         self._lines.append((time.monotonic() + self.source.look.seconds, subtitle))
         self.refresh()
 

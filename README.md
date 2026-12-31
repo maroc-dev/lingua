@@ -10,7 +10,7 @@ Languages: English, Chinese, Japanese, Korean, Russian, Portuguese and German, f
 2. Choose the app to listen to, the language being spoken and the language you want to read.
 3. Pick a translation model. Each one shows its download size and the other languages it supports. After the download, listening and translating happen on your PC, without internet.
 
-Lingua looks for a new version once a day and shows an **Update** button when there is one. It never updates by itself.
+Lingua looks for a new version once a day and shows an **Update** button when there is one. It never updates by itself. If an update stops halfway, run `Lingua-Setup.exe` again. That repairs Lingua and keeps your settings.
 
 ## Use
 - `Ctrl+Alt+E` lets you move, resize and change the subtitles, and click a word for its meaning and sound. Press it again to play on: clicks then go through to the app underneath.
