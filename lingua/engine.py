@@ -11,7 +11,9 @@ import soxr
 from loguru import logger
 from PyQt5.QtCore import QObject, pyqtSignal
 
-# Milliseconds. On Windows the threads of the translator would else go on calculating nothing for 0.2 s after each one.
+# On Windows the threads of a model would else go on calculating nothing after each piece of work, for 0.1 s with Microsoft's
+# OpenMP (the first, the installer has it) and for 0.2 s with Intel's (milliseconds). Both read it only when they are loaded.
+os.environ.setdefault("OMP_WAIT_POLICY", "passive")
 os.environ.setdefault("KMP_BLOCKTIME", "1")
 
 from lingua import models

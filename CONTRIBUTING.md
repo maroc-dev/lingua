@@ -28,6 +28,15 @@ Two parts are made by scripts. Without them everything else works:
 - `python installer/fetch_whisper.py` for hearing sentences again on the graphics card.
 - `python installer/build_voices.py` for the voices Darian Clear and Chotu. It needs `g++`.
 
+`requirements.txt` brings the official CTranslate2. It contains parts of Intel and NVIDIA that are not free software, which is fine
+on your own PC, but they must not be passed on with Lingua. So before you build an installer, put Lingua's own build in its
+place. It needs `git`, `cmake` and Microsoft's C++ compiler:
+
+```
+python installer/build_ctranslate2.py
+python -m pip install --no-index --no-deps --force-reinstall --find-links build/ctranslate2 ctranslate2
+```
+
 Set the environment variable `LINGUA_DATA` to an empty folder to keep your own settings out of it.
 
 ### Without Windows
@@ -63,6 +72,9 @@ python -m pytest
    | Lint | `ruff check .` | 1 minute |
    | Tests and installer | All tests on Windows, then builds, installs, uses and removes Lingua | 12 minutes |
    | Graphics card | Hears sentences again on a graphics card made of software | 3 minutes |
+
+   The second one takes much longer when it has to build CTranslate2: after a change of `installer/build_ctranslate2.py`, or when
+   GitHub has thrown away the kept build, which it does after a week without use.
 
 4. A maintainer reads it, may ask for changes, and merges it.
 

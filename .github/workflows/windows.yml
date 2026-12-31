@@ -30,7 +30,7 @@ jobs:
   build:
     name: Tests and installer
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90  # with building CTranslate2, which happens only after a change of its script
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -42,6 +42,21 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --require-hashes -r requirements.txt
+      # The official CTranslate2 contains parts of Intel and NVIDIA that must not be in the installer. Lingua's own build takes
+      # its place for the tests too. Kept before them, so a run with a failed test does not build it again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ctranslate2
+        with:
+          path: build/ctranslate2
+          key: ctranslate2-cp312-${{ hashFiles('installer/build_ctranslate2.py') }}
+      - run: python installer/build_ctranslate2.py
+        if: steps.ctranslate2.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.ctranslate2.outputs.cache-hit != 'true'
+        with:
+          path: build/ctranslate2
+          key: ctranslate2-cp312-${{ hashFiles('installer/build_ctranslate2.py') }}
+      - run: python -m pip install --no-index --no-deps --force-reinstall --find-links build/ctranslate2 ctranslate2
       - run: python installer/fetch_whisper.py
       - run: python installer/build_voices.py
       # A virtual sound card, so the tests can play and record real audio.

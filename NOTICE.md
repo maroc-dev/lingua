@@ -49,8 +49,7 @@ licences are in `licenses/mingw-w64`.
 |---|---|
 | [Qt](https://www.qt.io) 5.15.2 (`pyqt5-qt5`), Copyright (C) 2020 The Qt Company Ltd. and others | GNU LGPL v3.0, [source](https://download.qt.io/archive/qt/5.15/5.15.2/single/qt-everywhere-src-5.15.2.tar.xz) |
 | [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) 5.15.13 with `pyqt5-sip` 12.20.2, Copyright (c) Riverbank Computing Limited | GNU GPL v3.0 and BSD 2-Clause, source of [PyQt5](https://pypi.org/project/PyQt5/5.15.13/#files) and [sip](https://pypi.org/project/PyQt5-sip/12.20.2/#files) |
-| [CTranslate2](https://github.com/OpenNMT/CTranslate2) 4.9.5, with [oneDNN](https://github.com/uxlfoundation/oneDNN) | MIT, Apache 2.0 |
-| Intel [oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) and OpenMP runtime, inside CTranslate2. Not free software | Intel Simplified Software License, Intel End User License Agreement for Developer Tools |
+| [CTranslate2](https://github.com/OpenNMT/CTranslate2) 4.9.5, with [oneDNN](https://github.com/uxlfoundation/oneDNN) 3.5.3, built from their unchanged source by `installer/build_ctranslate2.py` | MIT, Apache 2.0 |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | MIT |
 | [tokenizers](https://github.com/huggingface/tokenizers) | Apache 2.0 |
 | [SentencePiece](https://github.com/google/sentencepiece) | Apache 2.0 |

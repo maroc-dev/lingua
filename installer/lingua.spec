@@ -6,6 +6,7 @@ from pathlib import Path
 
 root = Path(SPECPATH).parent
 sys.path.insert(0, SPECPATH)
+from build_ctranslate2 import refuse_not_free
 from licences import OWN, collect
 
 voices = root / "build" / "voices"
@@ -26,6 +27,7 @@ a = Analysis(
 a.binaries = [item for item in a.binaries if not re.search(
     r"opengl32sw|qwebgl|qt5(qml|quick|websockets)|lib(crypto|ssl)-1_1", item[0].lower())]
 if sys.platform == "win32":
+    refuse_not_free([source for _, source, _ in a.binaries])
     engines = [source for target, source, _ in a.binaries if Path(target).name.lower() == "onnxruntime.dll"]
     if len(engines) != 1 or "sherpa_onnx" not in Path(engines[0]).parts:
         raise SystemExit(f"The live speech model needs its own onnxruntime.dll and no other: {engines}")
@@ -36,7 +38,7 @@ if sys.platform == "win32":
     a.binaries = [(target, str(system / Path(target).name), kind)
                   if Path(target).name.lower() in runtime else (target, source, kind)
                   for target, source, kind in a.binaries]
-    # whisper.cpp for the graphics card, and Microsoft's OpenMP, which it needs and a new PC does not have
+    # whisper.cpp for the graphics card, and Microsoft's OpenMP, which it and CTranslate2 need and a new PC does not have
     whisper = list((root / "build" / "whisper").glob("*.dll"))
     if len(whisper) != 5:
         raise SystemExit("Run python installer/fetch_whisper.py first.")
