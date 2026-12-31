@@ -899,8 +899,8 @@ class Discord(QObject):
                 self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
 
     def speaker(self, program, start, end):
-        """The Speaker, or the Speakers if more people spoke between these time.monotonic() moments. None if nobody did
-        or one of them has no name.
+        """The Speaker, or the Speakers if more people spoke at the same time between these time.monotonic() moments. None
+        if nobody did, if they took turns, or if anything about it is uncertain.
 
         program: the path of the app the sound came from, since another Discord can be in another call.
         Called from the capture threads."""
@@ -911,22 +911,41 @@ class Discord(QObject):
             if not max(self._since, now - _HISTORY) <= start - _SKEW < end <= now or start >= end:
                 return None
             left, right = start - _SKEW, end + _SKEW
-            overlaps = {}
-            inside = {}  # who spoke in the segment itself: when they began
-            unknown = set()
+            spans, longest = {}, {}  # when each one spoke inside, and the most it can have been if the clocks differ
+            unknown, new = set(), set()
             for user_id, began, stopped, known in [
-                    *self._history, *((user_id, began, now, known) for user_id, (began, known) in self._speaking.items())]:
-                overlap = min(right, stopped) - max(left, began)
-                if overlap > 0:
-                    overlaps[user_id] = overlaps.get(user_id, 0) + overlap
-                    if began < end and stopped > start:
-                        inside[user_id] = min(began, inside.get(user_id, began))
+                    *self._history,
+                    *((user_id, began, math.inf, known) for user_id, (began, known) in self._speaking.items())]:
+                possible = min(right, stopped) - max(left, began)
+                if possible > 0:
+                    longest[user_id] = longest.get(user_id, 0) + possible
+                    if min(end, stopped) > max(start, began):
+                        spans.setdefault(user_id, []).append((max(start, began), min(end, stopped)))
                     if not known:
                         unknown.add(user_id)
-            # Somebody at the edge, or who began just now, belongs to the sentence before or after this one.
-            spoke = [user_id for user_id in sorted(inside, key=inside.get) if overlaps[user_id] >= _NOISE]
+                    if stopped == math.inf and now - began < _NOISE:
+                        new.add(user_id)  # this can still turn out to be a noise
+            # Whoever cannot have said a word in here does not count.
+            maybe = [user_id for user_id in longest if longest[user_id] >= _NOISE]
+            sure = [user_id for user_id in maybe if sum(b - a for a, b in spans.get(user_id, ())) >= _NOISE]
+            if len(maybe) == 1 and maybe[0] in spans:
+                sure = maybe  # a very short call, which nobody else can have made
+            if not sure or len(sure) < len(maybe) or not (unknown | new).isdisjoint(maybe) or not _together(spans, sure):
+                return None
+            sure.sort(key=lambda user_id: min(spans[user_id]))
             people = [Speaker(user_id, name, self._avatars.get(avatar, ""))
-                      for user_id in spoke for name, avatar in [self._members.get(user_id, ("", ""))]]
-            if not people or unknown.intersection(spoke) or not all(person.name for person in people):
+                      for user_id in sure for name, avatar in [self._members.get(user_id, ("", ""))]]
+            if not all(person.name for person in people):
                 return None
             return people[0] if len(people) == 1 else Speakers(tuple(people[:_NAMED]), len(people[_NAMED:]))
+
+
+def _together(spans, people):
+    """Whether they all spoke at the same time as another one of them, so nobody just had a turn before or after."""
+    joined, waiting = people[:1], people[1:]
+    for one in joined:
+        for other in list(waiting):
+            if sum(max(0, min(b, d) - max(a, c)) for a, b in spans[one] for c, d in spans[other]) >= _NOISE:
+                joined.append(other)
+                waiting.remove(other)
+    return not waiting
