@@ -175,7 +175,6 @@ def _ruby(sentence, pieces, words, font, small, width, align, y, color, language
         rows.append((row, used))
 
     blocks = []
-    muted = QColor(CARD["muted"])
     for row, used in rows:
         slack = max(0, width - used)
         x = slack if align == "right" else slack / 2 if align == "center" else 0
@@ -183,7 +182,7 @@ def _ruby(sentence, pieces, words, font, small, width, align, y, color, language
         height = ceil(metrics.height())
         for base, reading, depth, rise, size, offset in row:
             if rise:
-                blocks.append(Text(reading, QPointF(x, top - rise), muted, "", "", top=y))
+                blocks.append(Text(reading, QPointF(x, top - rise), color, "", "", top=y))
             blocks.append(Text(base, QPointF(x, top), color, sentence, language, offset, top=y).mark(words))
             height = max(height, depth)
             x += size
@@ -244,7 +243,8 @@ def _title(speaker, metrics, width):
 
 def _choices(lines, unread, size, header, named):
     """Everything first, then with less and less: decoration, empty rows, the oldest original words, lines that were
-    read. A new translation goes last. named: the headers say who speaks, which is worth more than older original words."""
+    read. A new translation goes last. named: the headers say who speaks, which is worth more than older
+    original words."""
     newest, count = lines[-1], len(lines)
     if header:
         for originals in range(count, 0 if named else count - 1, -1):
@@ -300,7 +300,8 @@ class CardLayout:
         self.origin = QPointF(self.card.topLeft() + QPoint(PAD, 0))
         self.clip = QRectF(self.card.adjusted(PAD, top, -PAD, -PAD))
         self.avatars = {person.avatar: _avatar(person.avatar, self.icon)
-                        for header in self.headers if header.speaker for person in header.speaker.people if person.avatar}
+                        for header in self.headers if header.speaker
+                        for person in header.speaker.people if person.avatar}
 
     def _wait(self, source, name, state, area, top):
         """The small card between two sentences, where the next one will appear."""
@@ -342,9 +343,10 @@ class CardLayout:
 
     def _fonts(self, source, scale):
         look = self.look
+        ruby = max(13, look.font_size * 0.5) * scale  # smaller ones cannot be read while the words change
         return (_font(look.font_size * scale, source.learn, look.font_family, QFont.DemiBold),
                 _font(look.font_size * scale * 0.68, source.listen, look.font_family),
-                _font(look.font_size * scale * 0.48, source.learn, look.font_family))
+                _font(ruby, source.learn, look.font_family, QFont.Medium))
 
     def _reserve(self, source):
         """The bottom of the newest sentence once it has two rows of each language, which is about where one ends."""

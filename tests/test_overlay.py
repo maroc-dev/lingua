@@ -182,6 +182,16 @@ def test_non_discord_popup_hides_speaker_and_unsupported_readings(box):
     assert not box._settings.about_reading.isVisible()
 
 
+def test_readings_are_readable_in_the_colour_of_their_words(box):
+    box.source.look.show_reading = True
+    box.source.look.font_size = 20
+    for final in (False, True):
+        box.add(caption(box, "橋だ。", readings=(("橋", "はし"), ("だ。", "")), line=1, final=final))
+        reading, word = box._card().text[:2]
+        assert reading.layout.text() == "はし" and reading.color == word.color
+        assert reading.layout.font().pixelSize() >= 13
+
+
 def test_readings_say_when_their_dictionary_is_missing(box):
     box.set_editing(True)
     box.toggle_quick_settings()
