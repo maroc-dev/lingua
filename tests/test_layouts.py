@@ -736,10 +736,12 @@ def test_boxes_that_grow_with_the_text_move_apart(qt, monkeypatch):
     monkeypatch.setattr(overlay.Overlay, "screen", lambda self: main)
     lingua.layouts.arrange()
     assert _apart(lingua)
+    before = [box.height() for box in lingua.overlays.values()]
     lingua.change_look("lines", 2)
     lingua.change_look("font_size", 48)
     QTest.qWait(600)
-    assert _apart(lingua) and all(box.height() > 300 for box in lingua.overlays.values())
+    after = [box.height() for box in lingua.overlays.values()]
+    assert _apart(lingua) and min(after) > max(before), (before, after)
     lingua.window.close()
 
 
