@@ -21,6 +21,7 @@ from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtGui import QImage
 
 from lingua.paths import asset, data_dir
+from voxgo.audio.process_loopback import process_identity
 
 _HEADER = struct.Struct("<II")
 _MAX_FRAME = 1024 * 1024
@@ -35,6 +36,10 @@ _NOISE = 0.2
 _SKEW = 0.12
 _CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
                    "SPEAKING_START", "SPEAKING_STOP")
+_PROGRAMS = ("discord.exe", "discordptb.exe", "discordcanary.exe")
+# https://docs.discord.com/developers/topics/opcodes-and-status-codes#rpc
+_NO_CHANNEL, _WRONG_ID = 4005, 4007
+_NO_ACCESS = (4006, 4009, 5000)  # no permission, bad token, OAuth2 error
 _AVATAR = r"(?:a_)?[a-f0-9]{32}"
 BUILT_IN = asset("discord-app-id.txt")  # written by the build, because Discord forbids IDs in public code
 # Discord does not document how a cancelled approval differs from an account it does not let in, so this fits both.
@@ -64,9 +69,21 @@ class _ProtocolError(Exception):
 class _Refused(Exception):
     """Discord said no. The text is its reason, see _reason."""
 
+    def __init__(self, code, text):
+        super().__init__(_reason(code, text))
+        self.code = code
+
+
+class _NoChannel(_Refused):
+    """The voice channel is gone, or Discord shows nothing of it."""
+
 
 class _UserAction(Exception):
     """Only fixed, local messages may reach the UI."""
+
+
+class _Unfinished(_UserAction):
+    """Nothing is wrong with the saved sign-in, so it stays."""
 
 
 class _Denied(_UserAction):
@@ -124,7 +141,25 @@ def _ipc_addresses():
     return [os.path.join(root, f"discord-ipc-{index}") for index in range(10)]
 
 
-async def _open_ipc():
+def _server_program(writer):
+    """The path of the program that serves this pipe, "" if Windows does not tell."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    ask = ctypes.WinDLL("kernel32", use_last_error=True).GetNamedPipeServerProcessId
+    # BOOL (HANDLE, PULONG). A HANDLE has 64 bits, and without argtypes ctypes would pass it as a 32-bit int.
+    ask.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+    ask.restype = wintypes.BOOL
+    pid = wintypes.ULONG()
+    if not ask(writer.get_extra_info("pipe").handle, ctypes.byref(pid)):
+        return ""
+    return (process_identity(pid.value) or {}).get("path", "")
+
+
+async def _open_ipc(programs):
+    """The first connection served by one of these programs, and that program's path. Nothing is sent to any other."""
     loop = asyncio.get_running_loop()
     for address in _ipc_addresses():
         try:
@@ -133,10 +168,15 @@ async def _open_ipc():
                     reader = asyncio.StreamReader()
                     transport, protocol = await loop.create_pipe_connection(
                         lambda: asyncio.StreamReaderProtocol(reader), address)
-                    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
-                return await asyncio.open_unix_connection(address)
+                    writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+                else:
+                    reader, writer = await asyncio.open_unix_connection(address)
         except (OSError, TimeoutError, ValueError):
             continue
+        program = _server_program(writer)
+        if program.replace("\\", "/").rsplit("/", 1)[-1].casefold() in programs:
+            return reader, writer, program
+        writer.close()
     raise OSError
 
 
@@ -144,9 +184,12 @@ class _RPC:
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
 
-    async def send(self, opcode, payload):
+    def post(self, opcode, payload):
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self.writer.write(_HEADER.pack(opcode, len(body)) + body)
+
+    async def send(self, opcode, payload):
+        self.post(opcode, payload)
         await self.writer.drain()
 
     async def receive(self):
@@ -163,8 +206,8 @@ class _RPC:
                         raise _ProtocolError from None
                     if type(code) is not int:
                         raise _ProtocolError
-                    if code == 4000:
-                        raise _Denied("Discord rejected the application ID. Check it and connect again.", code)
+                    if code == 4000:  # closing has its own numbers, this one also means a wrong application ID
+                        raise _Refused(_WRONG_ID, None)
                     if code == 4003:
                         raise _UserAction("Discord revoked the connection. Connect again.")
                 raise EOFError
@@ -205,7 +248,7 @@ class _RPC:
                 if response.get("evt") == "ERROR":
                     if type(_object(data).get("code")) is not int:
                         raise _ProtocolError(cmd)
-                    raise _Refused(_reason(data["code"], data.get("message")))
+                    raise (_NoChannel if data["code"] == _NO_CHANNEL else _Refused)(data["code"], data.get("message"))
                 if event and _object(data).get("evt") != event:  # Discord names a subscribed event inside data
                     raise _ProtocolError(f"{cmd} {event}")
                 return data
@@ -324,7 +367,12 @@ async def _authorize(rpc, http, client_id):
     except TimeoutError:
         raise _UserAction("Discord approval did not finish. Connect again and approve in Discord.") from None
     except _Refused as error:
-        raise _Denied("Discord did not give permission. Connect again and approve in Discord.", error) from None
+        if error.code == _WRONG_ID:
+            raise
+        if error.code in _NO_ACCESS:
+            raise _Denied("Discord did not give permission. Connect again and approve in Discord.", error) from None
+        # No automatic retry, it would open Discord's question again and again.
+        raise _Unfinished(f"Discord did not finish the approval. Connect again. (Discord: {error})") from None
     return await _token_request(http, client_id, grant_type="authorization_code", redirect_uri=_REDIRECT,
                                 code=_credential(_object(result).get("code")), code_verifier=verifier)
 
@@ -423,7 +471,11 @@ class Discord(QObject):
         self._history = deque()
         self._since = math.inf
         self._prune_timer = None
-        if sys.platform == "win32" and valid_client_id(self._client_id()):
+        self._program = ""  # the connected Discord
+        self._sources = frozenset()  # see listen()
+        self._wake = None
+        # Also without a usable ID: what an earlier one left behind can only be deleted here.
+        if sys.platform == "win32" and (_token_path().exists() or any((data_dir() / "avatars").glob("*"))):
             self._start(explicit=False)
 
     def _client_id(self):
@@ -439,6 +491,21 @@ class Discord(QObject):
             self._start(explicit=True)
         else:
             self._set_status("Enter your Discord application ID.")
+
+    def listen(self, programs):
+        """The program paths of all sources that listen now and show names. Voice events only run for them."""
+        programs = frozenset(path.casefold() for path in programs)
+        with self._lock:
+            if programs == self._sources:
+                return
+            self._sources = programs
+            if self._task:
+                with suppress(RuntimeError):
+                    self._task.get_loop().call_soon_threadsafe(lambda: self._wake and self._wake())
+
+    def _wanted(self):
+        with self._lock:
+            return self._program in self._sources
 
     def disconnect(self):
         self._cancel(forget=True)
@@ -490,13 +557,13 @@ class Discord(QObject):
         except _UserAction as error:
             denied = isinstance(error, _Denied) and client_id == built_in_id()
             status = f"{_NOT_INVITED} (Discord: {error.reason})" if denied else str(error)
-            invalid_token = True
+            invalid_token = not isinstance(error, _Unfinished)
         except Exception:
             status = "Discord could not connect. Open Discord and connect again."
         finally:
             with self._lock:
                 self._task = None
-                forget = self._forget or (sys.platform == "win32" and invalid_token)
+                forget = self._forget or invalid_token
                 self._denied = denied
                 if not forget:
                     self._worker = None
@@ -505,7 +572,8 @@ class Discord(QObject):
             if forget:
                 self._attempted.clear()  # the pictures are gone, so a new connection may fetch them again
                 if not _forget_files():
-                    status = "Could not delete everything Lingua saved from Discord. Connect and try Disconnect again."
+                    status = "Could not delete everything Lingua saved from Discord. " + (
+                        "Connect and try Disconnect again." if client_id else "Restart Lingua to try again.")
                 with self._lock:
                     self._worker = None
                     self._stop = False
@@ -519,6 +587,7 @@ class Discord(QObject):
             self._task = asyncio.current_task()
         token = None if explicit else _load_token(client_id)
         if token is None and not explicit:
+            self._forget = True  # the files belong to another ID or to no sign-in, so nothing else could delete them
             return
         delay = _RETRY
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
@@ -526,7 +595,10 @@ class Discord(QObject):
                 online_since = None
                 rpc = None
                 try:
-                    rpc = _RPC(*(await _open_ipc()))
+                    reader, writer, program = await _open_ipc(_PROGRAMS)
+                    rpc = _RPC(reader, writer)
+                    with self._lock:
+                        self._program = program.casefold()
                     async with asyncio.timeout(10):
                         await rpc.send(0, {"v": 1, "client_id": client_id})
                         ready = await rpc.receive()
@@ -549,15 +621,12 @@ class Discord(QObject):
                     try:
                         user_id = await self._authenticate(rpc, token)
                     except _Refused as error:
-                        if refreshed:
-                            raise _Denied("Discord refused the saved connection. Connect again.", error) from None
+                        if refreshed or error.code not in _NO_ACCESS:
+                            raise
                         token = await _token_request(http, client_id, grant_type="refresh_token",
                                                      refresh_token=token.refresh)
                         self._remember(client_id, token)
-                        try:
-                            user_id = await self._authenticate(rpc, token)
-                        except _Refused as error:
-                            raise _Denied("Discord refused the connection. Connect again.", error) from None
+                        user_id = await self._authenticate(rpc, token)
                     if user_id != local_id:
                         raise _UserAction("Discord changed accounts. Connect again.")
                     online_since = time.monotonic()
@@ -571,8 +640,15 @@ class Discord(QObject):
                             continue
                         raise
                 except _Refused as error:
-                    raise _Denied("Discord refused voice access. Check your application and connect again.",
-                                  error) from None
+                    if error.code == _WRONG_ID:
+                        raise _Unfinished(
+                            "Discord does not know Lingua's application ID. Update Lingua, or use your own ID."
+                            if client_id == built_in_id() else
+                            "Discord does not know this application ID. Check it and connect again.") from None
+                    if error.code in _NO_ACCESS:
+                        raise _Denied("Discord refused voice access. Check your application and connect again.",
+                                      error) from None
+                    self._set_status(f"Discord answered with an error. Trying again. (Discord: {error})")
                 except _ProtocolError as error:  # its text is only a command name
                     self._set_status(f"Discord sent an answer Lingua does not know. Trying again. ({str(error) or 'unknown'})")
                 except (OSError, EOFError, TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
@@ -606,6 +682,8 @@ class Discord(QObject):
     async def _listen(self, rpc, http, self_id):
         channel = None
         changed = True
+        wanted = following = False  # following: subscribed to channel changes
+        looked_again = False
         downloads = {}
         subscribed = []
         download_slots = asyncio.Semaphore(4)
@@ -647,43 +725,67 @@ class Discord(QObject):
                     if avatar_hash not in downloads or downloads[avatar_hash].done():
                         downloads[avatar_hash] = asyncio.create_task(load_avatar(user_id, avatar_hash))
 
+        def wake():
+            nonlocal changed
+            if self._wanted() != wanted:
+                changed = True
+                self._reset_voice()
+                cancel_avatars()
+                # The loop below waits in receive(), which cannot be cancelled inside a frame. Any answer ends the wait.
+                rpc.post(1, {"cmd": "GET_SELECTED_VOICE_CHANNEL", "nonce": secrets.token_hex(16), "args": {}})
+
         try:
-            await rpc.call("SUBSCRIBE", event="VOICE_CHANNEL_SELECT", dispatch=dispatch)
+            self._wake = wake
             while True:
                 for event in subscribed:
-                    await rpc.call("UNSUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
+                    with suppress(_NoChannel):  # then its events ended with it
+                        await rpc.call("UNSUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
                 subscribed.clear()
-                changed = False
-                selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
-                channel = None if selected is None else _id(selected.get("id"))
+                changed, wanted, channel = False, self._wanted(), None
+                if following != wanted:
+                    await rpc.call("SUBSCRIBE" if wanted else "UNSUBSCRIBE", event="VOICE_CHANNEL_SELECT",
+                                   dispatch=dispatch)
+                    following = wanted
+                status = "Connected. Names appear when a Discord source is running."
+                if wanted:
+                    try:
+                        selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
+                        channel = None if selected is None else _id(selected.get("id"))
+                        status = "Connected. Join a voice channel in Discord."
+                        if channel and not changed:
+                            for event in _CHANNEL_EVENTS:
+                                await rpc.call("SUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
+                                subscribed.append(event)
+                                if changed:
+                                    break
+                            if changed:
+                                continue
+                            selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
+                            if changed or selected is None or _id(selected.get("id")) != channel:
+                                continue
+                            states = selected.get("voice_states")
+                            if not isinstance(states, list) or len(states) > 1024:
+                                raise _ProtocolError
+                            members = dict(_member(state) for state in states)
+                            members.pop(self_id, None)
+                            with self._lock:
+                                self._members = members
+                                if not self._stop:
+                                    self._since = time.monotonic()
+                            status = "Connected to Discord voice."
+                    except _NoChannel:
+                        if not looked_again:
+                            looked_again = True
+                            continue
+                        status = "Connected. Discord shows no names for this voice channel."
                 if changed:
                     continue
-                if channel:
-                    for event in _CHANNEL_EVENTS:
-                        await rpc.call("SUBSCRIBE", {"channel_id": channel}, event=event, dispatch=dispatch)
-                        subscribed.append(event)
-                        if changed:
-                            break
-                    if changed:
-                        continue
-                    selected = await rpc.call("GET_SELECTED_VOICE_CHANNEL", dispatch=dispatch)
-                    if changed or selected is None or _id(selected.get("id")) != channel:
-                        continue
-                    states = selected.get("voice_states")
-                    if not isinstance(states, list) or len(states) > 1024:
-                        raise _ProtocolError
-                    members = dict(_member(state) for state in states)
-                    members.pop(self_id, None)
-                    with self._lock:
-                        self._members = members
-                        if not self._stop:
-                            self._since = time.monotonic()
-                    self._set_status("Connected to Discord voice.")
-                else:
-                    self._set_status("Connected. Join a voice channel in Discord.")
+                self._set_status(status)
                 while not changed:
                     dispatch(await rpc.receive())
+                looked_again = False
         finally:
+            self._wake = None
             self._reset_voice()
             cancel_avatars()
 
@@ -752,12 +854,15 @@ class Discord(QObject):
                 delay = self._history[0][2] + _HISTORY - now
                 self._prune_timer = asyncio.get_running_loop().call_later(delay, self._prune)
 
-    def speaker(self, start, end):
+    def speaker(self, program, start, end):
         """The Speaker if exactly one person spoke between these time.monotonic() moments, otherwise None.
 
+        program: the path of the app the sound came from, since another Discord can be in another call.
         Called from the capture threads."""
         now = time.monotonic()
         with self._lock:
+            if program.casefold() != self._program:
+                return None
             if not max(self._since, now - _HISTORY) <= start - _SKEW < end <= now or start >= end:
                 return None
             left, right = start - _SKEW, end + _SKEW

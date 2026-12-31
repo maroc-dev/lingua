@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import struct
 import sys
 import time
@@ -12,9 +13,13 @@ import pytest
 
 from lingua import discord
 from lingua.settings import Settings
+from voxgo.audio.process_loopback import process_identity
 
 APP, ME, FIRST, SECOND, UNKNOWN = "101", "202", "303", "404", "505"
 FRAME = struct.Struct("<II")
+# The tests serve the pipe themselves, so on Windows their own program stands for Discord.
+PROGRAM = process_identity(os.getpid())["path"] if sys.platform == "win32" else "/apps/Discord.exe"
+IDLE = "Connected. Names appear when a Discord source is running."
 
 
 def member(user_id, name):
@@ -34,6 +39,8 @@ class FakeDiscord:
         self.errors = []
         self.handlers = set()
         self.pong = None
+        self.commands = []
+        self.refuse = {}  # command or event: the error codes of its next answers
 
     async def serve(self, reader, writer):
         task = asyncio.current_task()
@@ -52,15 +59,18 @@ class FakeDiscord:
                     continue
                 assert opcode == 1
                 command, args = request["cmd"], request["args"]
+                self.commands.append(command)
                 data, event, answer = {}, request.get("evt"), None  # Discord sets the outer evt only for errors
-                if command == "AUTHORIZE":
+                if codes := self.refuse.get(event or command):
+                    data, answer = {"code": codes.pop(0), "message": "foreign-message-must-not-leak"}, "ERROR"
+                elif command == "AUTHORIZE":
                     assert args["client_id"] == APP
                     assert args["scopes"] == ["rpc.voice.read"]
                     assert args["prompt"] == "consent"
                     assert args["code_challenge_method"] == "S256"
                     self.approvals.append(args)
                     if self.deny:
-                        data = {"code": 4008, "message": "foreign-message-must-not-leak"}
+                        data = {"code": 5000, "message": "OAuth2 Error: access_denied: foreign-message-must-not-leak"}
                         answer = "ERROR"
                     else:
                         data = {"code": "local-test-code"}
@@ -150,9 +160,11 @@ def transport(request, monkeypatch, tmp_path):
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(discord, "_RETRY", 0.04)
     if request.param == "pipe":
+        monkeypatch.setattr(discord, "_PROGRAMS", (os.path.basename(PROGRAM).casefold(),))
         path = rf"\\?\pipe\lingua-discord-test-{uuid.uuid4().hex}"
         monkeypatch.setattr(discord, "_ipc_addresses", lambda: [path])
         return path
+    monkeypatch.setattr(discord, "_server_program", lambda writer: PROGRAM)
     monkeypatch.setenv("XDG_RUNTIME_DIR", ".")
     return discord._ipc_addresses()[0]
 
@@ -195,6 +207,13 @@ def fake_oauth(monkeypatch, *, renew_after=3600):
     return requests
 
 
+def listening(settings):
+    """A client while a source listens to the connected Discord."""
+    client = discord.Discord(settings)
+    client.listen([PROGRAM])
+    return client
+
+
 async def close(client):
     client.disconnect()
     await until(lambda: not client.state()[1])
@@ -207,7 +226,7 @@ def test_off_until_explicit_connection_and_denial(transport):
             client = discord.Discord(Settings())
             client.connect()
             assert not client.state()[1]
-            client = discord.Discord(Settings(discord_client_id=APP))
+            client = listening(Settings(discord_client_id=APP))
             await until(lambda: not client.state()[1])
             assert server.connections == 0
             client.connect()
@@ -236,7 +255,7 @@ def test_built_in_id_connects_and_own_id_wins(transport, monkeypatch, built_in):
 
     async def scenario():
         async with running(FakeDiscord(), transport):  # the fake accepts only APP
-            client = discord.Discord(Settings())
+            client = listening(Settings())
             await until(lambda: not client.state()[1])
             client.connect()
             try:
@@ -256,7 +275,7 @@ def test_refused_built_in_id_explains_itself(transport, built_in):
             await until(lambda: not client.state()[1])
             client.connect()
             await until(lambda: not client.state()[1])
-            assert client.state() == (f"{discord._NOT_INVITED} (Discord: 4008)", False, False, True)
+            assert client.state() == (f"{discord._NOT_INVITED} (Discord: 5000 access_denied)", False, False, True)
 
     asyncio.run(scenario())
 
@@ -298,7 +317,7 @@ def test_disconnect_deletes_only_linguas_pictures(transport, monkeypatch, tmp_pa
 
     async def scenario():
         async with running(FakeDiscord(), transport):
-            client = discord.Discord(Settings(discord_client_id=APP))
+            client = listening(Settings(discord_client_id=APP))
             await until(lambda: not client.state()[1])
             client.connect()
             await until(lambda: client.state()[0] == "Connected to Discord voice.")
@@ -325,13 +344,259 @@ def test_disconnect_never_follows_a_linked_folder(tmp_path, monkeypatch):
     assert discord._forget_files() and picture.exists()
 
 
+def test_nothing_is_sent_to_a_program_that_is_not_discord(transport, monkeypatch):
+    """Another program holds the first pipe, Discord the second."""
+    fake_oauth(monkeypatch)
+    other, received = transport + "-other", []
+    monkeypatch.setattr(discord, "_ipc_addresses", lambda: [other, transport])
+    real, asked = discord._server_program, []
+
+    def program(writer):
+        asked.append(real(writer))
+        return "/apps/NotDiscord.exe" if len(asked) == 1 else asked[-1]
+    monkeypatch.setattr(discord, "_server_program", program)
+
+    class Listener(FakeDiscord):
+        async def serve(self, reader, writer):
+            data = b""
+            with suppress(OSError):  # how a closed pipe can end on Windows
+                data = await reader.read()
+            received.append(data)
+            writer.close()
+
+    async def scenario():
+        server = FakeDiscord()
+        async with running(Listener(), other), running(server, transport):
+            client = listening(Settings(discord_client_id=APP))
+            await until(lambda: not client.state()[1])
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == "Connected to Discord voice.")
+                assert received == [b""] and server.authentications == ["access-first"]
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipes")
+def test_windows_names_the_program_behind_a_pipe(transport):
+    """This test process serves the pipe, so Windows must name it, and it only passes when it is an accepted one."""
+    async def scenario():
+        server = FakeDiscord()
+        async with running(server, transport):
+            with pytest.raises(OSError):
+                await discord._open_ipc(("discord.exe", "discordptb.exe", "discordcanary.exe"))
+            _, writer, program = await discord._open_ipc((os.path.basename(PROGRAM).casefold(),))
+            assert program == PROGRAM
+            writer.close()
+
+    asyncio.run(scenario())
+
+
+def test_voice_events_only_while_a_discord_source_listens(transport, monkeypatch):
+    fake_oauth(monkeypatch)
+    pictures = []
+
+    async def picture(http, user_id, avatar, attempted):
+        pictures.append(avatar)
+        return ""
+    monkeypatch.setattr(discord, "_avatar", picture)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.users[1]["user"]["avatar"] = "a" * 32
+        async with running(server, transport):
+            client = discord.Discord(Settings(discord_client_id=APP))
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == IDLE)
+                client.listen(["/apps/DiscordPTB.exe", "/apps/game.exe"])  # none is the connected one
+                await server.speech("START")
+                assert server.commands == ["AUTHORIZE", "AUTHENTICATE"] and not pictures
+                for _ in range(2):  # it starts and stops by itself, as often as the sources do
+                    client.listen([PROGRAM.upper()])
+                    await until(lambda: client.state()[0] == "Connected to Discord voice.")
+                    await server.speech("START")
+                    await until(lambda: pictures)
+                    client.listen([])
+                    await until(lambda: client.state()[0] == IDLE)
+                    assert not server.subscriptions and not client._members and not client._speaking
+                    pictures.clear()
+                    await server.speech("START")
+                    assert not pictures
+                assert server.connections == len(server.approvals) == 1
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+def test_app_listens_for_names_only_with_a_running_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PyQt5.QtWidgets import QApplication
+
+    from lingua import app, settings
+
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    settings.save(Settings(ready=True, sources=[settings.Source("Discord", PROGRAM)]))
+    qt = QApplication.instance() or QApplication([])
+    lingua = app.App(qt)
+    source, now = lingua.settings.sources[0], lambda: set(lingua.discord._sources)
+    try:
+        assert not now()
+        lingua.engine.sessions[source.id] = session = SimpleNamespace(
+            paused=False, stop=lambda: None, pipeline=SimpleNamespace(clear_pending_work=lambda why: None))
+        lingua.engine.status.emit(source.id, "listening", "")
+        assert now() == {PROGRAM.casefold()}
+        lingua.set_visible([source], False)
+        assert now()  # hidden subtitles still listen
+        lingua.engine.pause(source.id, True)
+        assert session.paused and not now()
+        lingua.engine.pause(source.id, False)
+        assert now()
+        source.speakers = False
+        lingua.overlays[source.id].quick_setting_changed("speakers")
+        assert not now()
+        source.speakers = True
+        lingua.overlays[source.id].quick_setting_changed("speakers")
+        assert now()
+        lingua.engine.stop(source.id)
+        assert not now()
+    finally:
+        lingua.tray.hide()
+        lingua.window.close()
+        lingua._close()
+
+
+@pytest.mark.parametrize("client_id, kept", [(APP, True), ("102", False), ("", False)])
+def test_saved_files_of_another_id_are_deleted_at_start(tmp_path, monkeypatch, client_id, kept):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    monkeypatch.setattr(discord, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(discord, "_dpapi", lambda data, protect: data)
+    tried = []
+
+    async def no_discord(programs):
+        tried.append(programs)
+        raise OSError
+    monkeypatch.setattr(discord, "_open_ipc", no_discord)
+    now = time.time()
+    discord._save_token(APP, discord._Token("access", "refresh", now + 3600, now + 1800))
+    picture = tmp_path / "avatars" / ("a" * 32 + ".png")
+    picture.parent.mkdir()
+    picture.write_bytes(b"x")
+    client = discord.Discord(Settings(discord_client_id=client_id))
+    deadline = time.monotonic() + 4
+    while client.state()[1] and not tried and time.monotonic() < deadline:
+        time.sleep(0.01)
+    client.close()
+    if worker := client._worker:
+        worker.join(4)
+    assert bool(tried) is discord._token_path().exists() is picture.exists() is kept
+    assert client.state()[0] == "Discord is off."
+
+
+@pytest.mark.parametrize("answers, status", [
+    ({"SPEAKING_START": [4005]}, "Connected to Discord voice."),  # gone once, there on the second look
+    ({"GET_SELECTED_VOICE_CHANNEL": [4005]}, "Connected to Discord voice."),
+    ({"SPEAKING_START": [4005, 4005]}, "Connected. Discord shows no names for this voice channel."),
+])
+def test_a_channel_that_is_gone_is_looked_at_again(transport, monkeypatch, answers, status):
+    fake_oauth(monkeypatch)
+    deleted = []
+    monkeypatch.setattr(discord, "_forget_files", lambda: deleted.append(1) or True)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.refuse = answers
+        async with running(server, transport):
+            client = listening(Settings(discord_client_id=APP))
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == status)
+                server.channel = "602"
+                await server.event("VOICE_CHANNEL_SELECT", {"channel_id": "602"})
+                await until(lambda: ("SPEAKING_STOP", "602") in server.subscriptions)
+                await until(lambda: client.state()[0] == "Connected to Discord voice.")
+                assert server.connections == len(server.approvals) == 1 and not deleted
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("command, code, status, denied", [
+    ("AUTHORIZE", 4007, "Discord does not know Lingua's application ID", False),
+    ("AUTHORIZE", 4008, "Discord did not finish the approval", False),
+    ("AUTHORIZE", 4006, discord._NOT_INVITED, True),
+    ("VOICE_CHANNEL_SELECT", 4006, discord._NOT_INVITED, True),
+    ("AUTHENTICATE", 4007, "Discord does not know Lingua's application ID", False),
+])
+def test_only_a_refusal_removes_the_sign_in(transport, monkeypatch, built_in, command, code, status, denied):
+    built_in.write_text(APP)
+    fake_oauth(monkeypatch)
+    deleted = []
+    monkeypatch.setattr(discord, "_forget_files", lambda: deleted.append(1) or True)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.refuse = {command: [code]}
+        async with running(server, transport):
+            client = listening(Settings())
+            client.connect()
+            await until(lambda: not client.state()[1])
+            assert client.state()[0].startswith(status) and client.state()[3] is denied
+            assert "foreign" not in client.state()[0]
+            assert bool(deleted) is denied
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("code, token", [(1000, "access-first"), (4009, "access-second")])
+def test_a_refused_sign_in_is_renewed_and_another_error_tried_again(transport, monkeypatch, code, token):
+    fake_oauth(monkeypatch)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.refuse = {"AUTHENTICATE": [code]}
+        async with running(server, transport):
+            client = listening(Settings(discord_client_id=APP))
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == "Connected to Discord voice.")
+                assert len(server.approvals) == 1
+                assert server.authentications == [token]  # the refused one is not in the list
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+def test_a_closed_connection_can_mean_a_wrong_id(transport):
+    class Closes(FakeDiscord):
+        async def event(self, kind, data):
+            await self.write(2, {"code": 4000, "message": "foreign"})
+
+    async def scenario():
+        async with running(Closes(), transport):
+            client = listening(Settings(discord_client_id=APP))
+            client.connect()
+            await until(lambda: not client.state()[1])
+            assert client.state()[0] == "Discord does not know this application ID. Check it and connect again."
+
+    asyncio.run(scenario())
+
+
 def test_approval_refresh_and_reconnect(transport, monkeypatch):
     requests = fake_oauth(monkeypatch, renew_after=0.35)
 
     async def scenario():
         server = FakeDiscord()
         async with running(server, transport):
-            client = discord.Discord(Settings(discord_client_id=APP))
+            client = listening(Settings(discord_client_id=APP))
             await until(lambda: not client.state()[1])
             client.connect()
             try:
@@ -354,7 +619,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
     async def scenario():
         server = FakeDiscord()
         async with running(server, transport):
-            client = discord.Discord(Settings(discord_client_id=APP))
+            client = listening(Settings(discord_client_id=APP))
             await until(lambda: not client.state()[1])
             client.connect()
             try:
@@ -368,7 +633,9 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
                 await server.speech("STOP")
-                assert client.speaker(start, end) == discord.Speaker(FIRST, "One")
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")
+                assert client.speaker("/apps/DiscordPTB.exe", start, end) is None  # another Discord, another call
+                assert client.speaker("", start, end) is None
                 await server.speech("STOP", ME)
                 await asyncio.sleep(0.14)
 
@@ -379,7 +646,7 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 end = time.monotonic()
                 await server.speech("STOP", SECOND)
                 await server.speech("STOP")
-                assert client.speaker(start, end) is None
+                assert client.speaker(PROGRAM, start, end) is None
                 await asyncio.sleep(0.14)
 
                 start = time.monotonic()
@@ -390,30 +657,30 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 end = time.monotonic()
                 await server.speech("STOP", UNKNOWN)
                 await server.speech("STOP")
-                assert client.speaker(start, end) is None
+                assert client.speaker(PROGRAM, start, end) is None
                 await asyncio.sleep(0.14)
 
                 start = time.monotonic()
                 await server.speech("START")
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
-                assert client.speaker(start, end) == discord.Speaker(FIRST, "One")
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")
                 await server.event("VOICE_STATE_DELETE", member(FIRST, "One"))
                 await server.sync()
-                assert client.speaker(start, end) is None
+                assert client.speaker(PROGRAM, start, end) is None
                 server.channel, server.users = "602", [member(ME, "Local"), member(FIRST, "New alias")]
                 await server.event("VOICE_CHANNEL_SELECT", {"channel_id": "602", "guild_id": "701"})
                 await until(lambda: ("SPEAKING_STOP", "602") in server.subscriptions)
                 await server.sync()
                 assert all(channel != "601" for _, channel in server.subscriptions)
-                assert client.speaker(start, end) is None
+                assert client.speaker(PROGRAM, start, end) is None
 
                 await asyncio.sleep(0.14)
                 start = time.monotonic()
                 await server.speech("START")
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
-                assert client.speaker(start, end) == discord.Speaker(FIRST, "New alias")
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "New alias")
             finally:
                 await close(client)
 
@@ -433,7 +700,7 @@ def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_fram
     async def scenario():
         server = FakeDiscord()
         async with running(server, transport):
-            client = discord.Discord(Settings(discord_client_id=APP))
+            client = listening(Settings(discord_client_id=APP))
             await until(lambda: not client.state()[1])
             client.connect()
             try:
@@ -443,14 +710,14 @@ def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_fram
                 await server.speech("START")
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
-                assert client.speaker(start, end) == discord.Speaker(FIRST, "One")
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")
                 if bad_frame:
                     server.writer.write(bad_frame)
                     await server.writer.drain()
                 else:
                     server.writer.close()
                 await until(lambda: server.connections == 2)
-                assert client.speaker(start, end) is None
+                assert client.speaker(PROGRAM, start, end) is None
                 assert len(server.approvals) == 1
             finally:
                 await close(client)
@@ -467,7 +734,7 @@ def test_windows_token_storage_and_automatic_reconnect(transport, monkeypatch, b
         async with running(server, transport):
             built_in.write_text(APP)
             config = Settings()
-            client = discord.Discord(config)
+            client = listening(config)
             await until(lambda: not client.state()[1])
             client.connect()
             await until(lambda: client.state()[0] == "Connected to Discord voice.")
@@ -478,14 +745,16 @@ def test_windows_token_storage_and_automatic_reconnect(transport, monkeypatch, b
                 client.close()
                 await until(lambda: not client.state()[1])
                 assert discord._token_path().exists()
-                connections = server.connections
-                client = discord.Discord(Settings(discord_client_id="102"))  # an own ID never uses that sign-in
-                await until(lambda: not client.state()[1])
-                assert server.connections == connections
-                client = discord.Discord(config)
+                client = listening(config)
                 await until(lambda: client.state()[0] == "Connected to Discord voice.")
                 assert server.authentications == ["access-first", "access-first"]
                 assert len(server.approvals) == len(requests) == 1
+                client.close()
+                await until(lambda: not client.state()[1])
+                connections = server.connections
+                client = discord.Discord(Settings(discord_client_id="102"))  # an own ID never uses that sign-in
+                await until(lambda: not client.state()[1])
+                assert server.connections == connections and not discord._token_path().exists()
             finally:
                 await close(client)
             assert not discord._token_path().exists()
@@ -638,9 +907,17 @@ def test_card_with_built_in_id(monkeypatch, built_in):
         assert requests == ["", "102"]
         assert not DiscordCard(app).client_id.isHidden()  # a saved own ID shows
         card.choice.click()
-        assert card.client_id.isHidden() and card.client_id.text() == ""
+        assert card.client_id.isHidden()
         card.action.click()
         assert requests == ["", "102", ""]
+        card.choice.click()
+        assert card.client_id.text() == "102"  # going there and back keeps the typed ID
+        card.action.click()
+        assert requests == ["", "102", "", "102"]
+        card.client_id.clear()
+        card.client_id.insert(" 1 03\n")  # what pasting does
+        assert card.client_id.text() == "103" and card.action.isEnabled()
+        card.choice.click()
         client._denied = True
         client.changed.emit()
         assert not card.client_id.isHidden() and card.action.isEnabled()  # and Connect tries Lingua's ID again

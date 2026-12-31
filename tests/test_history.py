@@ -102,6 +102,22 @@ def test_saved_history_survives_a_full_disk_and_a_restart(qt, data, monkeypatch)
     assert not (data / "history.db").exists() and not again.lines  # only this session's lines stay, none here
 
 
+@pytest.mark.parametrize("column", ["original", "speaker"])
+def test_a_damaged_row_never_puts_its_words_in_the_log(data, column):
+    saved_file(data, 1)
+    db = sqlite3.connect(data / "history.db")
+    db.execute(f"UPDATE lines SET {column} = CAST(? AS TEXT)", (b"private words \xff",))
+    db.commit()
+    db.close()
+    messages = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        history.History(settings.Settings(save_history=True)).close()
+    finally:
+        logger.remove(sink)
+    assert messages == ["history could not be read: OperationalError\n"]
+
+
 def test_a_failed_first_table_is_made_again(data, monkeypatch):
     """Finding 4: a full disk while the file is new must not stop every later save."""
     failed, connect = [], sqlite3.connect

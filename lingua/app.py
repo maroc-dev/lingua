@@ -40,7 +40,7 @@ class App(QObject):
         self.discord = Discord(self.settings)
         self.engine = Engine(
             self.settings.speech_model,
-            lambda source, start, end: self.discord.speaker(start, end) if source.speakers and is_discord(source) else None,
+            lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
             lambda source, text: self.dictionary.readings(text, source.learn) if source.look.show_reading else ())
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
@@ -113,6 +113,7 @@ class App(QObject):
     def _add_overlay(self, source):
         overlay = self.overlays[source.id] = Overlay(source, self.identities)
         overlay.changed.connect(self.save_soon)
+        overlay.changed.connect(self._show_names)  # the toolbar turns names on and off
         overlay.asked.connect(lambda what: self._overlay_asked(source, what))
         overlay.word_clicked.connect(self.popup.show_word)
         overlay.set_editing(self.editing)
@@ -128,7 +129,13 @@ class App(QObject):
             self.history.add(source.custom_name or app_name(source.path), source, subtitle)
             self.window.dashboard.latency = subtitle.delay
 
+    def _show_names(self):
+        sessions = self.engine.sessions
+        self.discord.listen(source.path for source in self.settings.sources
+                            if source.speakers and source.id in sessions and not sessions[source.id].paused)
+
     def _show_status(self, source_id, state, message):
+        self._show_names()
         self.window.show_status(source_id, state, message)
         if state == STOPPED:
             self.identities.forget(source_id)
@@ -237,10 +244,6 @@ class App(QObject):
             overlay.set_editing(self.editing)
         self.edit_action.setText("Done moving" if self.editing else "Move subtitles")
         self.window.dashboard.show_editing(self.editing)
-
-
-def is_discord(source):
-    return app_name(source.path).lower().startswith("discord")
 
 
 def _ask_running(name, message):

@@ -8,6 +8,7 @@ speaker confidently, the subtitle appears without a name.
 1. Open the official Discord desktop app and sign in.
 2. In Lingua, open **Settings** and choose **Connect**.
 3. Approve the voice access request in Discord.
+4. Start a source that listens to Discord. Names appear while it runs. Hidden subtitles still count, paused ones do not.
 
 Until Discord approves Lingua, this works only for the owner of Lingua's Discord application and up to 50 invited testers.
 [Discord RPC restrictions](https://docs.discord.com/developers/topics/rpc#restrictions)
@@ -39,7 +40,8 @@ and redirect settings, then try **Connect** again. [Discord OAuth2](https://docs
 - Small, checked 64-pixel PNG avatars in the `avatars` folder of Lingua's data folder, named after Discord's avatar hashes.
   Avatars are requested from Discord's CDN when a participant speaks and a hash is available.
 
-**Disconnect** stops the connection and deletes the saved tokens and avatars. See also [Privacy](../PRIVACY.md).
+**Disconnect** stops the connection and deletes the saved tokens and avatars. If they belong to another application ID than
+the one in use, Lingua deletes them when it starts. See also [Privacy](../PRIVACY.md).
 
 ## When a name is missing
 
@@ -48,6 +50,10 @@ each edge of the audio segment and ignores completed speaking bursts under 200 m
 events because your microphone is outside the captured playback. It also leaves out names when more than one speaker
 matches, a matching name is unknown, or the segment crosses a channel or connection boundary. A person who was already
 speaking when Lingua connected may have no name until Discord sends their next speaking start.
+
+Lingua connects only to `Discord.exe`, `DiscordPTB.exe` or `DiscordCanary.exe`, and only a source that listens to the
+connected one gets names. With two of them open, that is the one Discord's local connection offers first, usually the one
+opened first. Close the other one if names are missing.
 
 Browser Discord does not provide the desktop IPC connection. Modified clients are unsupported because their local
 voice events and authorization behavior cannot be relied on. Start the official desktop app and capture it as a

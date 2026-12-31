@@ -22,20 +22,22 @@ and does not save them.
 - **Hugging Face and GitHub**, when you download a model or a dictionary.
 - **GitHub**, at most once a day, to look for a new version, and when you press **Update**.
 - **A video website** such as YouTube, for its icon, when a source plays it and the icon is not on your PC yet.
-- **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak.
+- **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak
+  while Lingua listens to Discord.
 
 Each of them sees your IP address, as with every connection. Your sound, subtitles and history are never sent.
 
 ## What Lingua reads from Discord
 
-Only if you connect it, and only to show who is speaking: your user ID, the voice channel you are in, who is in it with their
-names and pictures, and when they speak. Lingua asks for no messages. Names stay in memory, except in saved history.
+Only if you connect it, and only to show who is speaking. Connecting reads your user ID. While one of your sources listens to
+Discord with speaker names on, Lingua also reads the voice channel you are in, who is in it with their names and pictures, and
+when they speak. Lingua asks for no messages. Names stay in memory, except in saved history.
 
 ## How to delete it
 
 - **History**: **Clear** on the History page. Turning off **Keep history on this PC** deletes the saved file.
-- **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, remove Lingua in Discord under
-  **User Settings**, **Authorized Apps**.
+- **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, open **User Settings**,
+  **Authorized Apps** in Discord and remove Lingua, or your own application if you connected with its ID.
 - **Models and dictionaries**: **Remove** on the Languages and Dictionaries pages. Uninstalling removes them all.
 - **Everything else**: quit Lingua and delete the folder `%LOCALAPPDATA%\Lingua`.
 

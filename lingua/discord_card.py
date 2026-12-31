@@ -34,9 +34,8 @@ class DiscordCard(Card):
             "Discord application setup guide")
         self.client_id = QLineEdit(app.settings.discord_client_id)
         self.client_id.setAccessibleName("Discord application ID")
-        self.client_id.setMaxLength(20)
         self.client_id.setPlaceholderText("Empty uses Lingua's ID" if self.built_in else "")
-        self.client_id.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{0,20}"), self.client_id))
+        self.client_id.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9\s]*"), self.client_id))
         self.field = label("Application &ID")
         self.field.setBuddy(self.client_id)
         privacy = _linked(f'<a href="https://github.com/{REPOSITORY}/blob/main/PRIVACY.md">Privacy</a>', "Privacy")
@@ -57,10 +56,15 @@ class DiscordCard(Card):
         self.grid.addWidget(self.client_id, 4, 1)
         self.grid.addLayout(buttons, 5, 0, 1, 2)
         self.grid.setColumnStretch(1, 1)
-        self.client_id.textChanged.connect(self._refresh)
+        self.client_id.textChanged.connect(self._typed)
         self.client_id.returnPressed.connect(self._toggle)
         app.discord.changed.connect(self._changed)
         self._changed()
+
+    def _typed(self, text):
+        if (clean := "".join(text.split())) != text:  # copied text often brings spaces or a line break
+            self.client_id.setText(clean)
+        self._refresh()
 
     def _changed(self):
         self.own = self.own or self.app.discord.state()[3]
@@ -80,11 +84,11 @@ class DiscordCard(Card):
         self.note.setVisible(not own and not active)
         self.choice.setText("Use Lingua's ID" if own else "Use my own ID")
         self.choice.setVisible(self.built_in and not active)
-        self.action.setEnabled(not stopping and (active or valid_client_id(text) or (self.built_in and not text)))
+        self.action.setEnabled(not stopping and (active or not own or valid_client_id(text)
+                                                 or (self.built_in and not text)))
 
     def _choose(self):
         self.own = not self.own
-        self.client_id.clear()
         self._refresh()
         if self.own:
             self.client_id.setFocus()
@@ -95,7 +99,8 @@ class DiscordCard(Card):
         if self.app.discord.state()[1]:
             self.app.discord.disconnect()
         else:
-            self.app.settings.discord_client_id = self.client_id.text()
-            self.own = bool(self.client_id.text())
+            own = self.own or not self.built_in
+            self.app.settings.discord_client_id = self.client_id.text() if own else ""
+            self.own = bool(self.app.settings.discord_client_id)
             self.app.save_soon()
             self.app.discord.connect()

@@ -173,7 +173,8 @@ class History(QObject):
                 try:
                     self._loaded.emit(self._read())
                 except sqlite3.Error as exc:
-                    logger.warning("history could not be read: {}", exc)  # the file stays, it may be repairable
+                    # The file stays, it may be repairable. The error's text can quote a subtitle, so only its kind.
+                    logger.warning("history could not be read: {}", type(exc).__name__)
                 continue
             if job == "delete":
                 waiting, doomed = [], True
