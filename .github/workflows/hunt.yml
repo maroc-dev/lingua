@@ -76,7 +76,7 @@ jobs:
             python C:\hunt\run.py -q -p no:faulthandler --capture=sys @more > C:\out.txt 2>&1
             $code = "{0:X}" -f $LASTEXITCODE
             $end = Get-Content C:\out.txt | Select-String "^\d+ (passed|failed)" | Select-Object -Last 1
-            if ($end -match "failed") { Get-Content C:\out.txt | Select-String "^(FAILED|E  )" | Select-Object -First 60 }
+            if ($end -match "failed") { Get-Content C:\out.txt | Select-String "^(FAILED|E  )" | Select-Object -First 60; if ($tries -eq 1) { exit 1 } }  # so a mistake in this file shows at once
             if ($end) { "== try ${tries}: $end" } else { $crashes++; "== try $tries crashed with $code" }
             Get-Process powershell -ErrorAction SilentlyContinue | Stop-Process -Force  # the sound player of a test that crashed
             if ($crashes -ge 3) { break }
