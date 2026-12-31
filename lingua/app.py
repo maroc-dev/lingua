@@ -414,7 +414,7 @@ def main(arguments):
     app.open()
     app.updates.check()
     if not app.settings.ready and not app.settings.sources:
-        app.add_source()
+        QTimer.singleShot(0, app.add_source)  # inside the main loop, or Quit would only end the loop of the form
     code = qt.exec_()
     if app.engine.stopping():  # nothing can stop a model that is loading, and it crashes while Python takes itself apart
         app.tray.hide()  # or Windows keeps showing the icon

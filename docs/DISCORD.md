@@ -16,7 +16,7 @@ Everybody else can use an application of their own. If Discord gives no permissi
 The words in brackets are Discord's own error code. `invalid_scope` means that Discord refused the permission Lingua asked
 for. It does not say why, and the owner of an application can get it too.
 
-Lingua asks for permission to read voice activity and nothing else. If Discord refuses that on its own, Lingua asks once
+Lingua first asks only for permission to read voice activity. If Discord refuses that on its own, Lingua asks once
 more together with Discord's general `rpc` permission, which would also allow controlling the Discord app. Lingua only
 uses it to read who is in your voice channel and who speaks.
 

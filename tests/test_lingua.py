@@ -1,7 +1,10 @@
 import hashlib
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -303,7 +306,7 @@ def test_first_run_setup_only_opens_without_sources(qt, monkeypatch, sources, se
     monkeypatch.setattr(app, "_ask_running", lambda *_: False)
     for name in ("QGuiApplication", "QLocalServer", "QIcon", "logger", "faulthandler", "apply_game_friendly_process_priority"):
         monkeypatch.setattr(app, name, MagicMock())
-    monkeypatch.setattr(app, "QApplication", MagicMock())
+    monkeypatch.setattr(app, "QApplication", MagicMock(return_value=MagicMock(exec_=qt.processEvents)))
     monkeypatch.setattr(app.sys, "excepthook", app.sys.excepthook)
     monkeypatch.setattr(app.os, "_exit", lambda code: left.append("process"))
     app.main(["lingua"])
@@ -805,3 +808,23 @@ def test_the_engine_asks_discord_who_took_over_only_with_names_on(qt, monkeypatc
     source.speakers = False
     assert not lingua.engine.turns(source, 1, 2)
     lingua.window.close()
+
+
+def test_quit_ends_lingua_also_while_the_first_form_is_open(tmp_path):
+    """In a process of its own, with the form, both loops and the --quit of the uninstaller as they are."""
+    env = {**os.environ, "LINGUA_DATA": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"}
+    script = tmp_path / "first.py"
+    script.write_text("import sys\nfrom PyQt5.QtCore import QTimer\nfrom lingua import app, source_dialog\n"
+                      "app.App.open = lambda self: None\napp.Update.check = lambda self: None\n"
+                      "show = source_dialog.SourceDialog.showEvent\n"
+                      "source_dialog.SourceDialog.showEvent = lambda self, event: (show(self, event), print('open', flush=True))[0]\n"
+                      "sys.exit(app.main(['lingua']))\n", encoding="utf-8")
+    lingua = subprocess.Popen([sys.executable, str(script)], env=env, cwd=Path(__file__).parents[1], stdout=subprocess.PIPE)
+    try:
+        assert lingua.stdout.readline().strip() == b"open"
+        code = "from lingua import app; app.main(['lingua', '--quit'])"
+        subprocess.run([sys.executable, "-c", code], env=env, cwd=Path(__file__).parents[1], timeout=10, check=True)
+        assert lingua.wait(5) == 0
+    finally:
+        lingua.kill()
+        lingua.stdout.close()
