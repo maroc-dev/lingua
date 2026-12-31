@@ -80,7 +80,7 @@ class Dictionaries(QWidget):
             row.texts.insertWidget(2, attribution)
             self.rows[language] = state, action, remove
         page.addWidget(rows)
-        page.addStretch()
+        page.addStretch(1)  # with 0 the panels would grow too
         self.opened()
 
     def opened(self):

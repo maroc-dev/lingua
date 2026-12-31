@@ -30,7 +30,7 @@ class Languages(QWidget):
                      section("Translation"),
                      Panel(*have) if have else label("None yet. Add a source to download one.", "muted")):
             self._page.addWidget(part)
-        self._page.addStretch()
+        self._page.addStretch(1)  # with 0 the panels would grow too
 
     def _translation(self, key):
         model, pairs = models.TRANSLATION[key], sorted(models.TRANSLATION[key].pairs)

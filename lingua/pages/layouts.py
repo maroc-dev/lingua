@@ -79,7 +79,7 @@ class LayoutsPage(QWidget):
         hint.setContentsMargins(0, 0, 0, 16)
         page.addWidget(hint)
         page.addLayout(self._rows)
-        page.addStretch()
+        page.addStretch(1)  # with 0 the panels would grow too
         app.layouts.changed.connect(self.rebuild)
         self.rebuild()
 

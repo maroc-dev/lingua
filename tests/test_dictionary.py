@@ -1056,7 +1056,7 @@ def test_popup_stays_on_screen_after_next_match():
 
 
 def test_popup_breaks_a_very_long_word():
-    word = "Grundstücksverkehrsgenehmigungszuständigkeitsübertragungsverordnung"
+    word = 2 * "Grundstücksverkehrsgenehmigungszuständigkeitsübertragungsverordnung"  # one fits a line on Windows
     entries = {word: [Entry(word, "", ("a decree",), 0, len(word))], "Haus": [Entry("Haus", "", ("house",), 0, 4)]}
     popup = window_app(Fixed(entries), [], lambda _: False)[1].popup
     popup.show_word("Haus", 0, "de", QPoint(20, 20))

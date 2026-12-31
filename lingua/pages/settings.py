@@ -61,7 +61,7 @@ class SettingsPage(QWidget):
                 section("Shortcuts"), self.shortcuts,
                 section("Discord"), DiscordCard(app)):
             page.addWidget(part)
-        page.addStretch()
+        page.addStretch(1)  # with 0 the panels would grow too
         app.layouts.changed.connect(self.opened)
 
     def opened(self):

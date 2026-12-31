@@ -52,7 +52,7 @@ class Performance(QWidget):
         page.addWidget(section("Time from speech to subtitle"))
         page.addLayout(self._rows)
         page.addWidget(self.hint)
-        page.addStretch()
+        page.addStretch(1)  # with 0 the panels would grow too
 
     def opened(self):
         pass

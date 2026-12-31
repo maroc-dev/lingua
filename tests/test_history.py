@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 from loguru import logger
-from PyQt5.QtCore import QPoint, Qt, QUrl
-from PyQt5.QtGui import QTextCursor
+from PyQt5.QtCore import QEvent, QPoint, Qt, QUrl
+from PyQt5.QtGui import QMouseEvent, QTextCursor
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
 
@@ -233,11 +233,13 @@ def test_copy_is_quiet_until_the_mouse_or_the_keyboard_is_on_its_line(qt):
 
     def lit():
         return {look.cursor.block().text().split()[1] for look in page.lines.extraSelections()}
-    assert not lit()
+    assert not lit() and page.lines.viewport().hasMouseTracking()
     for number, words in ((1, "1"), (2, "1"), (3, "0"), (0, None)):  # a translation, its original, the next one, a header
         block = page.lines.document().findBlockByNumber(number)
         area = page.lines.document().documentLayout().blockBoundingRect(block)
-        QTest.mouseMove(page.lines.viewport(), QPoint(40, round(area.center().y())))
+        # Not QTest.mouseMove(): it moves the real mouse, and another window may lie there.
+        QApplication.sendEvent(page.lines.viewport(), QMouseEvent(
+            QEvent.MouseMove, QPoint(40, round(area.center().y())), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
         assert lit() == ({words} if words else set())
     page.lines.setFocus()
     page.lines.setTextCursor(QTextCursor(page.lines.document().findBlockByNumber(3)))

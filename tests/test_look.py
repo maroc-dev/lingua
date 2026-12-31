@@ -9,7 +9,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QPushButton, QRadioButton,
                              QSlider, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
 
-from lingua import app, history, settings, theme, widgets
+from lingua import app, history, models, settings, theme, widgets
 from lingua.engine import LISTENING, PAUSED, Subtitle
 from lingua.pages import dashboard
 from lingua.pages.settings import SettingsPage
@@ -245,3 +245,16 @@ def test_every_page_fits_a_small_window(qt, lingua, size):
         assert (window.width(), window.height()) == size
         assert area.horizontalScrollBar().maximum() == 0, list(window.pages)[index].title
     assert all(button.height() >= 28 for button in window._nav.buttons())
+
+
+def test_rows_do_not_grow_in_a_tall_window(qt, lingua, monkeypatch):
+    monkeypatch.setattr(models, "installed", lambda key: key == "fugumt-en-ja")
+    window = lingua.window
+    window.resize(920, 1000)
+    window.show()
+    for index, page in enumerate(window.pages.values()):
+        window.open_page(index)
+        qt.processEvents()
+        for row in page.findChildren(widgets.Row):
+            if row.isVisible():
+                assert row.height() <= max(row.minimumHeight(), row.heightForWidth(row.width())) + 2, row.name.text()

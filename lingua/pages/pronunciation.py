@@ -50,7 +50,7 @@ class Pronunciation(QWidget):
                                               f"Add a {language} voice"), detail="No voice yet, choose Add voices there"))
         for part in (heading(self.title), Panel(Row("Speed", self._speed())), section("Voices"), rows):
             self._page.addWidget(part)
-        self._page.addStretch()
+        self._page.addStretch(1)  # with 0 the panels would grow too
         widest = max((box.sizeHint().width() for box in boxes), default=0)
         for box in boxes:  # one width, wide enough for the longest name, and less only in a small window
             box.setMinimumWidth(160)
