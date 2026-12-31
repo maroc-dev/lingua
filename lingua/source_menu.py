@@ -25,7 +25,7 @@ def fill(menu, app, source, parent):
     if state in (PAUSED, LISTENING):
         menu.addAction("Resume" if state == PAUSED else "Pause", lambda: app.engine.pause(source.id, state != PAUSED))
     if state == STOPPED:
-        menu.addAction("Start", lambda: app.start_source(source))
+        menu.addAction("Start", lambda: app.start_again(source))
     else:
         menu.addAction("Stop", lambda: app.engine.stop(source.id))
     menu.addAction("Hide subtitles" if source.visible else "Show subtitles",

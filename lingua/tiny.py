@@ -4,6 +4,7 @@ import ctypes
 import gzip
 import sys
 import weakref
+import zlib
 from ctypes import POINTER, c_char_p, c_float, c_int, c_size_t, c_uint32, c_void_p
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import numpy as np
 
 from lingua import models
 from lingua.live import RATE, LiveSpeech
-from lingua.second import hear_again
+from lingua.second import added, hear_again
 from voxgo.runtime.priority import when_free
 
 FRAME = 0.04  # seconds
@@ -48,8 +49,11 @@ class _Pack:
         if not models.installed(key):
             raise FileNotFoundError(f"{model.title} for {model.note} is not downloaded yet.")
         self.library = _library()
-        data = gzip.decompress((models.folder(key) / model.files[0].name).read_bytes())
-        self.model = self.library.lingua_open(data, len(data))
+        try:
+            data = gzip.decompress((models.folder(key) / model.files[0].name).read_bytes())
+            self.model = self.library.lingua_open(data, len(data))
+        except (OSError, EOFError, zlib.error):
+            self.model = None
         if not self.model:
             raise OSError(f"{model.title} for {model.note} could not be loaded. Remove it in Languages and download it again.")
         weakref.finalize(self, self.library.lingua_close, self.model).atexit = False
@@ -73,12 +77,15 @@ class _Pack:
     def number(self, language):
         return self.library.lingua_language(self.model, language.encode())
 
-    def hear(self, sound, language, over=None):
-        """What was said in all of the sound, see second.hear_again."""
+    def whole(self, sound, language):
+        """The pieces of what was said in all of the sound."""
         number, sound = self.number(language), np.concatenate([sound, SILENCE])
         with when_free():
-            found = self.pieces(lambda *rest: self.library.lingua_hear_whole(self.model, number, *rest), sound)
-        return "".join(text for text, _ in found).strip()
+            return self.pieces(lambda *rest: self.library.lingua_hear_whole(self.model, number, *rest), sound)
+
+    def hear(self, sound, language, over=None):
+        """The text of it, see second.hear_again."""
+        return "".join(text for text, _ in self.whole(sound, language)).strip()
 
 
 class _Stream:
@@ -91,6 +98,7 @@ class _Stream:
 class TinySpeech(LiveSpeech):
     """The packs that sources need at the moment. The calculation stays on the thread of its source, like in LiveSpeech."""
     again = True
+    quiet = 0.1  # with less its Japanese streams often stay silent
 
     def __init__(self, threads=2):
         super().__init__(threads)
@@ -117,13 +125,18 @@ class TinySpeech(LiveSpeech):
         stream.found += new
         return stream.found if new else None
 
+    def whole(self, sound, language):
+        """What a stream would give for all of the sound at once."""
+        with self._turn:
+            return self.load(language).whole(sound, language)
+
     def finish(self, line, language, alone):
         """The words of a pass over the whole sentence, which makes fewer mistakes than the stream. Where Lingua cut a long
         sentence, only the stream knows that it goes on, so the first letter and the end stay as they were."""
         with self._turn:
             text = hear_again(self.load(language), line, language, alone)
         words = text.rstrip(ENDS)
-        if not words:
+        if not words or added(text, line.text, language):  # it left out words that were said
             return line.text
         if words[0].lower() == line.text[0].lower():
             words = line.text[0] + words[1:]

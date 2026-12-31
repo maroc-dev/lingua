@@ -463,6 +463,18 @@ def test_choosing_tinyasr_downloads_the_languages_of_all_sources_first(lingua, l
     assert settings.load().speech_model == "tiny"
 
 
+def test_a_language_that_a_source_got_meanwhile_is_downloaded_before_tinyasr_is_used(lingua, languages, jobs):
+    for source in lingua.settings.sources:
+        source.listen, source.learn = "en", "ja"
+    languages._speech["tiny"].radio.click()
+    lingua.settings.sources[1].listen, lingua.settings.sources[1].learn = "de", "en"
+    jobs[0].done.emit()
+    assert [set(job.keys) for job in jobs] == [{"tiny-en-ru"}, {"tiny-de", "tiny-en-ru"}]
+    assert lingua.settings.speech_model == "live"
+    jobs[1].done.emit()
+    assert settings.load().speech_model == "tiny" and len(jobs) == 2
+
+
 def test_language_packs_are_downloaded_ahead_cancelled_and_removed(qt, lingua, languages, jobs, monkeypatch):
     here, asked, answer, stopped = {"live"}, [], [QMessageBox.No], []
     monkeypatch.setattr(models, "installed", lambda key: key in here)
@@ -501,7 +513,7 @@ def test_language_packs_are_downloaded_ahead_cancelled_and_removed(qt, lingua, l
     languages._packs["tiny-ko"][2].click()
     assert "tiny-ko" not in here and not asked and not stopped
     languages._packs["tiny-ja"][2].click()
-    assert asked[0].startswith("Game needs Japanese.") and "tiny-ja" in here
+    assert asked[0].startswith("Game needs the pack for Japanese.") and "tiny-ja" in here
     answer[0] = QMessageBox.Yes
     languages._packs["tiny-ja"][2].click()
     assert "tiny-ja" not in here and stopped == [lingua.settings.sources[0].id]

@@ -35,7 +35,7 @@ libraries inside sherpa-onnx are named with their licences in `licenses/sherpa-o
 **TinyASR.** The installer includes the engine of [TinyASR](https://github.com/dkaraush/tinyasr), Apache License 2.0, changed for
 Lingua in December 2026: streams that keep what they heard for Japanese and Korean, and functions for Lingua. The changes are in
 `installer/tinyasr.patch`. The standard library of [Rust](https://www.rust-lang.org) is inside, MIT or Apache License 2.0. The
-licence is in `licenses/tinyasr`.
+licences are in `licenses/tinyasr` and `licenses/rust`.
 
 **Graphics card.** The installer includes [whisper.cpp](https://github.com/ggml-org/whisper.cpp), MIT License, Copyright (c)
 2023-2026 The ggml authors, as built by [Whisper.net](https://github.com/sandrohanea/whisper.net) 1.9.6, MIT License,

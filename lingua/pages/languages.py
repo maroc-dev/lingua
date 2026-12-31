@@ -273,8 +273,9 @@ class Languages(QWidget):
         return key, next((group for group, wanted in self._wanted.items() if wanted == key), None)
 
     def _downloaded(self):
+        fetched = self._job.keys
         key, group = self._ended()
-        if group:
+        if group and not set(self._needed(key)) - set(fetched):  # or a source with another language came meanwhile
             del self._wanted[group]
             self._use(group, key)
         self._download_next()
@@ -298,7 +299,7 @@ class Languages(QWidget):
         # asked now, because a source can have changed its language since the page was opened
         question = f"You are currently using {title}. Remove it anyway? {stops}"
         if key in models.PACKS and (users := self._users(key)):
-            question = (f"{' and '.join(users)} {'need' if len(users) > 1 else 'needs'} {title}. Remove it anyway? The "
+            question = (f"{' and '.join(users)} {'need' if len(users) > 1 else 'needs'} the pack for {title}. Remove it anyway? The "
                         "subtitles stop. Start on the Dashboard downloads it again.")
         if self._in_use(key) and QMessageBox.question(
                 self, "Lingua", question,

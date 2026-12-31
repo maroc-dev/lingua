@@ -92,13 +92,13 @@ a sentence keeps its live words in the app. So the table does not say how many m
 
 | Mistakes in percent | en | de | pt | ru | ja | zh | ko |
 |---|---|---|---|---|---|---|---|
-| One by one, TinyASR while people talk | 7.4 | 12.2 | 11.5 | 12.4 | 10.6 | 6.9 | 9.4 |
-| One by one, TinyASR, finished sentences | 6.8 | 10.2 | 9.2 | 8.9 | 9.0 | 6.8 | 9.0 |
+| One by one, TinyASR while people talk | 7.6 | 11.7 | 11.5 | 12.9 | 9.1 | 6.3 | 8.7 |
+| One by one, TinyASR, finished sentences | 7.4 | 9.4 | 9.2 | 9.1 | 7.8 | 6.5 | 8.3 |
 | One by one, Nemotron Live | 6.8 | 11.5 | 11.7 | 15.9 | 14.6 | 16.8 | 11.1 |
 | One by one, again on the processor | 5.0 | 6.1 | 9.0 | 5.6 | – | – | – |
 | One by one, again on the graphics card | 4.2 | 4.6 | 5.5 | 6.5 | 4.1 | 5.9 | 8.1 |
-| Joined, TinyASR while people talk | 9.2 | 9.7 | 12.6 | 10.2 | 12.6 | 8.2 | 9.0 |
-| Joined, TinyASR, finished sentences | 7.9 | 10.2 | 9.8 | 8.9 | 10.6 | 7.4 | 10.8 |
+| Joined, TinyASR while people talk | 8.9 | 10.2 | 12.8 | 10.8 | 12.3 | 7.9 | 9.6 |
+| Joined, TinyASR, finished sentences | 8.9 | 10.2 | 10.2 | 8.6 | 10.3 | 7.4 | 9.4 |
 | Joined, Nemotron Live | 7.9 | 11.5 | 10.0 | 16.1 | 15.0 | 17.6 | 11.6 |
 | Joined, again on the processor | 4.7 | 5.9 | 8.1 | 7.0 | – | – | – |
 | Joined, again on the graphics card | 5.3 | 6.1 | 7.7 | 7.8 | 5.3 | 7.9 | 6.8 |
@@ -106,8 +106,9 @@ a sentence keeps its live words in the app. So the table does not say how many m
 A number written with digits instead of words counts as a mistake or not as the recording's own text has it. 20 recordings are
 few, so differences of one or two points say nothing.
 
-**TinyASR can lose words.** With every clip started at ten different moments, 2 of 1,400 runs wrote only a part of the sentence, both in the
-same English clip. That was not tried with Nemotron Live.
+**TinyASR can lose words**, now and then a part of a sentence. In 20 clips of each language 0.3 to 2% of the words were missing, in Korean 5.5%,
+partly because names are written with other letters there. Of speech that began in the middle of a sentence it was 3 to 10%. Made as quiet as
+2% of the usual level, the numbers were about the same.
 
 ## What hearing each sentence again brings
 

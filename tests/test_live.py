@@ -30,7 +30,7 @@ class Speech:
         self.words, self.streams, self.sounds = words, 0, 0
         self.after = after  # blocks that must follow a word before it is written
 
-    again = False
+    again, quiet = False, live.LiveSpeech.quiet
     late = live.LiveSpeech.late
 
     def load(self, language=""):
@@ -671,7 +671,7 @@ def test_sources_calculate_at_once_but_never_more_than_the_threads():
 def test_words_both_streams_disagree_about_come_once(monkeypatch):
     """A new word every 0.3 s for 8 minutes, and every stream writes it differently."""
     class Disagree:
-        again = False
+        again, quiet = False, live.LiveSpeech.quiet
         late = live.LiveSpeech.late
         streams = 0
 

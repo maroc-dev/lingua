@@ -73,12 +73,28 @@ def test_a_final_sentence_gets_the_words_of_the_whole_pass_and_keeps_its_sound_o
     ("we need ammo", "", "We need armor.", "we need armor."),  # it goes on from the sentence before
     ("We need ammo,", " and", "We need armor.", "We need armor,"),
     ("We need ammo", " and", "We need armor.", "We need armor"),
-    ("We need ammo", "", "", "We need ammo")])
+    ("We need ammo", "", "", "We need ammo"),
+    ("Modern shopping centres are open", "", "Centres are open.", "Modern shopping centres are open")])
 def test_the_whole_pass_changes_words_but_not_how_the_sentence_begins_and_ends(monkeypatch, said, after, whole, shown):
     speech = tiny.TinySpeech()
     monkeypatch.setattr(speech, "load", lambda language: None)
     monkeypatch.setattr(tiny, "hear_again", lambda *_: whole)
     assert speech.finish(live.Line(1, said, 0, 1, True, after=after), "en", True) == shown
+
+
+@pytest.mark.parametrize("heard, talked, shown", [
+    ("we need ammo", 10, ["we need ammo"]), ("はい。", 10, []), ("we need ammo", 5, [])])
+def test_a_stream_that_stayed_silent_while_somebody_talked_is_heard_once_more(heard, talked, shown):
+    speech, lines = Speech([]), []
+    speech.again, speech.after = True, 1000  # its stream never writes a word
+    speech.whole = lambda sound, language: [(word if at else word.strip(), 1.2 + at / 10) for at, word in enumerate(
+        f" {word}" for word in heard.split())]
+    speech.finish = lambda line, language, alone: line.text
+    listener = live.Listener(speech, "en" if " " in heard else "ja", itertools.count(1), lines.append)
+    listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    for at, loud in enumerate([0] * 5 + [1] * talked + [0] * 10):
+        listener.hear(np.full(BLOCK, loud / 5, np.float32), at / 10)
+    assert finals(lines) == shown
 
 
 def test_a_model_that_writes_words_later_still_changes_the_line_at_the_right_word(monkeypatch):
@@ -131,6 +147,12 @@ def test_a_pack_that_is_not_there_says_which():
 def test_the_library_loads_and_refuses_a_damaged_pack():
     library = tiny._library()
     assert not library.lingua_open(b"not a pack", 10)
+    file = models.PACKS["tiny-ja"].files[0]
+    models.folder("tiny-ja").mkdir(parents=True)
+    with (models.folder("tiny-ja") / file.name).open("wb") as damaged:
+        damaged.truncate(file.size)
+    with pytest.raises(OSError, match="Remove it in Languages and download it again"):
+        tiny.TinySpeech().load("ja")
 
 
 def test_the_build_stops_when_the_changes_do_not_fit(monkeypatch, tmp_path):

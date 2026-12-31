@@ -21,6 +21,8 @@ KEPT = 4  # of the pause, for a next sentence that starts at once. More could ho
 FLUSH = np.zeros(RATE * 6 // 10, np.float32)  # one step of the model, so the last word comes out
 SILENT = 1.5  # seconds without a word that end a sentence when music hides the pause
 STALE = 20  # seconds without any word after which the model gets a fresh stream
+TALKED = 8  # blocks with a voice in which a stream should have written something
+INVENTED = 4  # letters. So few of them in a stream without words are mostly はい that nobody said
 RENEW = 120  # seconds of speech without a pause after which the next stream begins, or each step would cost more
 WARM, LATEST = 5, 30  # seconds the next stream listens along: it writes the first words worse, and must agree by then
 SAME = 8  # characters both streams must have heard at the same moment before the next one takes over
@@ -42,7 +44,8 @@ LATIN = re.compile(f"[{_LATIN}]")
 class LiveSpeech:
     """One model for every source. Each step of it stays on the thread of its source: a second thread for the same step
     saves little time, but waits busily and takes that from a game. So the threads are for sources that talk at once."""
-    again = False  # whether finish() makes a final sentence better
+    again = False  # whether it can hear the whole sound once more, see TinySpeech.whole and finish
+    quiet = 0.01  # the peak that quieter sound is lifted to
 
     def __init__(self, threads=2):
         self._threads, self._turn = threads, threading.BoundedSemaphore(threads)
@@ -207,7 +210,7 @@ class Listener:
         # and writes best what is left as it was, so it gets a lift only when it would hear nothing.
         self._peak = max(float(np.abs(block).max()), self._peak * 0.98, 1e-6)
         pcm = (np.clip(block * min(30, max(1, 0.3 / self._peak)), -1, 1) * 32767).astype("<i2").tobytes()
-        block = block * min(30, max(1, 0.01 / self._peak))
+        block = block * min(30, max(1, self._speech.quiet / self._peak))
         self._voices.append(sum(self._voice.is_speech(pcm[at:at + 640], RATE) for at in range(0, len(pcm), 640)) >= 2)
         self.recent.append((block, arrived))
         if not self._stream:
@@ -215,6 +218,7 @@ class Listener:
                 self._begin()
             return
         self._feed(block, arrived)
+        self._talked += self._voices[-1]
         if not any(self._voices):
             self._finish()
             self.recent = deque(list(self.recent)[-KEPT:], maxlen=BEFORE)
@@ -225,6 +229,7 @@ class Listener:
     def _open(self):
         self._stream = self._speech.stream(self._language)
         self._length = self._heard = 0.0  # seconds since the last pause, and of the last word
+        self._talked = 0  # blocks with a voice
         self._clock = deque(maxlen=1200)  # (second, arrival) of the last two minutes
 
     def _begin(self):
@@ -272,6 +277,11 @@ class Listener:
         if self._stream:
             if flush:
                 self._take(self._speech.hear(self._stream, FLUSH))
+                if self._speech.again and not self._seen and self._talked >= TALKED:
+                    # Now and then a stream stays silent, mostly one that began in the middle of a sentence.
+                    heard = self._speech.whole(np.concatenate(self._sound), self._language)
+                    if sum(char.isalnum() for piece, _ in heard for char in piece) > INVENTED:
+                        self._take(heard)
             self._cut(over=True)
             self._show(self._text, True)
             self._drop()
