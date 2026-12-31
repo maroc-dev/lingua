@@ -11,6 +11,7 @@ from lingua import engine, source_menu, theme
 from lingua.identity import kind
 from lingua.models import LANGUAGES, size_text
 from lingua.overlay import STATES, waiting_for
+from lingua.pages.performance import used
 from lingua.settings import MAX_SOURCES
 from lingua.widgets import Elided, Figures, button, clear, heading, label
 
@@ -297,10 +298,11 @@ class Dashboard(QWidget):
             card.show_live(None)
 
     def show_numbers(self):
-        now = time.monotonic(), time.process_time()
+        busy, memory = used(self._process)
+        now = time.monotonic(), busy
         if self._before and now[0] > self._before[0]:  # the Windows clock moves in steps of about 16 ms
-            wall, used = now[0] - self._before[0], now[1] - self._before[1]
-            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
+            wall, spent = now[0] - self._before[0], max(0, now[1] - self._before[1])  # less when that process ended
+            self.values[0].setText(f"{100 * spent / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
         self._before = now
-        self.values[1].setText(size_text(self._process.memory_info().rss))
+        self.values[1].setText(size_text(memory))
         self.values[2].setText(f"{self.latency:.1f} s" if self.latency else "–")

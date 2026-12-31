@@ -69,3 +69,32 @@ Nemotron Live calculates only while there is sound that could be a voice. All so
 The translation of a sentence is renewed at every third new word (eight characters in Chinese and Japanese) and at its end.
 Each new translation words the start of a sentence a bit differently. With a new one for every word, 1.7 to 4.3 times the length
 of a sentence was written anew on the screen. This way it is about once, and twice from Japanese.
+
+# What hearing each sentence again brings
+
+Share of words that are wrong, for Chinese, Japanese and Korean of characters, in 20 recordings of each language from the FLEURS
+collection. "Joined" plays them without a pause between them, so Lingua has to find the sentences itself, as in a long talk.
+Measured with `python tools/measure_accuracy.py en processor` (or `graphics`), which runs Lingua's own code.
+
+| Mistakes in percent | en | de | pt | ru | ja | zh | ko |
+|---|---|---|---|---|---|---|---|
+| One by one, live words | 6.8 | 11.5 | 11.7 | 15.9 | 14.6 | 16.8 | 11.1 |
+| One by one, again on the processor | 5.0 | 6.1 | 8.7 | 5.9 | – | – | – |
+| One by one, again on the graphics card | 4.2 | 5.3 | 6.0 | 7.3 | 4.1 | 5.7 | 8.1 |
+| Joined, live words | 7.9 | 11.5 | 10.0 | 16.1 | 15.0 | 17.6 | 11.6 |
+| Joined, again on the processor | 4.7 | 6.1 | 7.9 | 8.6 | – | – | – |
+| Joined, again on the graphics card | 5.3 | 6.6 | 7.5 | 8.3 | 5.3 | 7.7 | 6.8 |
+
+A number written with digits instead of words counts as a mistake or not as the recording's own text has it. 20 recordings are
+few, so differences of one or two points between the processor and the graphics card say nothing.
+
+What it costs, on the development computer under Linux (16 threads, graphics built into the processor: Radeon 680M):
+
+| | Usual time for a sentence | Slowest | Memory |
+|---|---|---|---|
+| Processor, 2 threads | 0.4 to 0.6 s | 1.3 s | 1.7 GB |
+| Graphics card | 1.4 to 1.7 s | 4.2 s | 135 MB, and about 0.9 GB on the card |
+
+On a busy computer the graphics card needed up to 8 s. A sentence that is not ready after 4 s keeps its live words, and Lingua
+then waits 20 s before it tries again. It never starts while a translation is still waiting. The loss of frames in a game has
+not been measured with this turned on.

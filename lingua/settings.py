@@ -8,7 +8,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 
 from lingua.hotkeys import parse
-from lingua.models import LANGUAGES, SPEECH, options
+from lingua.models import CHECK, LANGUAGES, SPEECH, options
 from lingua.paths import data_dir
 
 MAX_SOURCES = 4
@@ -79,6 +79,8 @@ class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "live"
     live_lines: bool = False  # the live model has raised Look.lines once
+    check: str = "off"  # what hears each sentence again: off, processor or graphics
+    graphics_card: str = ""  # its name, empty for the first one
     speech_threads: int = min(2, THREADS)
     translation_threads: int = min(2, THREADS)
     theme: str = "dark"
@@ -200,6 +202,8 @@ def load() -> Settings:
         taken = _pair(result)
         if result.speech_model not in SPEECH:
             result.speech_model = Settings.speech_model
+        if result.check != "off" and result.check not in CHECK:
+            result.check = Settings.check
         for source in _each(data.get("sources"), _source):
             if len(result.sources) < MAX_SOURCES:
                 source.id = source.id if source.id and source.id not in ids else uuid.uuid4().hex

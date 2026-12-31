@@ -1,5 +1,6 @@
 """The accent, the shared parts and the last subtitles on the Dashboard."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, Q
 from lingua import app, history, models, settings, theme, widgets
 from lingua.engine import LISTENING, PAUSED, Subtitle
 from lingua.pages import dashboard
+from lingua.pages import languages as pages_languages
+from lingua.pages import performance as pages_performance
 from lingua.pages.settings import SettingsPage
 
 
@@ -258,3 +261,125 @@ def test_rows_do_not_grow_in_a_tall_window(qt, lingua, monkeypatch):
         for row in page.findChildren(widgets.Row):
             if row.isVisible():
                 assert row.height() <= max(row.minimumHeight(), row.heightForWidth(row.width())) + 2, row.name.text()
+
+
+@pytest.fixture
+def languages(qt, lingua, monkeypatch):
+    """The open Languages page on a PC with 16 threads and two graphics cards, everything downloaded."""
+    monkeypatch.setattr(models, "installed", lambda key: True)
+    monkeypatch.setattr(pages_languages, "THREADS", 16)
+    monkeypatch.setattr(pages_languages, "cards", lambda: ["Fast", "Built in"])
+    page = lingua.window.pages[pages_languages.Languages]
+    lingua.window.show()
+    lingua.window.open_page(list(lingua.window.pages).index(pages_languages.Languages))
+    page.pick = lambda key: page.checks[key].radio.click()
+    wait(qt, lambda: page._cards)
+    return page
+
+
+def wait(qt, check):
+    until = time.monotonic() + 10
+    while not check():
+        assert time.monotonic() < until
+        qt.processEvents()
+        time.sleep(0.01)
+
+
+def test_hearing_again_is_off_until_somebody_chooses_it_and_the_card_can_be_picked(lingua, languages):
+    assert languages.checks["off"].radio.isChecked() and lingua.engine.check.kind == "off"
+    languages.pick("processor")
+    assert settings.load().check == lingua.engine.check.kind == "processor" and languages._card_row.isHidden()
+    languages.pick("graphics")
+    assert not languages._card_row.isHidden() and languages.card.currentText() == "Fast"
+    languages.card.setCurrentIndex(1)
+    languages.card.activated.emit(1)
+    assert settings.load().graphics_card == "Built in" and lingua.engine._chosen == ("graphics", "Built in")
+    languages.pick("off")
+    assert settings.load().check == "off"
+    for choice in languages.checks.values():  # the names of the models belong nowhere here
+        assert not any(model.title in choice.name.text() for model in models.CHECK.values())
+
+
+def test_without_a_graphics_card_the_choice_is_grey_and_says_why(qt, lingua, languages, monkeypatch):
+    def none():
+        raise pages_languages.Unavailable("No card.")
+    monkeypatch.setattr(pages_languages, "cards", none)
+    languages._cards = None
+    languages.opened()
+    assert not languages.checks["graphics"].isEnabled()  # not before Lingua knows
+    wait(qt, lambda: languages._cards == "No card.")
+    assert not languages.checks["graphics"].isEnabled() and languages.checks["graphics"].detail.text() == "No card."
+    assert languages.checks["processor"].isEnabled()
+    lingua.use_speech_model("base")
+    languages.rebuild()
+    assert not languages.checks["processor"].isEnabled() and "Nemotron Live" in languages.checks["processor"].detail.text()
+
+
+def test_a_failure_shows_on_the_page_and_once_in_the_tray(qt, lingua, languages, monkeypatch):
+    said = []
+    monkeypatch.setattr(lingua.tray, "showMessage", lambda *text: said.append(text[1]))
+    languages.pick("graphics")
+    lingua.engine.check.problem = "The card stopped."
+    lingua.engine.check_failed.emit("The card stopped.")
+    assert said == ["The card stopped."] == [languages.checks["graphics"].detail.text()]
+    assert languages.checks["graphics"].detail.objectName() == "error"
+
+
+def test_a_choice_that_is_not_downloaded_is_downloaded_first(qt, lingua, languages, monkeypatch):
+    here = {"live"}
+    monkeypatch.setattr(models, "installed", lambda key: key in here)
+    monkeypatch.setattr(models, "download", lambda key, progress, cancelled: here.add(key))
+    languages.pick("graphics")
+    assert settings.load().check == "off" and not languages.checks["off"].isEnabled()
+    wait(qt, lambda: settings.load().check == "graphics")
+    assert languages.checks["off"].isEnabled() and here == {"live", "graphics"}
+
+
+def test_advanced_opens_with_the_keyboard_and_threads_change_once_when_the_slider_is_let_go(qt, lingua, languages, monkeypatch):
+    used = []
+    monkeypatch.setattr(lingua, "use_threads", lambda *numbers: used.append(numbers) or (
+        setattr(lingua.settings, "speech_threads", numbers[0]), setattr(lingua.settings, "translation_threads", numbers[1])))
+    lingua.settings.speech_threads = lingua.settings.translation_threads = 2
+    languages.rebuild()
+    qt.processEvents()
+    speech = languages._bars["speech_threads"]
+    assert not speech.isVisible() and languages.advanced.head.accessibleDescription() == "Closed"
+    languages.advanced.head.setFocus()
+    QTest.keyClick(languages.advanced.head, Qt.Key_Space)
+    assert speech.isVisible() and (speech.minimum(), speech.maximum()) == (1, 16)
+    assert languages._sum.name.text().startswith("Lingua uses up to 4 of 16 threads.")
+    speech.setSliderDown(True)
+    for number in (3, 4, 5):
+        speech.setValue(number)
+    assert languages._sum.name.text().startswith("Lingua uses up to 7 of 16 threads.")
+    assert not used and not languages._soon.isActive()
+    speech.setSliderDown(False)
+    assert used == [(5, 2)]
+    QTest.keyClick(speech, Qt.Key_Right)
+    QTest.keyClick(speech, Qt.Key_Right)
+    assert len(used) == 1  # not for every key
+    wait(qt, lambda: used == [(5, 2), (7, 2)])
+    lingua.settings.check = "processor"
+    languages.rebuild()
+    assert languages.advanced.head.isChecked()  # stays open
+    assert languages._sum.name.text().startswith("Lingua uses up to 16 of 16 threads.")  # both models may work at once
+    lingua.settings.check = "graphics"
+    languages._count()
+    assert languages._sum.name.text().startswith("Lingua uses up to 11 of 16 threads.")
+    default = settings.Settings()
+    languages._reset()
+    assert used[-1] == (default.speech_threads, default.translation_threads) and len(used) == 3
+
+
+def test_performance_says_how_long_the_second_hearing_takes(lingua, languages):
+    page = lingua.window.pages[pages_performance.Performance]
+    lingua.window.open_page(list(lingua.window.pages).index(pages_performance.Performance))
+    page.show_numbers()
+    assert page._again.isHidden()
+    lingua.use_check("graphics")
+    lingua.engine.check.took.extend([1.0, None, 2.0, 3.0])
+    page.show_numbers()
+    assert not page._again.isHidden() and page.again.text() == "2.0 s" and page._again_row.detail.isHidden()
+    lingua.engine.check.took.extend([None] * 4)
+    page.show_numbers()
+    assert "too busy" in page._again_row.detail.text()

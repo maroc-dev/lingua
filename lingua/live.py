@@ -4,7 +4,7 @@ import threading
 import unicodedata
 from bisect import bisect_left
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import webrtcvad
@@ -23,6 +23,7 @@ STALE = 20  # seconds without any word after which the model gets a fresh stream
 RENEW = 120  # seconds of speech without a pause after which the next stream begins, or each step would cost more
 WARM, LATEST = 5, 30  # seconds the next stream listens along: it writes the first words worse, and must agree by then
 SAME = 8  # characters both streams must have heard at the same moment before the next one takes over
+AROUND = 1  # second of sound on both sides of a sentence, since a model guesses wrong at a hard cut
 LONGEST = {"zh": 35, "ja": 40, "ko": 50}  # characters of a sentence that fill about two lines, others 90
 WORD = re.compile(r"\w\w")  # after "J. K." the name can still come
 COMMA = re.compile(r"[,;:，、；：](?!\d)")
@@ -82,6 +83,10 @@ class Line:
     began: float
     ended: float
     final: bool
+    sound: object = field(default=None, repr=False, compare=False)  # of a final sentence, with some from both sides
+    before: str = ""  # the words around a final sentence that can also be in its sound
+    after: str = ""
+    tail: float = 0  # seconds of the sound that come after its last word
 
 
 def own_script(text, language):
@@ -140,6 +145,7 @@ class Listener:
         self._since = self._seen = 0  # the second at which the stream began, and how many of its pieces were taken
         self._text, self._times = "", []  # what is not in a finished sentence, and when each character was said
         self._last = deque(maxlen=SAME)  # (character, second) of the newest ones
+        self._sound, self._before = deque(maxlen=300), ""  # the last half minute, and the end of the last sentences
 
     def hear(self, sound, arrived):
         """Any amount of new sound as float32 at 16 kHz, and the time.monotonic() at which its end arrived."""
@@ -189,6 +195,7 @@ class Listener:
     def _feed(self, sound, arrived):
         self._length += len(sound) / RATE
         self._clock.append((self._length, arrived))
+        self._sound.append(sound)
         self._take(self._speech.hear(self._stream, sound))
         if self._length - self._since > RENEW:
             self._renew(sound)
@@ -244,13 +251,23 @@ class Listener:
         if not SAID.search(said):
             return
         start = text.index(said)
-        line = self._line
+        line, first, last = self._line, self._times[start], self._times[start + len(said) - 1]
         if not line or said != line.text or final:
+            around = ()
+            if final:
+                around = self._between(first, last), self._before, self._text[len(text):], min(
+                    AROUND, self._length - last)
+                self._before = (self._before + text)[-60:]
             new = Line(line.number if line else next(self._numbers), said,
-                       line.began if line else self._moment(self._times[start]),
-                       self._moment(self._times[start + len(said) - 1]), final)
+                       line.began if line else self._moment(first), self._moment(last), final, *around)
             self._line = None if final else new
             self._say(new)
+
+    def _between(self, first, last):
+        sound = np.concatenate(self._sound)
+        since = self._length - len(sound) / RATE
+        if first >= since:  # or it took longer than half a minute, and its first words are not there any more
+            return sound[max(0, round((first - AROUND - since) * RATE)):round((last + AROUND - since) * RATE)]
 
     def _moment(self, second):
         """When something in the stream was heard."""

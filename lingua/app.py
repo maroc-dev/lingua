@@ -43,7 +43,8 @@ class App(QObject):
         self.engine = Engine(
             self.settings.speech_model,
             lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
-            self._read, (self.settings.speech_threads, self.settings.translation_threads))
+            self._read, (self.settings.speech_threads, self.settings.translation_threads), self.settings.check,
+            self.settings.graphics_card)
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
@@ -70,6 +71,7 @@ class App(QObject):
         self.tray.activated.connect(lambda why: self.open() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self.voices.failed.connect(lambda message: self.tray.showMessage("Lingua", message, QSystemTrayIcon.Warning))
+        self.engine.check_failed.connect(lambda message: self.tray.showMessage("Lingua", message, QSystemTrayIcon.Warning))
         if settings.unreadable:
             self.tray.showMessage("Your settings could not be read", "Lingua starts fresh and keeps the old file as it "
                                   f"is. Restart Lingua once it can be opened. {settings.unreadable}", QSystemTrayIcon.Warning)
@@ -225,6 +227,11 @@ class App(QObject):
         self.engine.use_speech_model(key)
         for source in self.settings.sources:
             self.engine.restart(source)
+
+    def use_check(self, kind, card=""):
+        self.settings.check, self.settings.graphics_card = kind, card
+        self.save()
+        self.engine.use_check(kind, card)
 
     def use_threads(self, speech, translation):
         self.settings.speech_threads, self.settings.translation_threads = speech, translation

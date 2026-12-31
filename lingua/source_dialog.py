@@ -116,8 +116,11 @@ class SourceDialog(QDialog):
         self._summarise()
 
     def _missing(self):
-        """The speech model is shared by all sources, so it is chosen on the Languages page."""
-        chosen = self.settings.speech_model, self.translation.checkedButton().property("key")
+        """The speech models are shared by all sources, so they are chosen on the Languages page."""
+        chosen = [self.settings.speech_model, self.translation.checkedButton().property("key")]
+        if self.settings.speech_model == "live" and self.listen.currentData() in models.CHECK_LANGUAGES.get(
+                self.settings.check, ()):
+            chosen.append(self.settings.check)
         return [key for key in chosen if not models.installed(key)]
 
     def _summarise(self):

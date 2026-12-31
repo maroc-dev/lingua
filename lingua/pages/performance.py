@@ -1,7 +1,9 @@
 """What Lingua costs, per source."""
+import multiprocessing
 import os
 import statistics
 import time
+from contextlib import suppress
 
 import psutil
 from PyQt5.QtCore import Qt, QTimer
@@ -31,6 +33,17 @@ def delays(history, source_id, since):
     return found
 
 
+def used(process):
+    """Seconds of processor time and bytes of memory so far, with the process that hears sentences again."""
+    busy, memory = time.process_time(), process.memory_info().rss
+    for child in multiprocessing.active_children():
+        with suppress(psutil.Error):  # it ended
+            other = psutil.Process(child.pid)
+            busy += sum(other.cpu_times()[:2])
+            memory += other.memory_info().rss
+    return busy, memory
+
+
 class Performance(QWidget):
     title, icon, ready = "Performance", "cpu", True
 
@@ -44,6 +57,13 @@ class Performance(QWidget):
         numbers = Figures("Processor", "Memory")
         self.values = numbers.values
         self._rows = QVBoxLayout()
+        self.again, self._again = label("–", "value"), QWidget()
+        again = QVBoxLayout(self._again)
+        again.setContentsMargins(0, 0, 0, 0)
+        again.setSpacing(0)
+        self._again_row = Row("Usually takes", self.again)
+        again.addWidget(section("Hear each sentence again"))
+        again.addWidget(Panel(self._again_row))
         self.hint = label(kind="muted", wrap=True)
         self.hint.setContentsMargins(0, 16, 0, 0)
         page = QVBoxLayout(self)
@@ -51,6 +71,7 @@ class Performance(QWidget):
         page.addWidget(numbers)
         page.addWidget(section("Time from speech to subtitle"))
         page.addLayout(self._rows)
+        page.addWidget(self._again)
         page.addWidget(self.hint)
         page.addStretch(1)  # with 0 the panels would grow too
 
@@ -69,12 +90,14 @@ class Performance(QWidget):
         self._running = None  # a new name or picture: draw the cards again
 
     def show_numbers(self):
-        now = time.monotonic(), time.process_time()
+        busy, memory = used(self._process)
+        now = time.monotonic(), busy
         if self._before and now[0] > self._before[0]:  # the Windows clock moves in steps of about 16 ms
-            wall, used = now[0] - self._before[0], now[1] - self._before[1]
-            self.values[0].setText(f"{100 * used / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
+            wall, spent = now[0] - self._before[0], max(0, now[1] - self._before[1])  # less when that process ended
+            self.values[0].setText(f"{100 * spent / wall / os.cpu_count():.0f}%")  # the way Task Manager counts
         self._before = now
-        self.values[1].setText(models.size_text(self._process.memory_info().rss))
+        self.values[1].setText(models.size_text(memory))
+        self._show_check()
         app = self.app
         sessions = app.engine.sessions
         running = [source for source in app.settings.sources if source.id in sessions]
@@ -98,6 +121,16 @@ class Performance(QWidget):
             *rest, last = tips
             self.hint.setText(f"Subtitles are slow. To speed them up, {', '.join(rest) + ' or ' if rest else ''}{last}.")
         self.hint.setVisible(bool(slow and tips))
+
+    def _show_check(self):
+        check = self.app.engine.check
+        times, took = list(check.took), [value for value in check.took if value is not None]
+        self._again.setVisible(check.kind != "off")
+        self.again.setText(seconds(statistics.median(took) if took else None))
+        slow = len(times) > 2 and len(took) * 2 < len(times)
+        self._again_row.say(check.problem or (
+            "This PC is too busy to do it in time, so most sentences keep their first words. Turn it off in Languages"
+            if slow else ""), error=bool(check.problem))
 
     def _build(self, running):
         self._numbers = []

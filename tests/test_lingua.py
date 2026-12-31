@@ -510,6 +510,21 @@ def test_words_from_the_previous_app_never_show_under_the_new_one(qt, monkeypatc
     assert shown == ["from the browser"]
 
 
+@pytest.mark.parametrize("value, kept", [("graphics", "graphics"), ("cloud", "off"), (3, "off"), (None, "off")])
+def test_the_choice_of_a_second_hearing_is_checked(data, value, kept):
+    settings.settings_file().write_text(json.dumps({"check": value, "graphics_card": 5}), encoding="utf-8")
+    assert (settings.load().check, settings.load().graphics_card) == (kept, "")
+
+
+def test_the_setup_form_downloads_the_second_hearing_only_when_it_is_chosen(qt, monkeypatch):
+    monkeypatch.setattr(models, "installed", lambda key: key == "live")
+    for chosen, listen, extra in (("off", "en", []), ("processor", "en", ["processor"]), ("processor", "ko", []),
+                                  ("graphics", "ko", ["graphics"])):
+        form = source_dialog.SourceDialog(settings.Settings(check=chosen), settings.Source("Game", listen=listen))
+        assert form._missing()[1:] == extra
+        assert models.size_text(sum(models.size(key) for key in form._missing())) in form.summary.text()
+
+
 def test_setup_form(qt, monkeypatch):
     wanted = settings.Settings()
     form = source_dialog.SourceDialog(wanted)

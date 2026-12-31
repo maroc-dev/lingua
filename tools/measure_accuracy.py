@@ -2,6 +2,9 @@
 
 pip install sherpa-onnx==2.0.4 faster-whisper==1.2.1 soundfile, then: python tools/measure_accuracy.py ja
 Prints the error rate and the share of real time spent calculating. Chinese, Japanese and Korean count characters.
+
+With requirements.txt installed and the models downloaded in Lingua, python tools/measure_accuracy.py ja graphics (or
+processor) runs the clips through Lingua itself, one by one and joined without a pause, and hears each sentence again.
 """
 import csv
 import io
@@ -70,6 +73,46 @@ def report(name, language, found, listen):
     print(f"RESULT {language} {name}: {errors / total * 100:.1f}% wrong, busy {busy / seconds * 100:.0f}% | {shown}", flush=True)
 
 
+def trimmed(sound):
+    """Without the silence at both ends, so joined clips leave no pause."""
+    loud = np.sqrt(np.square(sound[:len(sound) // 320 * 320].reshape(-1, 320)).mean(axis=1))
+    said = np.flatnonzero(loud > loud.max() * 0.03) * 320
+    return sound[max(0, said[0] - 800):said[-1] + 1120]
+
+
+def again(language, kind):
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    from itertools import count
+    from lingua import live, second
+    speech, ears = live.LiveSpeech(), second.SecondEars(kind)
+    speech.load()
+    ears.load()
+    found, took = clips(language), []
+
+    def listen(sound):
+        lines = []
+        listener = live.Listener(speech, language, count(1), lambda line: lines.append(line) if line.final else None)
+        for at in range(0, len(sound), RATE // 10):
+            listener.hear(sound[at:at + RATE // 10], at / RATE)
+        listener.pause()
+        checked = []
+        for line in lines:
+            began = time.perf_counter()
+            checked.append(line.sound is not None and second.hear_again(ears, line, language) or line.text)
+            took.append(time.perf_counter() - began)
+        return [" ".join(line.text for line in lines), " ".join(checked)]
+    joined = [(" ".join(text for text, _ in found), np.concatenate([trimmed(sound) for _, sound in found]))]
+    for name, part in (("one by one", found), ("joined", joined)):
+        pairs = [(words(text, language), listen(sound)) for text, sound in part]
+        total = sum(len(expected) for expected, _ in pairs)
+        live_wrong, new_wrong = (sum(wrong(expected, words(texts[number], language)) for expected, texts in pairs)
+                                 for number in (0, 1))
+        print(f"RESULT {language} {kind} {name}: live {live_wrong / total * 100:.1f}% wrong, after the second hearing "
+              f"{new_wrong / total * 100:.1f}%", flush=True)
+    print(f"RESULT {language} {kind}: {statistics.median(took):.1f} s for a sentence, slowest {max(took):.1f} s {ears.problem}")
+    ears.close()
+
+
 def main(language):
     import sherpa_onnx
     from faster_whisper import WhisperModel
@@ -117,4 +160,4 @@ def main(language):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    again(*sys.argv[1:]) if len(sys.argv) > 2 else main(sys.argv[1])

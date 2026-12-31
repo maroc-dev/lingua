@@ -7,6 +7,7 @@ import ctypes
 import multiprocessing
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -24,6 +25,8 @@ WORKSPACE = 350_000_000  # bytes on the card besides the model itself
 # Share of changed letters from which on the live text stays. In 220 clips real corrections changed at most 0.41.
 # Another sentence or an invented one changed at least 0.68, and a sentence written twice changes 0.5.
 DIFFERENT = 0.5
+TAIL = 0.2  # seconds after the last word in the second try, see hear_again
+DIGIT = 5  # letters of a number word that one digit can stand for
 # installer/fetch_whisper.py puts the files into build, the installer into the folder of the program
 LIBRARY = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[1] / "build")) / "whisper" / "whisper.dll"
 NO_CARD = "Lingua found no graphics card it can use. Install the newest driver for your card, or use the processor."
@@ -57,9 +60,9 @@ class SecondEars:
     """After a crash it starts once more by itself. If that does not help, `problem` says why and hear() returns "" from
     then on. While it starts, and for a sentence that takes too long, hear() returns "" as well."""
 
-    def __init__(self, kind, card=""):
+    def __init__(self, kind, card="", threads=2):
         self.problem = ""
-        self._kind, self._card = kind, card
+        self._kind, self._card, self._threads = kind, card, threads
         self._loading, self._turn, self._state = threading.Lock(), threading.Lock(), threading.Lock()
         self._helper, self._ready, self._again, self._closed, self._late = None, False, False, False, 0
 
@@ -76,7 +79,7 @@ class SecondEars:
                 helper = self._helper = _Helper(self._kind)
             files = [str(models.folder(self._kind) / file.name) for file in model.files]
             try:
-                helper.ask((self._kind, files, str(LIBRARY), self._card, model.size + WORKSPACE), LOAD, str)
+                helper.ask((self._kind, files, self._threads, str(LIBRARY), self._card, model.size + WORKSPACE), LOAD, str)
             except Unavailable:
                 self._drop(helper)
                 raise
@@ -205,7 +208,60 @@ def better(live, checked, language):
         above, changes = changes, [at]
         for number, other in enumerate(new):
             changes.append(min(above[number + 1] + 1, changes[-1] + 1, above[number] + (char != other)))
-    return checked if changes[-1] < DIFFERENT * max(len(old), len(new)) else live
+    # "seventy five" becomes "75": what is shorter because of its digits does not count at all.
+    shorter = min(DIGIT * sum(char.isdigit() for char in new), max(0, len(old) - len(new)))
+    return checked if changes[-1] - shorter < DIFFERENT * (max(len(old), len(new)) - shorter) else live
+
+
+def own_part(heard, before, line, after, language):
+    """What the bigger model wrote for one sentence, when the sound also had some words from before and after it. The
+    live text shows where that part is: each letter goes to the live letter it fits best."""
+    new = [(char.lower(), at) for at, char in enumerate(heard) if char.isalnum()]
+    first, own, last = ([char for char in text.lower() if char.isalnum()] for text in (before, line, after))
+    old, start, end = first + own + last, len(first), len(first) + len(own)
+    # Changes from the live text to the new one. Words around the sentence that are not in the sound cost nothing.
+    table = [[max(0, at - start) for at in range(len(old) + 1)]]
+    for char, _ in new:
+        above, row = table[-1], [table[-1][0] + 1]
+        for at, other in enumerate(old):
+            row.append(min(above[at + 1] + 1, row[-1] + 1, above[at] + (char != other)))
+        table.append(row)
+    number, at = len(new), min(range(end, len(old) + 1), key=table[-1].__getitem__)
+    low = high = 0
+    while number:  # back along the cheapest way
+        if at == end:
+            high = max(high, number)
+        if at == start and start:  # letters that only the new text has belong to the sentence before
+            low = number
+            break
+        here = table[number][at]
+        if at and here == table[number - 1][at - 1] + (new[number - 1][0] != old[at - 1]):
+            number, at = number - 1, at - 1
+        elif not at or here == table[number - 1][at] + 1:
+            number -= 1
+        else:
+            at -= 1
+    places = [new[number][1] if number < len(new) else len(heard) for number in (low, high)]
+    if language not in ("zh", "ja"):  # to the nearest start of a word
+        starts = [0, *(match.end() for match in re.finditer(r"\s+", heard)), len(heard)]
+        places = [min(starts, key=lambda start: abs(start - place)) for place in places]
+    return heard[places[0]:places[1]].strip()
+
+
+def hear_again(ears, line, language):
+    """The better text of a live.Line, its own one if the new one is not trusted, or "" if nothing was heard."""
+    sound = line.sound
+    for _ in range(2):
+        heard = ears.hear(sound, language)
+        if not heard:
+            return ""
+        own = own_part(heard, line.before, line.text, line.after, language)
+        text = better(line.text, own, language)
+        if text != line.text or own == text or not line.after or line.tail <= TAIL:
+            break
+        # Now and then a model writes only the start of the next sentence and skips this one. So once more without it.
+        sound = line.sound[:len(line.sound) - round((line.tail - TAIL) * RATE)]
+    return text
 
 
 def _simplified(text):
@@ -270,11 +326,11 @@ def _end_with_lingua():
     os.kill(os.getpid(), signal.SIGTERM)  # at once, even while the driver hangs
 
 
-def _processor(files, *_):
+def _processor(files, threads, *_):
     import sherpa_onnx  # here, because the graphics card does not need it
     encoder, decoder, joiner, tokens = files
     model = sherpa_onnx.OfflineRecognizer.from_transducer(
-        encoder=encoder, decoder=decoder, joiner=joiner, tokens=tokens, num_threads=2, model_type="nemo_transducer")
+        encoder=encoder, decoder=decoder, joiner=joiner, tokens=tokens, num_threads=threads, model_type="nemo_transducer")
 
     def hear(sound, language):
         stream = model.create_stream()
@@ -284,7 +340,7 @@ def _processor(files, *_):
     return hear
 
 
-def _graphics(line, files, library, card, needed):
+def _graphics(line, files, _, library, card, needed):
     whisper = _Whisper(library)
     names = [name for name, *_ in whisper.cards]
     if card and card not in names:

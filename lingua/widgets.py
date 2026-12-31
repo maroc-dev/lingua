@@ -167,14 +167,14 @@ class Figures(QFrame):
             self.values.append(value)
 
 
-def slider(name, low, high, value, show, change, step=1):
+def slider(name, low, high, value, show, change, step=1, width=44):
     """A slider and its value: (what goes into a Row, the slider, a function that shows a value)."""
     bar, shown, both = QSlider(Qt.Horizontal, minimum=low, maximum=high, singleStep=step, pageStep=step, value=value,
                                accessibleName=name), label(show(value), "value"), QWidget()
     bar.setMinimumWidth(96)
     bar.setFocusPolicy(Qt.TabFocus)
     shown.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-    shown.setFixedWidth(44)
+    shown.setFixedWidth(width)
     both.setMaximumWidth(320)
     both.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
     row = QHBoxLayout(both)
@@ -286,17 +286,40 @@ def ask_color(parent, color, use):
     picker.open()
 
 
+class Fold(QWidget):
+    """A section that stays closed until somebody opens it."""
+
+    def __init__(self, title, body, opened=False):
+        super().__init__()
+        self.head = QPushButton(title, checkable=True, focusPolicy=Qt.TabFocus, objectName="quiet", autoDefault=False)
+        self.head.setIconSize(QSize(16, 16))
+        self.head.toggled.connect(self._show)
+        self._body = body
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 24, 0, 0)
+        page.setSpacing(8)
+        page.addWidget(self.head, 0, Qt.AlignLeft)
+        page.addWidget(body)
+        self.head.setChecked(opened)
+        self._show(opened)
+
+    def _show(self, opened):
+        self._body.setVisible(opened)
+        self.head.setIcon(QIcon(theme.line_icon("chevron-up" if opened else "chevron-down", size=16)))
+        self.head.setAccessibleDescription("Open" if opened else "Closed")
+
+
 class ModelChoice(Row):
     """A model to pick, with its size and what it is good for."""
 
     def __init__(self, group, key, title, size, note, checked=False):
         name = title.removesuffix(" (recommended)")
         self.radio = QRadioButton(checked=checked, accessibleName=title, focusPolicy=Qt.TabFocus)
-        self.radio.setAccessibleDescription(f"{size}. {note}")
+        self.radio.setAccessibleDescription(". ".join(filter(None, (size, note))))
         self.radio.setProperty("key", key)
         self.radio.setFixedSize(26, 26)
         group.addButton(self.radio)
-        super().__init__(name, label("Downloaded" if models.installed(key) else size, "value"),
+        super().__init__(name, label("Downloaded" if size and models.installed(key) else size, "value"),
                          detail=note.replace(".\n", "\n").rstrip("."), lead=self.radio, kind="name")
         self.line.setContentsMargins(12, 8, 16, 8)  # the space for its focus border is left of the circle
         if title != name:

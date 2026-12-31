@@ -181,7 +181,8 @@ SPEECH = {
 
 # These hear a finished sentence a second time. The key says what they run on.
 CHECK = {
-    "processor": Model("Parakeet", "Corrects each finished sentence on the processor, needs 1.7 GB of memory", frozenset(),
+    "processor": Model("Parakeet", "Corrects English, German, Portuguese and Russian, the others need the graphics card. "
+        "Takes 1.7 GB of memory and more of the processor", frozenset(),
         "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0",
         "CC-BY-4.0", (
         File("encoder.int8.onnx", 653312901, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
@@ -189,7 +190,7 @@ CHECK = {
         File("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
         File("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
     )),
-    "graphics": Model("Whisper Large Turbo", "Corrects each finished sentence on the graphics card, needs 1 GB of its memory",
+    "graphics": Model("Whisper Large Turbo", "Corrects every language. Takes 1 GB of the card's memory and slows your game",
         frozenset(), "ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1", "MIT", (
         File("ggml-large-v3-turbo-q5_0.bin", 574041195,
              "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),

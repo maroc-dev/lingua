@@ -600,3 +600,221 @@ def test_sources_calculate_at_once_but_never_more_than_the_threads():
     [source.start() for source in sources]
     [source.join() for source in sources]
     assert max(most) == 2
+
+
+def test_a_final_sentence_brings_its_sound_and_the_words_around_it():
+    words = " We need more ammo. Go to the left now. Run".replace(" ", "| ").split("|")[1:]
+    *_, lines = talk(words, [(0, 20), *((n, 3) for n in range(1, 11)), (0, 10)])
+    first, second, third = [line for line in lines if line.final]
+    assert (first.before, first.text, second.before, second.text) == ("", "We need more ammo.", " We need more ammo.",
+                                                                      "Go to the left now.")
+    assert " Go to the left".startswith(first.after) and first.after and third.after == ""
+    for line, own in ((first, {1, 2, 3, 4}), (second, {5, 6, 7, 8, 9}), (third, {10})):
+        heard = {round(float(value) * 50) for value in line.sound[::800]}
+        assert own <= heard <= {0, *range(min(own) - 4, max(own) + 5)} and len(line.sound) <= live.RATE * 4
+    assert not any(line.sound is not None for line in lines if not line.final)
+
+
+def test_a_sentence_longer_than_the_sound_that_is_kept_has_none():
+    *_, lines = talk([" slow", " words"], [(0, 9), (1, 3), (45, 12), *[(1, 1), (45, 12)] * 40, (2, 3), (0, 9)])
+    last = [line for line in lines if line.final][-1]
+    assert last.sound is None or last.ended - last.began < 30
+
+
+class Ears:
+    """The bigger model. answer(sound) says what it hears."""
+    made = []
+
+    def __init__(self, kind, card, threads):
+        self.kind, self.card, self.threads, self.problem, self.closed = kind, card, threads, "", False
+        self.heard, self.stop = [], threading.Event()
+        Ears.made.append(self)
+
+    def load(self):
+        pass
+
+    def hear(self, sound, language):
+        self.stop.clear()
+        self.heard.append(len(sound))
+        return Ears.answer(self) if not self.closed else ""
+
+    def cancel(self):
+        self.stop.set()
+
+    def close(self):
+        self.closed = True
+        self.stop.set()
+
+
+@pytest.fixture
+def twice(running, monkeypatch):
+    """The running source, with every sentence heard a second time."""
+    monkeypatch.setattr(engine, "SecondEars", Ears)
+    monkeypatch.setattr(Ears, "made", [])
+    monkeypatch.setattr(Ears, "answer", lambda ears: "One two free.", raising=False)
+    running.asked, running.failed = [], []
+    running.engine.translator.translate = lambda text, *_: running.asked.append(text) or text.upper()
+    running.engine.check_failed.connect(running.failed.append)
+    running.engine.use_check("graphics", "Fast")
+    wait(running.qt, lambda: running.engine.check._ready)
+    running.asked.clear()
+
+    def say(*numbers):
+        for number in numbers:
+            Capture.made.play(number, 3)
+        Capture.made.play(0, 10)
+    running.say = say
+    running.finals = lambda: [item for item in running.shown if item.final]
+    return running
+
+
+def test_a_sentence_is_corrected_once_and_only_then_final(twice):
+    hold = threading.Event()
+    Ears.answer = lambda ears: hold.wait(5) and "One two free."
+    twice.say(1, 2, 3)
+    wait(twice.qt, lambda: Ears.made[0].heard and twice.shown and twice.shown[-1].translated == "ONE TWO THREE")
+    before = twice.shown[-1]
+    assert before.original == "one two three" and not twice.finals()
+    time.sleep(0.3)
+    hold.set()
+    wait(twice.qt, twice.finals)
+    last = twice.shown[-1]
+    assert (last.original, last.translated, last.line) == ("One two free.", "ONE TWO FREE.", before.line)
+    assert last.delay == before.delay  # the words were there already
+    assert len(twice.finals()) == 1 and len(twice.engine.check.took) == 1
+    ears = Ears.made[0]
+    assert (ears.kind, ears.card, ears.threads) == ("graphics", "Fast", 2) and live.RATE < ears.heard[0] < live.RATE * 3
+    wait(twice.qt, lambda: gc.collect() is not None and not any(
+        type(item) is engine.Sentence and "two" in item.line.text for item in gc.get_objects()))
+
+
+def test_the_same_words_are_not_translated_again(twice):
+    Ears.answer = lambda ears: "One, two three!"
+    twice.say(1, 2, 3)
+    wait(twice.qt, twice.finals)
+    assert (twice.shown[-1].original, twice.shown[-1].translated) == ("One, two three!", "ONE TWO THREE")
+    assert twice.asked.count("one two three") == 1 and "One, two three!" not in twice.asked
+
+
+@pytest.mark.parametrize("answer", ["", "Thank you for watching this video.", RuntimeError("broken")])
+def test_the_live_words_stay_when_the_second_hearing_is_of_no_use(twice, monkeypatch, answer):
+    monkeypatch.setattr(engine.logger, "exception", lambda *_: None)
+
+    def hear(ears):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    Ears.answer = hear
+    twice.say(1, 2, 3)
+    wait(twice.qt, twice.finals)
+    assert (twice.shown[-1].original, twice.shown[-1].translated) == ("one two three", "ONE TWO THREE")
+    assert not twice.failed and len(twice.finals()) == 1
+
+
+def test_a_sentence_that_takes_too_long_keeps_its_words_and_the_next_ones_do_not_try(twice, monkeypatch):
+    monkeypatch.setattr(engine, "WORTH_SECONDS", 1.5)
+    Ears.answer = lambda ears: ears.stop.wait(10) and ""
+    twice.say(1, 2)
+    wait(twice.qt, twice.finals)
+    assert twice.shown[-1].original == "one two" and list(twice.engine.check.took) == [None]
+    twice.say(3, 4)
+    wait(twice.qt, lambda: len(twice.finals()) == 2)
+    assert len(Ears.made[0].heard) == 1
+    twice.engine.check._rest = 0
+    Ears.answer = lambda ears: "Five, six"
+    twice.say(5, 6)
+    wait(twice.qt, lambda: len(twice.finals()) == 3)
+    assert twice.shown[-1].original == "Five, six"
+
+
+def test_when_more_than_two_wait_the_oldest_goes_first_with_its_live_words(twice):
+    hold = threading.Event()
+    Ears.answer = lambda ears: hold.wait(5) and ""
+    session, now = twice.session, time.monotonic()
+    for number, text in enumerate(("first", "second", "third", "fourth", "fifth"), 101):
+        twice.engine.hear(session, live.Line(number, text, now, now, True, np.ones(live.RATE, np.float32)))
+        wait(twice.qt, lambda: Ears.made[0].heard)
+    wait(twice.qt, lambda: twice.shown and twice.shown[-1].translated == "FIFTH")
+    assert not twice.finals()
+    hold.set()
+    wait(twice.qt, lambda: len(twice.finals()) == 5)
+    assert [item.original for item in twice.finals()] == ["first", "second", "third", "fourth", "fifth"]
+    assert len(Ears.made[0].heard) == 3  # not the second and the third, which had two more behind them
+
+
+def test_the_second_hearing_gives_way_to_the_translator(twice):
+    busy, go = threading.Event(), threading.Event()
+    twice.engine.translator.translate = lambda text, *_: busy.set() or go.wait(10) and text.upper()
+    twice.say(1, 2, 3)
+    assert busy.wait(5)
+    time.sleep(0.5)
+    assert not Ears.made[0].heard
+    go.set()
+    wait(twice.qt, twice.finals)
+    assert Ears.made[0].heard and twice.shown[-1].original == "One two free."
+
+
+@pytest.mark.parametrize("end", ["pause", "stop", "close"])
+def test_nothing_comes_after_the_end_of_a_source_during_a_second_hearing(twice, end):
+    Ears.answer = lambda ears: ears.stop.wait(10) and "One two free."
+    twice.say(1, 2, 3)
+    wait(twice.qt, lambda: Ears.made[0].heard)
+    twice.qt.processEvents()
+    twice.shown.clear()
+    began = time.monotonic()
+    {"pause": lambda: twice.engine.pause(twice.source.id, True), "stop": lambda: twice.engine.stop(twice.source.id),
+     "close": twice.engine.close}[end]()
+    assert time.monotonic() - began < 2 and Ears.made[0].closed  # and its memory is free
+    time.sleep(0.3)
+    twice.qt.processEvents()
+    assert not twice.shown and not twice.failed and not twice.engine.check._jobs
+    if end == "pause":
+        Ears.answer = lambda ears: "Four, five"
+        before = Capture.made
+        twice.engine.pause(twice.source.id, False)
+        wait(twice.qt, lambda: Capture.made is not before and twice.engine.check._ready)
+        twice.say(4, 5)
+        wait(twice.qt, twice.finals)
+        assert {item.line for item in twice.shown} == {twice.shown[-1].line} and twice.shown[-1].original == "Four, five"
+
+
+def test_after_a_crash_the_live_words_stay_and_one_sentence_says_why(twice):
+    def crash(ears):
+        ears.problem = "The graphics card stopped."
+        return ""
+    Ears.answer = crash
+    for number in (1, 2):
+        twice.say(number)
+        wait(twice.qt, lambda: len(twice.finals()) == number)
+    assert [item.original for item in twice.finals()] == ["one", "two"]
+    assert twice.failed == [twice.engine.check.problem] == ["The graphics card stopped."] and len(Ears.made) == 1
+    Ears.answer = lambda ears: "Three!"
+    before = Capture.made
+    twice.engine.start(twice.source)  # tries again
+    wait(twice.qt, lambda: Capture.made is not before and twice.engine.check._ready)
+    twice.say(3)
+    wait(twice.qt, lambda: len(twice.finals()) == 3)
+    assert twice.shown[-1].original == "Three!" and not twice.engine.check.problem
+
+
+def test_a_change_of_the_choice_ends_a_second_hearing_with_the_live_words(twice):
+    Ears.answer = lambda ears: ears.stop.wait(10) and ""
+    twice.say(1, 2, 3)
+    wait(twice.qt, lambda: Ears.made[0].heard)
+    twice.engine.use_check("off", "")
+    wait(twice.qt, twice.finals)
+    assert twice.shown[-1].original == "one two three" and Ears.made[0].closed
+    twice.say(4)
+    wait(twice.qt, lambda: len(twice.finals()) == 2)
+    assert len(Ears.made) == 1 and Capture.made._running  # the source went on all the time
+
+
+def test_the_bigger_model_is_only_loaded_for_a_language_it_knows(running, monkeypatch):
+    monkeypatch.setattr(engine, "SecondEars", Ears)
+    monkeypatch.setattr(Ears, "made", [])
+    running.source.listen = "ja"
+    running.engine.use_check("processor", "")
+    time.sleep(0.3)
+    assert not Ears.made
+    running.engine.use_check("graphics", "")
+    wait(running.qt, lambda: Ears.made)

@@ -12,8 +12,9 @@ These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypte
 - **Icons** of your apps and of video websites, downloaded models and dictionaries, and the time of the last update check.
 - **Logs** for finding errors. They can name your apps, but hold no subtitles.
 
-Sound is turned into text on your PC. Neither is saved. Subtitles stay in memory for five minutes, with the names of Discord
-speakers, so you can look back at them. One that you are reading in the sentence window stays until you close that window.
+Sound is turned into text on your PC, also when each sentence is heard again. Neither is saved. Subtitles stay in memory for
+five minutes, with the names of Discord speakers, so you can look back at them. One that you are reading in the sentence
+window stays until you close that window.
 Text that you copy goes to the Windows clipboard, which Lingua does not clear. If an earlier version saved a history file,
 Lingua deletes it when it starts.
 

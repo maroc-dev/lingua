@@ -5,12 +5,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import psutil
 import pytest
 
 from lingua import models, second
+from lingua.live import Line
 from lingua.second import SecondEars, Unavailable, better
 
 SOUND = np.zeros(second.RATE, np.float32)
@@ -439,6 +441,45 @@ def test_better_never_shows_another_or_a_repeated_sentence():
             assert better("", live, language) == ""
             assert better(live, pairs[number - 1][1], language) == live
             assert better(live, f"{live} {live}", language) == live
+
+
+def test_a_sentence_the_model_skipped_is_heard_once_more_without_the_next_one():
+    def line(after, tail=1.0):
+        sound = np.zeros(second.RATE * 5, np.float32)
+        return Line(1, "They build a bridge over the river.", 0, 3, True, sound, "", after, tail)
+
+    def hear(line, *answers):
+        heard = []
+        ears = SimpleNamespace(hear=lambda sound, language: heard.append(len(sound) / second.RATE) or answers[len(heard) - 1])
+        return second.hear_again(ears, line, "en"), heard
+    right = "They built a bridge over the river."
+    assert hear(line(" In spring"), right) == (right, [5])
+    assert hear(line(" In spring"), "In spring", right) == (right, [5, 4.2])
+    assert hear(line(" In spring"), "In spring", "Bye.") == (line("").text, [5, 4.2])
+    assert hear(line(" In spring"), "In spring", "") == ("", [5, 4.2])  # cancelled
+    assert hear(line(" In spring"), "") == ("", [5])
+    assert hear(line(""), "Thank you.") == (line("").text, [5])  # noise, or music at the end
+    assert hear(line(" In spring"), line("").text) == (line("").text, [5])
+
+
+def test_better_takes_digits_for_number_words():
+    live, checked = "Seventy runs in just forty one balls, hitting eleven", "70 runs in just 41 balls, hitting 11 fours."
+    assert better(live, checked, "en") == checked
+    assert better("Seventy runs in just forty one balls", "The year 2000 was 100% better", "en").startswith("Seventy")
+
+
+@pytest.mark.parametrize("language, heard, before, line, after, own", [
+    ("en", "Archipelago, Japanese cuisines feature dishes, the main flavorings the Japanese food.", "throughout the Archipelago,",
+     "Japanese cuisine features dishes, the main flavorings,", " the Japane", "Japanese cuisines feature dishes, the main flavorings"),
+    ("en", "Then Laka Singh took the lead in singing", "", "Lock a sing to delete and singing", "",
+     "Then Laka Singh took the lead in singing"),
+    ("en", "comments and encouragement sent to her.", "positive comments", "and encouragements sent to her", "",
+     "and encouragement sent to her."),
+    ("zh", "木轮在1767年第一条全铁轨道问世,然后", "最终木轮在", "1767 年第一条全铁轨道问世，", "然后", "1767年第一条全铁轨道问世,"),
+    ("ja", "着く。橋の近くで待ってる。急いで", "もうすぐ着く。", "橋の近くで待ってる。", "急い", "橋の近くで待ってる。"),
+    ("de", "", "Komm", "Lauf weg!", "", ""), ("ru", "!", "", "Беги!", "", "")])
+def test_only_the_words_of_the_sentence_itself_are_taken(language, heard, before, line, after, own):
+    assert second.own_part(heard, before, line, after, language) == own
 
 
 def test_the_models_are_in_the_catalogue():

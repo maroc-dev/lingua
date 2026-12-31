@@ -163,7 +163,8 @@ def fake_app(store, chosen, colors="dark", **extra):
     return SimpleNamespace(spoken=spoken, voices=SimpleNamespace(available=lambda language: language in ("ja", "ko"),
                                                                  say=lambda *said: spoken.append(said)),
                            settings=chosen, history=store, colors=theme.palette(colors), identities=Identities(),
-                           engine=SimpleNamespace(sessions={}), save=lambda: None, shown=shown,
+                           engine=SimpleNamespace(sessions={}, check=SimpleNamespace(kind="off", took=(), problem="")),
+                           save=lambda: None, shown=shown,
                            popup=SimpleNamespace(show_word=lambda *args, line: shown.append((*args, line))), **extra)
 
 
