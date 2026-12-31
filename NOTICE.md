@@ -18,6 +18,7 @@ removed, and recording everything except Lingua itself was added.
 | Whisper Large v3 Turbo, shown as Whisper Large Turbo | OpenAI, converted by ggerganov | MIT |
 | Chotu-TTS v0.3 | [KingNish](https://huggingface.co/KingNish/Chotu-TTS-v0.3) | Apache 2.0 |
 | Kitten TTS 2 Pico | [KittenML](https://huggingface.co/KittenML/kitten-tts-2-pico) | Apache 2.0 |
+| Chibi-TTS with its reader chibi-yomi | [simulacra-inc](https://huggingface.co/simulacra-inc/chibi-tts) | Apache 2.0 |
 | FuguMT | [staka](https://huggingface.co/staka) | CC BY-SA 4.0 |
 | OPUS-MT | Helsinki-NLP, University of Helsinki. Portuguese and German converted to CTranslate2 int8 by sankity | Apache 2.0, Russian to English and English to German CC BY 4.0 |
 | M2M100, M2M100 Large | Meta AI | MIT |
@@ -41,7 +42,9 @@ Whisper Large Turbo. The texts are in `licenses/whisper`.
 Apache License 2.0; and [uccharan](https://github.com/cB-Sigma/uccharan) 1.4.2, Apache License 2.0, which turns text into sounds. Its
 word lists come with the voices you download. Darian and the engine of Chotu-TTS contain runtime libraries of
 [GCC](https://gcc.gnu.org), GNU GPL v3.0 with the GCC Runtime Library Exception, and [MinGW-w64](https://www.mingw-w64.org), whose
-licences are in `licenses/mingw-w64`.
+licences are in `licenses/mingw-w64`. The engine of Chibi-TTS is [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime), Apache
+License 2.0. It contains the [Rust](https://www.rust-lang.org) standard library, `itoa`, `serde_core` and `serde_json`, MIT or Apache
+License 2.0, and `memchr` and `zmij`, MIT License.
 
 **Libraries.** The installer includes these, unchanged:
 

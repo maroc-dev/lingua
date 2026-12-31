@@ -50,7 +50,7 @@ def model(monkeypatch):
 
 def test_every_voice_model_has_names_and_every_name_a_model():
     assert set(speakers.NAMES) == {"darian", *models.VOICE}
-    assert {speakers.language(key) for key in speakers.NAMES} == {"en", "de", "pt", "ru"}
+    assert {speakers.language(key) for key in speakers.NAMES} == {"en", "de", "pt", "ru", "ja"}
     chotu = {file.name for file in models.VOICE["chotu"].files}
     assert {f"{voice}.bin" for voice in speakers.NAMES["chotu"]} <= chotu
 
@@ -77,6 +77,18 @@ def test_a_text_is_said_sentence_by_sentence_and_a_silent_one_is_left_out(played
     with pytest.raises(OSError):
         speakers.Speaker("chotu:am_adam", 1).speak("…")
     assert model.loaded == ["chotu"]  # once for all of them
+
+
+def test_a_long_japanese_sentence_is_said_in_parts_so_that_it_starts_soon(played, model):
+    text = "明日は雨が降るので、" * 7 + "家にいます。はい、行こう。" + "あ" * 130
+    speaker = speakers.Speaker("chibi-ja:mio", 1)
+    speaker.speak(text)
+    assert len(model.said) == 1
+    until = time.monotonic() + 5
+    while not speaker.wait(20):
+        assert time.monotonic() < until
+    said = [part for _, part, _ in model.said]
+    assert "".join(said) == text and [len(part) for part in said] == [60, 16, 7, 60, 60, 10] and said[0][-1] == "、"
 
 
 def test_only_one_model_stays_in_memory_and_none_after_a_while(played, model, monkeypatch):
@@ -247,6 +259,30 @@ def test_darian_says_words_and_sentences_at_every_speed():
     assert len(darian.say("clear", "word " * 2000, 1)) >= 0  # too long, and still no crash
     darian.say("clear", "private", 1)
     assert speakers.ctypes.string_at(darian._engine.line(), 7) == bytes(7)  # nothing said is kept
+
+
+@pytest.mark.parametrize("line, said", [
+    ("d1 e1 s1 u1 _0 <eos>0", "d1 e1 s1 U1 _0 <eos>0"),  # です
+    ("h1 a1 sh3 i3 _0 <eos>0", "h1 a1 sh3 i3 _0 <eos>0"),  # 橋, at the end only su
+    ("ky1 o1 k2 u2 <sp>0 k3 a3 <eos>0", "ky1 o1 k2 U2 <sp>0 k3 a3 <eos>0"),
+    ("k3 u3 s1 a1 <eos>0", "k3 u3 s1 a1 <eos>0"),  # the pitch falls on it
+    ("h1 i1 cl2 k2 o2 s2 u2 g2 u2 <eos>0", "h1 i1 cl2 k2 o2 s2 u2 g2 u2 <eos>0"),
+    ("k1 i1 sh2 i2 k2 u2 t2 a2 <eos>0", "k1 i1 sh2 I2 k2 u2 t2 a2 <eos>0"),  # the second of two, and then not the next
+    ("s1 u1 _0 sh2 i2 t2 a2 <eos>0", "s1 U1 _0 sh2 i2 t2 a2 <eos>0"),
+])
+def test_japanese_whispers_some_vowels(line, said):
+    assert speakers._whispered(f"<bos>0 {line}") == f"<bos>0 {said}"
+
+
+@pytest.mark.skipif(not speakers._library("chibi").is_file(), reason="installer/build_voices.py did not run")
+def test_a_damaged_japanese_voice_is_an_error_and_not_a_crash():
+    folder = models.folder("chibi-ja")
+    folder.mkdir(parents=True)
+    for content in (b"", b"GGUF" + bytes(range(256)) * 9):
+        for file in models.VOICE["chibi-ja"].files:
+            (folder / file.name).write_bytes(b"chibi-yomi-words 2\n" if file.name == "words.tsv" else content)
+        with pytest.raises(OSError):
+            speakers.Chibi("chibi-ja")
 
 
 @needs_darian

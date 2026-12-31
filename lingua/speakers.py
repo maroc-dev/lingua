@@ -8,6 +8,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from ctypes import POINTER, c_char_p, c_double, c_float, c_int, c_int32, c_size_t, c_uint32, c_void_p
 from io import BytesIO
@@ -22,6 +23,9 @@ RATE = 24000
 PAUSE = 0.15  # seconds between two sentences
 LATE = 5  # seconds that a sound may end later than its length says, because the device needed time to start
 LONGEST = 350  # sounds in one go, as Kitten was trained
+# Japanese sentences are said in parts of at most 60 characters, at a comma where there is one. A longer part would take
+# seconds to calculate, and be too much for the model.
+JAPANESE = re.compile(r".{1,60}\Z|.{1,59}[、，,]|.{1,60}", re.S)
 # installer/build_voices.py puts the libraries into build, the installer into the folder of the program
 LIBRARY = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[1] / "build")) / "voices"
 WINDOWS = sys.platform == "win32"
@@ -33,10 +37,12 @@ NAMES = {
     "kitten-de": {"anna": "Kitten Anna", "mia": "Kitten Mia", "lukas": "Kitten Lukas", "paul": "Kitten Paul"},
     "kitten-pt": {"juliana": "Kitten Juliana", "larissa": "Kitten Larissa", "gustavo": "Kitten Gustavo", "caio": "Kitten Caio"},
     "kitten-ru": {"olga": "Kitten Olga", "tatiana": "Kitten Tatiana", "sergei": "Kitten Sergei", "alexei": "Kitten Alexei"},
+    "chibi-ja": {"yamato": "Chibi Yamato", "mio": "Chibi Mio"},
 }
 
 
-def _library(name):
+def _library(key):
+    name = key.partition("-")[0]
     return LIBRARY / (f"{name}.dll" if WINDOWS else f"lib{name}.so")
 
 
@@ -228,7 +234,69 @@ class Kitten:
         return sound
 
 
-MODELS = {"darian": Darian, "chotu": Chotu, "kitten": Kitten}
+def _whispered(line):
+    """The line with the vowels in capitals that Japanese only whispers: i and u between two voiceless consonants, and
+    the u of su also at the end. It is the rule devoice-v2 that chibi-tts was trained with."""
+    parts = line.split(" ")
+    names = [part[:-1] for part in parts]  # without the pitch, which is 3 where it falls
+
+    def whispers(at):
+        if names[at] not in ("i", "u") or names[at - 1] not in Chibi.VOICELESS:
+            return False
+        after = names[at + 1 + (names[at + 1] == "<sp>")]
+        return parts[at][-1] != "3" if after in Chibi.VOICELESS else after in Chibi.ENDS and names[at - 1:at + 1] == ["s", "u"]
+    beats = [at for at, name in enumerate(names) if name in ("a", "i", "u", "e", "o", "N", "cl")]
+    k = 0
+    while k < len(beats):
+        if not whispers(beats[k]):
+            k += 1
+            continue
+        if (names[beats[k] + 1] not in Chibi.ENDS and names[beats[k + 1] - 1] in Chibi.HISSING and whispers(beats[k + 1])):
+            k += 1  # of two in a row, the second one
+        parts[beats[k]] = parts[beats[k]].upper()
+        k += 2  # never two in a row
+    return " ".join(parts)
+
+
+class Chibi:
+    """Two models in one library: chibi-yomi reads the text, chibi-tts says it. Between them is one line with every sound
+    and its pitch, such as "<bos>0 k1 i2 <eos>0"."""
+    ENDS = "_", "?", "!", "<eos>"
+    HISSING = "s", "sh", "h", "f", "hy", "fy"
+    VOICELESS = *HISSING, "k", "t", "p", "ch", "ts", "ky", "py", "ty", "kw"
+
+    def __init__(self, key):
+        self._engine = engine = ctypes.CDLL(str(_library("chibi")))
+        engine.chibi_load.argtypes, engine.chibi_load.restype = (c_char_p, c_size_t) * 3, c_void_p
+        engine.chibi_free.argtypes, engine.chibi_free.restype = (c_void_p,), None
+        engine.chibi_read.argtypes = c_void_p, c_char_p, c_size_t, POINTER(c_void_p)
+        engine.chibi_speak.argtypes = c_void_p, c_char_p, c_size_t, c_char_p, c_size_t, c_float, POINTER(POINTER(c_float))
+        engine.chibi_read.restype = engine.chibi_speak.restype = c_size_t
+        speech, reader, words = ((models.folder(key) / name).read_bytes() for name in ("speech.gguf", "reader.gguf", "words.tsv"))
+        words = unicodedata.normalize("NFKC", words.decode()).encode()  # like the texts
+        self._handle = engine.chibi_load(speech, len(speech), reader, len(reader), words, len(words))
+        if not self._handle:
+            raise OSError("the voice could not be loaded")
+
+    def __del__(self):
+        if getattr(self, "_handle", None):
+            self._engine.chibi_free(self._handle)
+
+    def say(self, voice, text, speed):
+        text = unicodedata.normalize("NFKC", text).strip()
+        if text[-1:].isalnum():
+            text += "。"  # or the end of a single word sounds cut off
+        data, name, line, sound = text.encode(), voice.encode(), c_void_p(), POINTER(c_float)()
+        length = self._engine.chibi_read(self._handle, data, len(data), ctypes.byref(line))
+        said = _whispered(ctypes.string_at(line, length).decode()).encode() if length else b""
+        length = said and self._engine.chibi_speak(self._handle, said, len(said), name, len(name), speed, ctypes.byref(sound))
+        if not length:
+            return np.zeros(0, np.float32)
+        said = np.ctypeslib.as_array(sound, (length,))
+        return said / max(1, abs(said).max())  # a copy. A few sounds are too loud
+
+
+MODELS = {"darian": Darian, "chotu": Chotu, "kitten": Kitten, "chibi": Chibi}
 
 
 _playing = threading.Lock()  # so nothing can start between the look at `cancelled` and the sound, or after silence()
@@ -290,6 +358,8 @@ class Speaker:
 
     def speak(self, text):
         self._parts = sentences(text, self._language)
+        if self._language == "ja":
+            self._parts = [part for sentence in self._parts for part in JAPANESE.findall(sentence)]
         if not self._next() and not self._cancelled():
             raise OSError("this voice has no sound for the text")
 

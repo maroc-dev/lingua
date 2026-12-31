@@ -97,6 +97,7 @@ The recommended ones are all you need to start. Lingua downloads only what you c
 | | Whisper Large Turbo | 574 MB | The same on a graphics card |
 | Voices | Chotu-TTS | 5 MB | English, six voices |
 | | Kitten TTS 2 Pico | 10 to 12 MB each | English, German, Portuguese, Russian |
+| | Chibi-TTS | 16 MB | Japanese, two voices |
 
 </details>
 

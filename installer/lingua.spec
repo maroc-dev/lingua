@@ -43,12 +43,12 @@ if sys.platform == "win32":
     if len(whisper) != 5:
         raise SystemExit("Run python installer/fetch_whisper.py first.")
     a.binaries += [(f"whisper/{file.name}", str(file), "BINARY") for file in whisper]
-    a.binaries += [(f"voices/{name}.dll", str(voices / f"{name}.dll"), "BINARY") for name in ("darian", "chotu")]
+    a.binaries += [(f"voices/{name}.dll", str(voices / f"{name}.dll"), "BINARY") for name in ("darian", "chotu", "chibi")]
     a.binaries += [("vcomp140.dll", str(system / "vcomp140.dll"), "BINARY")]
 # onnxruntime is inside of sherpa-onnx, and PyInstaller's own start program is Lingua.exe.
 licences = collect([source for _, source, _ in a.pure + a.binaries + a.datas], ["onnxruntime", "pyinstaller"])
 licences += [(str(OWN / f"{name}.txt"), f"licenses/{name}") for name in ("python", "whisper", "mingw-w64", "lucide")]
-licences += [(str(voices / "licenses" / name / "LICENSE"), f"licenses/{name}") for name in ("darian", "cmudict", "chotu-tts")]
+licences += [(str(file), f"licenses/{file.parent.name}") for file in (voices / "licenses").glob("*/*")]
 a.datas += [(f"{target}/{Path(source).name}", source, "DATA") for source, target in licences]
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Lingua", console=False,
           icon=str(root / "lingua" / "assets" / "lingua.ico"))

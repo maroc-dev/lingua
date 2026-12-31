@@ -73,6 +73,7 @@ You choose the translation model for each source, when you add or change it.
 | Darian Clear (recommended) | English | Included | The lightest, and it starts at once |
 | Chotu-TTS | English | 5 MB | Six voices, always at normal speed |
 | Kitten TTS 2 Pico | English, German, Brazilian Portuguese, Russian | 10 to 12 MB each | Four voices each, slower to start |
+| Chibi-TTS | Japanese | 16 MB | Two voices |
 | Voices of Windows | The ones you installed | | For the other languages, choose **Open Speech settings** and add one |
 
 ## Layouts
