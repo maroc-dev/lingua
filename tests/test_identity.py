@@ -668,7 +668,7 @@ def test_a_download_never_goes_past_its_limits(qt, monkeypatch):
     big = serve(Response(b"x" * (websites.ICON_LIMIT * 2)))
     assert websites.fetch_icon("https://example.invalid/icon.png").isNull()
     assert sum(min(size, websites.ICON_LIMIT * 2) for size in big.asked) <= websites.ICON_LIMIT
-    slow = serve(Response(_png() * 2, delay=0.03))
+    slow = serve(Response(_png() * 2, delay=0.06))  # well past the 16 ms steps of the Windows clock
     started = time.monotonic()
     assert websites.fetch_icon("https://example.invalid/icon.png", seconds=0.02).isNull()
     assert time.monotonic() - started < 0.2 and len(slow.asked) == 1
