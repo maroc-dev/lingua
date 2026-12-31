@@ -3,6 +3,8 @@ import http.client
 import io
 import json
 import sqlite3
+import urllib.error
+import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -17,7 +19,7 @@ from PyQt5.QtWidgets import QApplication, QLabel
 
 from lingua import dictionary as dictionary_module, models, theme
 from lingua.dictionary import Dictionary, Entry
-from lingua.pages.dictionaries import Dictionaries
+from lingua.pages.dictionaries import Dictionaries, DictionaryDownloads
 from lingua.word_popup import WordPopup
 
 
@@ -345,6 +347,159 @@ def test_damaged_rows_never_raise(serve):
     assert dictionary.lookup("書く", 0, "ja")[0].word == "書く"
 
 
+def rows(entries):
+    """A Wiktionary archive that lists the entries (word, pos, meanings) in this order."""
+    return archive({"term_bank_1.json": json.dumps(
+        [[word, "", pos, pos, 0, list(meanings), 0, ""] for word, pos, *meanings in entries], indent=2)})
+
+
+def add_aliases(target, *aliases):
+    """The inflected forms as dictionaries converted before this version list them."""
+    with closing(sqlite3.connect(target / "dictionary.sqlite")) as db:
+        db.executemany("INSERT OR IGNORE INTO aliases VALUES (?, ?, '', 20)", aliases)
+        db.commit()
+
+
+def test_english_pronouns_are_not_elements_or_states(serve):
+    source = [("data.noun", ("I", "iodine"), ("He", "helium"), ("ME", "Maine"), ("US", "United States"),
+               ("IT", "computing"), ("hi", "a greeting"), ("HI", "Hawaii"), ("mine", "a hole for ore"),
+               ("OR", "Oregon"), ("at", "money in Laos"), ("A", "a unit of length"), ("May", "a month"),
+               ("can", "a metal container")), ("data.adv", ("in", "to the inside")), ("data.adj", ("i", "single"))]
+    files = {name: "" for name in ("index.sense", "cntlist.rev", "data.noun", "data.verb", "data.adj", "data.adv",
+                                   "noun.exc", "verb.exc", "adj.exc", "adv.exc")}
+    for name, *words in source:
+        files[name] = "".join(f"0000{i:04} 01 {name[5]} 01 {word} 0 000 | {meaning}\n"
+                              for i, (word, meaning) in enumerate(words)).replace(" a 01 in", " r 01 in")
+    models.download(serve("en", archive({f"oewn2024/{name}": text for name, text in files.items()})))
+    for sentence, clicked, meaning in (
+            ("I tried to help", "I", "the person who is speaking"), ("He carried it", "He", "that man or boy"),
+            ("His eyes", "His", "belonging to him"), ("She's here", "She", "that woman or girl"),
+            ("TELL ME NOW", "ME", "the person who is speaking: help me"),
+            ("the US army", "US", "United States"), ("US", "US", "United States"), ("IT helps", "IT", "computing"),
+            ("in May", "May", "a month"), ("Vitamin A", "A", "a unit of length"),
+            ("come in", "in", "to the inside")):
+        assert first(sentence, clicked, "en")[1] == meaning, (sentence, clicked)
+    for sentence, clicked, meanings in (
+            ("Help me", "me", ["the person who is speaking: help me"]),
+            ("They love us", "us", ["the speaker and others: help us"]),
+            ("It is mine", "mine", ["the one or ones belonging to me", "a hole for ore"]),
+            ("I can go", "can", ["be able to: I can swim", "a metal container"]),
+            ("now or never", "or", []), ("at home", "at", []), ("A man", "A", [])):
+        assert [e.meanings[0] for e in Dictionary().lookup(sentence, sentence.index(clicked), "en")] == meanings
+
+
+def test_russian_words_of_one_letter(serve):
+    target = models.download(serve("ru", rows([
+        ("я", "character", "letter"), ("я", "pron", "I"), ("у", "character", "letter"), ("у", "prep", "at"),
+        ("ты", "pron", "you"), ("вы", "pron", "you (plural)"), ("он", "pron", "he"),
+        ("всё", "pron", "everything"), ("все", "pron", "everyone"), ("есть", "v", "to eat"),
+        ("есть", "v", "is located", "there is")])))
+    add_aliases(target, ("я", "вы"), ("я", "он"), ("он", "вы"), ("ты", "он"))
+    meanings = lambda sentence, i=0: [e.meanings[0] for e in Dictionary().lookup(sentence, i, "ru")]  # noqa: E731
+    assert meanings("Я и ты") == ["I", "letter"] and meanings("Я и ты", 4) == ["you"] and meanings("Он") == ["he"]
+    assert meanings("У меня")[0] == "at" and meanings("есть дом")[0] == "there is"
+    assert meanings("все тут")[0] == "everyone" and meanings("всё тут")[0] == "everything"
+
+
+def test_korean_everyday_words(serve):
+    target = models.download(serve("ko", rows([
+        ("우리", "n", "cage"), ("우리", "pron", "we, us"), ("내", "n", "stream"), ("내", "det", "my"),
+        ("나", "pron", "I, me"), ("저", "pron", "that thing"), ("저", "pron", "(humble) I, me"), ("네", "num", "four"),
+        ("가요", "n", "song"), ("가자", "name", "Gaza"), ("가다", "v", "to go"), ("해", "n", "sun"), ("하다", "v", "to do"),
+        ("와", "n", "a letter"), ("오다", "v", "to come"), ("보고", "n", "report"), ("보다", "v", "to see"),
+        ("있다", "v", "to stay"), ("있다", "adj", "to be; to exist"), ("하지만", "conj", "but")])))
+    add_aliases(target, ("가요", "가다"), ("있어", "있다"))
+    for sentence, clicked, meaning in (
+            ("우리 집에 와", "우리", "we, us"), ("우리 집에 와", "와", "to come"), ("내 이름", "내", "my"),
+            ("내가 할게", "내가", "I, me"), ("내가 할게", "할게", "to do"), ("저를 믿어요", "저를", "(humble) I, me"),
+            ("저 왔어요", "저", "I, me (polite)"), ("네", "네", "yes"), ("학교에 가요", "가요", "to go"),
+            ("같이 가자", "가자", "to go"), ("뭐 해", "해", "to do"), ("보고 싶어", "보고", "to see"),
+            ("여기 있어", "있어", "to be; to exist"), ("하지만 난", "하지만", "but")):
+        assert first(sentence, clicked, "ko")[1] == meaning, (sentence, clicked)
+
+
+def japanese_words(*words):
+    items = [dict(kanji=[dict(text=word, common=True)] if word != kana else [],
+                  kana=[dict(text=kana, common=True, appliesToKanji=["*"])],
+                  sense=[dict(appliesToKanji=["*"], appliesToKana=["*"], partOfSpeech=pos.split(),
+                              gloss=[dict(lang="eng", text=meaning)])] * senses)
+             for word, kana, pos, meaning, senses in words]
+    data = '{\n"words": [\n' + ",\n".join(map(json.dumps, items)) + "]\n}\n"
+    return archive({"jmdict-eng-3.6.2.json": data})
+
+
+def test_japanese_particles_come_first(serve):
+    models.download(serve("ja", japanese_words(
+        ("派", "は", "n", "group", 9), ("は", "は", "prt", "topic", 3), ("私", "わたし", "pn", "I", 1),
+        ("行く", "いく", "v5k-s", "to go", 1), ("は行", "はぎょう", "n", "the ha column", 1),
+        ("それ", "それ", "pn", "that", 1), ("それは", "それは", "adv", "very", 1), ("はい", "はい", "int", "yes", 1),
+        ("いい", "いい", "adj-ix", "good", 1), ("です", "です", "aux-v", "is", 1), ("脛", "すね", "n", "shin", 1),
+        ("ね", "ね", "prt", "right?", 1), ("来る", "くる", "vk", "to come", 1), ("宝", "たから", "n", "treasure", 1),
+        ("から", "から", "prt", "because", 1), ("でも", "でも", "conj", "but", 1), ("で", "で", "prt", "at", 1),
+        ("も", "も", "prt", "too", 1))))
+    for sentence, index, meaning in (
+            ("私は行く", 1, "topic"), ("それはいい", 2, "topic"), ("いいですね", 4, "right?"), ("来たから", 2, "because"),
+            ("すねが", 1, "shin"), ("でも行く", 1, "but"), ("はい", 0, "yes"), ("それは", 0, "that")):
+        assert Dictionary().lookup(sentence, index, "ja")[0].meanings[0] == meaning, (sentence, index)
+    assert Dictionary().readings("私は行く", "ja") == (("私", "わたし"), ("は", ""), ("行", "い"), ("く", ""))
+
+
+def test_kuru_in_polite_requests_and_potential_forms(serve):
+    models.download(serve("ja", japanese()))
+    for sentence, reading in (("来なさい", "き"), ("来られますか", "こ"), ("来られない", "こ")):
+        assert Dictionary().lookup(sentence, 0, "ja")[0].word == "来る", sentence
+        assert Dictionary().readings(sentence, "ja")[0] == ("来", reading), sentence
+    assert Dictionary().readings("持って来なさい", "ja")[2] == ("来", "き")
+
+
+def test_chinese_popup_agrees_with_the_reading(serve):
+    models.download(serve("zh", (
+        "到了 到了 [dao4 liao3] /finally/\n到 到 [dao4] /to arrive/\n了 了 [le5] /(completed action marker)/\n"
+        "重 重 [chong2] /to repeat/again/re-/\n重 重 [zhong4] /heavy/\n重新 重新 [chong2 xin1] /again/\n"
+        "那是 那是 [na4 shi5] /of course/\n那 那 [na4] /that/\n是 是 [shi4] /to be/\n").encode()))
+    # The rank of an older dictionary, which did not know the usual reading of 重.
+    target = models.folder("dictionary-zh") / "dictionary.sqlite"
+    with closing(sqlite3.connect(target)) as db:
+        db.execute("UPDATE entries SET rank = -1 WHERE form = '重'")
+        db.execute("UPDATE entries SET rank = -9 WHERE form = '重' AND reading = 'chóng'")
+        db.commit()
+    look = lambda sentence, i: [e.reading for e in Dictionary().lookup(sentence, i, "zh")]  # noqa: E731
+    assert look("到了", 0) == ["dào", "dào liǎo"] and look("到了", 1) == ["le", "dào liǎo"]
+    assert look("很重", 1) == ["zhòng", "chóng"] and look("重新", 0)[0] == "chóng xīn"
+    assert Dictionary().readings("重", "zh") == (("重", "zhòng"),)
+    assert look("那是", 0) == ["nà"]
+
+
+def test_portuguese_pronouns_after_a_hyphen(serve):
+    models.download(serve("pt", wiktionary([
+        ("o", "article", ["the"], 9), ("o", "pron", ["him, it"], 0), ("a", "prep", ["to"], 9),
+        ("a", "pron", ["her"], 0),
+        ("no", "contraction", ["in the"], 9), ("ver", "v", ["to see"], 1), ("levar", "v", ["to take"], 1),
+        ("fazer", "v", ["to make"], 1), ("dizer", "v", ["to say"], 1), ("fi", "n", ["phi"], 9),
+        ("ti", "n", ["information technology"], 1), ("tu", "pron", ["you"], 1),
+        ("haver", "v", ["(archaic) have", "there be; exist"], 1),
+    ], [("vi", "ver", "first-person"), ("levou", "levar", "third-person"), ("façam", "fazer", "third-person"),
+        ("fizemos", "fazer", "first-person"), ("fiz", "fazer", "first-person"), ("diz", "dizer", "third-person"),
+        ("há", "haver", "third-person")])))
+    for sentence, index, meaning in (
+            ("vi-o", 3, "him, it"), ("levou-a", 6, "her"), ("façam-no", 6, "him, it"), ("no mar", 0, "in the"),
+            ("o mar", 0, "the"), ("vi-o", 0, "to see"), ("fizemo-lo", 0, "to make"), ("di-lo", 0, "to say"),
+            ("fi-lo", 0, "to make"), ("para ti", 5, "you"), ("Há duas chaves", 0, "there be; exist"),
+            ("Se eu for", 0, "if: se eu for")):
+        assert Dictionary().lookup(sentence, index, "pt")[0].meanings[0] == meaning, (sentence, index)
+    entry = Dictionary().lookup("Eu fi-lo.", 3, "pt")[0]
+    assert (entry.start, entry.end) == (3, 5)
+
+
+def test_german_ihr_and_very_long_tokens(serve):
+    models.download(serve("de", wiktionary([("ihr", "pron", ["you (plural)"], 1), ("Feuer", "n", ["fire"], 0),
+                                            ("Schwert", "n", ["sword"], 0),
+                                            ("Feuer" * 12, "n", ["a very long word"], 0)], [])))
+    assert "her, to her (dative of sie): mit ihr" in Dictionary().lookup("Hilf ihr", 5, "de")[0].meanings
+    assert first("Feuerschwert", "Feuer", "de")[0] == "Schwert"
+    assert Dictionary().lookup("Feuer" * 12 + "schwert", 0, "de") == []
+
+
 def test_missing_dictionary_builds_nothing(serve, monkeypatch):
     serve("ja", japanese())
     monkeypatch.setattr(dictionary_module, "_forms", None)
@@ -359,13 +514,64 @@ def test_broken_transfer_and_early_cancel(serve, monkeypatch):
             raise http.client.IncompleteRead(b"x", 7)
 
     monkeypatch.setattr(models.urllib.request, "urlopen", lambda *_args, **_kwargs: Broken())
-    with pytest.raises(OSError, match="download stopped. Check your internet connection"):
+    with pytest.raises(OSError, match="check your internet connection"):
         models.download(key)
     requests = []
     monkeypatch.setattr(models.urllib.request, "urlopen", lambda *args, **_kwargs: requests.append(args))
     with pytest.raises(models.Cancelled):
         models.download(key, cancelled=lambda: True)
     assert requests == []
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://example.org/secret", code, "problem", {}, None)
+
+
+@pytest.mark.parametrize("key", ["base", "opus-en-de", "dictionary-de"])
+@pytest.mark.parametrize("problem,message", [
+    (ValueError("Invalid IPv6 URL"), "check your internet connection"),
+    (TimeoutError(), "check your internet connection"),
+    (http_error(503), "check your internet connection"), (http_error(404), "not on the server"),
+    (PermissionError(13, "denied", "/secret"), "disk space"), (OSError(28, "full", "/secret"), "disk space"),
+])
+def test_download_failures_say_what_to_do(monkeypatch, tmp_path, key, problem, message):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+
+    def fail(*_args, **_kwargs):
+        raise problem
+
+    if message == "disk space":
+        monkeypatch.setattr(models.urllib.request, "urlopen", lambda *_args, **_kwargs: io.BytesIO(b"x"))
+        monkeypatch.setattr(models, "open", fail, raising=False)
+    else:
+        monkeypatch.setattr(models.urllib.request, "urlopen", fail)
+    with pytest.raises(OSError, match=message) as raised:
+        models.download(key)
+    text = str(raised.value)
+    assert "secret" not in text and text.count(".") == 1
+    assert not list((tmp_path / "models").iterdir())
+
+
+def test_malformed_redirect_can_be_tried_again(serve, monkeypatch):
+    qt = QApplication.instance() or QApplication(["test"])
+    serve("de", b"")
+
+    class Redirects(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            headers = http.client.HTTPMessage()
+            headers["Location"] = "https://[broken/file"
+            return self.parent.error("http", request, io.BytesIO(), 302, "Found", headers)
+
+    monkeypatch.setattr(models.urllib.request, "urlopen", lambda request, **_kwargs:
+                        urllib.request.build_opener(Redirects()).open(request))
+    downloads = DictionaryDownloads()
+    downloads.toggle("de")
+    for _ in range(200):
+        qt.processEvents()
+        if not downloads.active:
+            break
+        QTest.qWait(5)
+    assert not downloads.active and "check your internet connection" in downloads.status["de"]
 
 
 def test_cancelled_conversion_closes_the_source(serve, monkeypatch):
@@ -473,4 +679,22 @@ def test_popup_stays_on_screen_after_next_match():
     QTest.qWait(50)
     bottom = popup.close.mapToGlobal(popup.close.rect().bottomRight())
     assert bounds.contains(popup.window.frameGeometry()) and bounds.contains(bottom)
+    popup.window.close()
+
+
+def test_popup_breaks_a_very_long_word():
+    _qt = QApplication.instance() or QApplication(["test"])
+    theme.apply(_qt, "dark")
+    word = "Grundstücksverkehrsgenehmigungszuständigkeitsübertragungsverordnung"
+    entries = {word: [Entry(word, "", ("a decree",), 0, len(word))], "Haus": [Entry("Haus", "", ("house",), 0, 4)]}
+    popup = WordPopup(SimpleNamespace(dictionary=SimpleNamespace(lookup=lambda sentence, *_: entries[sentence]),
+                                      voices=SimpleNamespace(available=lambda _: False)))
+    popup.show_word("Haus", 0, "de", QPoint(20, 20))
+    QTest.qWait(20)
+    one_line = popup.word.height()
+    assert popup.word.text() == "Haus"
+    popup.show_word(word, 0, "de", QPoint(20, 20))
+    QTest.qWait(20)
+    assert popup.word.minimumSizeHint().width() <= popup.word.width() and popup.word.height() > one_line
+    assert popup.word.accessibleName() == word == popup.word.text().replace("\u200b", "")
     popup.window.close()

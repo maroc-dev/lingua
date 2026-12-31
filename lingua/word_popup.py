@@ -1,4 +1,6 @@
 """The small window with the meaning of a clicked word."""
+import re
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtWidgets import QDialog, QFrame, QPushButton, QTextBrowser, QVBoxLayout
@@ -64,8 +66,9 @@ class WordPopup:
         bounds = screen.availableGeometry()
         width = min(400, bounds.width())
         self.window.setFixedWidth(width)
-        self.word.setText(entry.word if entry else (f"{name} dictionary" if missing else "Word definition"))
-        self.reading.setText(entry.reading if entry else "")
+        self._set_wrapped(self.word, entry.word if entry else
+                          (f"{name} dictionary" if missing else "Word definition"), width)
+        self._set_wrapped(self.reading, entry.reading if entry else "", width)
         self.reading.setVisible(bool(entry and entry.reading))
         self.meanings.setVisible(entry is not None)
         if entry:
@@ -100,6 +103,16 @@ class WordPopup:
         if y + self.window.height() > bounds.bottom() + 1:
             y = self.where.y() - 8 - self.window.height()
         self.window.move(x, max(bounds.top(), min(y, bounds.bottom() + 1 - self.window.height())))
+
+    def _set_wrapped(self, line, text, width):
+        """A QLabel only breaks lines between words, so a word wider than the card gets invisible places to break."""
+        line.setAccessibleName(text)
+        line.ensurePolished()
+        margins = self.card.layout().contentsMargins()
+        room = width - margins.left() - margins.right() - 4
+        if any(line.fontMetrics().horizontalAdvance(word) > room for word in text.split()):
+            text = re.sub(r"(?<=.)(?=[^\u0300-\u036f])", "\u200b", text)  # never between a letter and its accent
+        line.setText(text)
 
     def _next(self):
         self.match = (self.match + 1) % len(self.matches)

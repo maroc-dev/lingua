@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,6 +245,9 @@ DICTIONARY = {
 }
 
 _lock = threading.Lock()
+_CANNOT_SAVE = "Free some disk space or let Lingua write to its folder, then try again."
+_NOT_ON_SERVER = "The file is not on the server, so try again later or update Lingua."
+_NO_CONNECTION = "The download stopped, so check your internet connection and try again."
 
 
 class Cancelled(Exception):
@@ -319,13 +323,17 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
     with _lock:
         if installed(key):
             return target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(target.parent).free < model.size + 200_000_000:
-            raise OSError(f"Not enough free disk space: {model.title} needs {size_text(model.size)}.")
-        for old in target.parent.glob(".download-*"):  # left behind if the PC was switched off halfway
-            shutil.rmtree(old, ignore_errors=True)
-        staging, done = Path(tempfile.mkdtemp(prefix=".download-", dir=target.parent)), 0
         try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for old in target.parent.glob(".download-*"):  # left behind if the PC was switched off halfway
+                shutil.rmtree(old, ignore_errors=True)
+            free = shutil.disk_usage(target.parent).free
+            staging, done = Path(tempfile.mkdtemp(prefix=".download-", dir=target.parent)), 0
+        except OSError as exc:
+            raise OSError(_CANNOT_SAVE) from exc
+        try:
+            if free < model.size + 200_000_000:
+                raise OSError(f"Not enough free disk space: {model.title} needs {size_text(model.size)}.")
             is_dictionary = isinstance(model, DictionaryModel)
             for item in (model.file,) if is_dictionary else model.files:
                 url = (model.url if is_dictionary else
@@ -334,21 +342,30 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
                 digest, got = hashlib.sha256(), 0
                 if cancelled():
                     raise Cancelled
+                problem = _NO_CONNECTION
                 try:
-                    with urllib.request.urlopen(request, timeout=30) as response, \
-                            open(staging / item.name, "wb") as out:
-                        while chunk := response.read(1 << 20):
-                            if cancelled():
-                                raise Cancelled
-                            got += len(chunk)
-                            if got > item.size:
-                                break
-                            digest.update(chunk)
-                            out.write(chunk)
-                            progress(min(done + got, model.size - 1) if is_dictionary else done + got, model.size)
-                except (OSError, http.client.HTTPException) as exc:
-                    raise OSError(f"The {model.title} download stopped. Check your internet connection and free disk "
-                                  "space, then try again.") from exc
+                    with urllib.request.urlopen(request, timeout=30) as response:
+                        problem = _CANNOT_SAVE
+                        with open(staging / item.name, "wb") as out:
+                            while True:
+                                problem = _NO_CONNECTION
+                                chunk = response.read(1 << 20)
+                                problem = _CANNOT_SAVE
+                                if not chunk:
+                                    break
+                                if cancelled():
+                                    raise Cancelled
+                                got += len(chunk)
+                                if got > item.size:
+                                    break
+                                digest.update(chunk)
+                                out.write(chunk)
+                                progress(min(done + got, model.size - 1) if is_dictionary else done + got, model.size)
+                # urllib raises ValueError for a redirect to a malformed address.
+                except (OSError, http.client.HTTPException, ValueError) as exc:
+                    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403, 404, 410):
+                        problem = _NOT_ON_SERVER
+                    raise OSError(problem) from exc
                 if got != item.size or digest.hexdigest() != item.sha256:
                     raise OSError(f"{model.title} did not download correctly. Please try again.")
                 done += got
@@ -358,11 +375,15 @@ def download(key, progress=lambda done, total: None, cancelled=lambda: False) ->
                 if cancelled():
                     raise Cancelled
                 convert(staging, key.removeprefix("dictionary-"), model, cancelled)
-                (staging / model.file.name).unlink()
                 if cancelled():
                     raise Cancelled
-            shutil.rmtree(target, ignore_errors=True)  # only ever an incomplete copy, see installed()
-            os.replace(staging, target)
+            try:
+                if is_dictionary:
+                    (staging / model.file.name).unlink()
+                shutil.rmtree(target, ignore_errors=True)  # only ever an incomplete copy, see installed()
+                os.replace(staging, target)
+            except OSError as exc:
+                raise OSError(_CANNOT_SAVE) from exc
             if is_dictionary:
                 progress(model.size, model.size)
             return target
