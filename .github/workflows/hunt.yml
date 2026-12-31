@@ -1,5 +1,5 @@
 name: Hunt
-# Runs groups of tests over and over in a debugger, and shows the native calls of a test process that ends by itself.
+# Runs all tests over and over, and shows the native calls of a test process that ends by itself.
 on: push
 permissions:
   contents: read
@@ -7,20 +7,12 @@ jobs:
   hunt:
     if: contains(github.event.head_commit.message, '[hunt]')
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        before:
-          - ""
-          - "tests/test_layouts.py"
-          - "tests/test_voices.py"
-          - "tests/test_second.py"
-          - "tests/test_overlay.py tests/test_look.py"
-          - "tests/test_lingua.py tests/test_history.py tests/test_live.py"
-          - "tests/test_discord.py tests/test_identity.py tests/test_update.py tests/test_dictionary.py"
-          - "tests/engine"
-          - "tests --deselect tests/test_windows_capture.py"
+        collect: ["", "-p collect"]  # with the second one Python deletes what a test forgot on the main thread, after each test
+        number: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,39 +21,64 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: Let Windows keep a dump of a process that crashes
+        run: |
+          $wer = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+          Get-ItemProperty $wer | Out-String
+          Get-Service WerSvc | Select-Object Status, StartType | Out-String
+          Set-ItemProperty $wer Disabled 0 -Type DWord
+          Set-ItemProperty $wer DontShowUI 1 -Type DWord
+          New-Item "$wer\LocalDumps\python.exe" -Force | Out-Null
+          Set-ItemProperty "$wer\LocalDumps\python.exe" DumpFolder C:\dumps
+          Set-ItemProperty "$wer\LocalDumps\python.exe" DumpType 2 -Type DWord
+          Set-Service WerSvc -StartupType Manual
+          Start-Service WerSvc
+          mkdir C:\hunt, C:\dumps | Out-Null
+          @(
+            'import ctypes, sys'
+            'print("error mode was", ctypes.windll.kernel32.SetErrorMode(0))  # a mode taken over from the runner hides crashes from Windows'
+            'if sys.argv[1] == "null": import faulthandler; faulthandler._read_null()'
+            'if sys.argv[1] == "abort": import os; os.abort()'
+            'import pytest; sys.exit(pytest.main(sys.argv[1:]))'
+          ) | Set-Content C:\hunt\run.py -Encoding ascii
+          @(
+            'import gc'
+            'def pytest_runtest_logfinish(): gc.collect()'
+          ) | Set-Content C:\hunt\collect.py -Encoding ascii
+          foreach ($how in "null", "abort") {
+            python C:\hunt\run.py $how
+            "$how ended with {0:X}" -f $LASTEXITCODE
+          }
+          Start-Sleep 8
+          $dumps = @(Get-ChildItem C:\dumps)
+          $dumps | Out-String
+          if ($dumps.Count -lt 2) { "Windows keeps no dumps here"; exit 1 }
+          Remove-Item C:\dumps\*
+          exit 0
       - run: python -m pip install --require-hashes -r requirements.txt
       - run: python installer/fetch_whisper.py
       - uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
       - name: Test until it crashes
         env:
           LINGUA_SOUND_TESTS: "1"
-          _NT_SYMBOL_PATH: srv*C:\symbols*https://msdl.microsoft.com/download/symbols
-          BEFORE: ${{ matrix.before }}
+          PYTHONPATH: C:\hunt;${{ github.workspace }}
         run: |
-          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          $python = (Get-Command python).Source
-          @(
-            'sxe -c ".echo == access violation; kn 60; gn" av'
-            'sxe -c ".echo == C++ exception; kn 30; gn" eh'
-            'g'
-            '.echo == stopped here'
-            '.lastevent'
-            'r'
-            'kn 100'
-            '~*k 25'
-            'lm'
-            'q'
-          ) | Set-Content C:\hunt.txt -Encoding ascii
-          $tests = @($env:BEFORE -split " " | Where-Object { $_ }) + "tests/test_windows_capture.py"
-          if ($env:BEFORE -like "*--deselect*") { $tests = @() }
-          $until, $crashes, $tries = (Get-Date).AddMinutes(22), 0, 0
-          while ((Get-Date) -lt $until -and $crashes -lt 3) {
+          $until, $crashes, $tries = (Get-Date).AddMinutes(24), 0, 0
+          while ((Get-Date) -lt $until) {
             $tries++
-            # pytest's own fault handler would end the process first. -hd: the heap as it is without a debugger
-            & $cdb -hd -G -cf C:\hunt.txt $python -m pytest -q -p no:faulthandler --capture=sys @tests > C:\out.txt 2>&1
-            $text = Get-Content C:\out.txt
-            $end = $text | Select-String "^\d+ (passed|failed)" | Select-Object -Last 1
-            if ($text -match "== stopped here") { $crashes++; "== try $tries crashed"; $text } else { "== try ${tries}: $end" }
+            # pytest's own fault handler would end the process before Windows can keep the native calls
+            python C:\hunt\run.py -q -p no:faulthandler --capture=sys ${{ matrix.collect }} > C:\out.txt 2>&1
+            $code = "{0:X}" -f $LASTEXITCODE
+            $end = Get-Content C:\out.txt | Select-String "^\d+ (passed|failed)" | Select-Object -Last 1
+            if ($end) { "== try ${tries}: $end" } else { $crashes++; "== try $tries crashed with $code" }
             Get-Process powershell -ErrorAction SilentlyContinue | Stop-Process -Force  # the sound player of a test that crashed
+            if ($crashes -ge 3) { break }
           }
-          "== $crashes of $tries tries crashed"
+          "== $crashes of $tries tries crashed [${{ matrix.collect }}]"
+          Start-Sleep 20
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          foreach ($dump in Get-ChildItem C:\dumps -Filter *.dmp) {
+            "== dump $($dump.Name) $($dump.Length)"
+            & $cdb -z $dump.FullName -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols" -c ".lastevent; .ecxr; kn 100; dps @rcx L12; .echo == all threads; ~*k 40; q"
+          }
+          exit 0
