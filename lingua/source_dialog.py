@@ -11,7 +11,7 @@ from lingua.identity import EVERYTHING, app_name, app_picture
 from lingua.layouts import new_look
 from lingua.settings import Source
 from lingua.widgets import Choices, Download, ModelChoice, Panel, Row, clear, heading, label, section
-from voxgo.audio.process_loopback import list_applications, own_voice_problem
+from voxgo.audio.process_loopback import app_key, list_applications, own_voice_problem
 
 
 class SourceDialog(QDialog):
@@ -29,9 +29,12 @@ class SourceDialog(QDialog):
             if item["path"] not in seen:
                 seen.add(item["path"])
                 self.app.addItem(QIcon(app_picture(item["path"], 32)), app_name(item["path"]), item["path"])
-        if shown.path not in seen:  # the app being changed is not running right now
-            self.app.addItem(QIcon(app_picture(shown.path, 32)), app_name(shown.path), shown.path)
-        self.app.setCurrentIndex(self.app.findData(shown.path))
+        path = shown.path if shown.path in seen else next(  # or in the new folder of its update
+            (other for other in seen if app_key(other) == app_key(shown.path)), None)
+        if path is None:  # the app being changed is not running right now
+            path = shown.path
+            self.app.addItem(QIcon(app_picture(path, 32)), app_name(path), path)
+        self.app.setCurrentIndex(self.app.findData(path))
 
         self.listen, self.learn = QComboBox(accessibleName="Spoken language"), QComboBox(accessibleName="Subtitle language")
         for code, name in models.LANGUAGES.items():
