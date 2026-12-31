@@ -1,6 +1,7 @@
 """Starts Lingua and connects the settings, engine, overlays, tray and main window."""
 import faulthandler
 import hashlib
+import os
 import sys
 
 from loguru import logger
@@ -13,7 +14,7 @@ import lingua
 from lingua import settings, source_menu, theme
 from lingua.dictionary import Dictionary
 from lingua.discord import Discord
-from lingua.engine import STOPPED, Engine
+from lingua.engine import STALE_SECONDS, STOPPED, Engine
 from lingua.history import History
 from lingua.hotkeys import Hotkeys, parse
 from lingua.identity import Identities, app_name
@@ -32,11 +33,12 @@ class App(QObject):
     def __init__(self, qt):
         super().__init__()
         self.settings = settings.load()
+        self.settings.live_lines |= self.settings.speech_model == "live"
         self.colors = theme.apply(qt, self.settings.theme, self.settings.look.accent)
         self._save_soon = QTimer(self, singleShot=True, interval=500)
         self._save_soon.timeout.connect(self.save)
         self.identities, self.dictionary = Identities(), Dictionary()
-        self.voices, self.history = Voices(self.settings), History(self.settings)
+        self.voices, self.history = Voices(self.settings), History()
         self.discord = Discord(self.settings)
         self.engine = Engine(
             self.settings.speech_model,
@@ -54,6 +56,7 @@ class App(QObject):
         self.engine.subtitle.connect(self._show_subtitle)
         self.engine.status.connect(self._show_status)
         self.history.cleared.connect(lambda: [overlay.drop_live() for overlay in self.overlays.values()])
+        self.history.removed.connect(lambda: self.history.lines or self.dictionary.forget())
 
         menu = QMenu()
         menu.addAction("Open Lingua", self.open)
@@ -76,7 +79,7 @@ class App(QObject):
         qt.aboutToQuit.connect(self._close)
 
     def _close(self):
-        for part in (self.voices, self.engine, self.layouts, self.identities, self.discord, self.history):
+        for part in (self.voices, self.engine, self.layouts, self.identities, self.discord):
             part.close()
         if self._save_soon.isActive():
             self.save()
@@ -138,7 +141,8 @@ class App(QObject):
             source, session = overlay.source, self.engine.sessions.get(subtitle.source_id)
             if session and not session.paused:
                 self.identities.check(source)  # first, so an outdated website is gone before the words show
-            overlay.add(subtitle)
+            if subtitle.delay <= STALE_SECONDS:
+                overlay.add(subtitle)
             if subtitle.final:
                 # Not the website: it is only confirmed after the subtitle, and could be the previous one.
                 self.history.add(source.custom_name or app_name(source.path), source, subtitle)
@@ -173,8 +177,7 @@ class App(QObject):
             self.engine.pause(source.id, not session.paused)
         elif what == "restart":
             self.window.dashboard.rebuild()
-            if session:
-                self.engine.start(source)
+            self.engine.restart(source)
 
     def start_source(self, source):
         """Start means the user wants to see the subtitles, also when they were hidden before."""
@@ -203,12 +206,17 @@ class App(QObject):
         self.overlays[source.id].identify()
         self.overlays[source.id].clear()  # what is there came from the previous app or language
         self.window.dashboard.rebuild()
-        self.start_source(source)
+        session = self.engine.sessions.get(source.id)
+        if not (session and session.paused):  # only Resume ends a pause
+            self.start_source(source)
 
     edit_source = _edit
 
     def use_speech_model(self, key):
-        if key == "live" and self.settings.speech_model != key:
+        if key == self.settings.speech_model:
+            return
+        if key == "live" and not self.settings.live_lines:
+            self.settings.live_lines = True
             for look in self._looks():  # one was enough before, see Look.lines
                 look.lines = max(2, look.lines)
             self._make_room()
@@ -216,8 +224,7 @@ class App(QObject):
         self.save()
         self.engine.use_speech_model(key)
         for source in self.settings.sources:
-            if source.id in self.engine.sessions:
-                self.engine.start(source)
+            self.engine.restart(source)
 
     def use_theme(self, name):
         self.settings.theme = name
@@ -339,4 +346,8 @@ def main(arguments):
     app.updates.check()
     if not app.settings.ready and not app.settings.sources:
         app.add_source()
-    return qt.exec_()
+    code = qt.exec_()
+    if app.engine.stopping():  # nothing can stop a model that is loading, and it crashes while Python takes itself apart
+        app.tray.hide()  # or Windows keeps showing the icon
+        os._exit(code)
+    return code

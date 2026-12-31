@@ -1,6 +1,7 @@
 import sys
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from voxgo.asr.pipeline import RecognitionModePolicy, SpeechPipeline
 from voxgo.asr.whisper_engine import TranscriptionResult, WhisperConfig
 from voxgo.audio.capture import AudioConfig, SpeechSegment
-from voxgo.config.schema import AppConfig, DebugConfig
+from voxgo.config.schema import AppConfig
 from voxgo.runtime.events import EventBus, TranscriptReady
 from voxgo.runtime.work_items import LatencyTrace, SpeechWorkItem
 from voxgo.translation.base import TranslationConfig
@@ -58,7 +59,6 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
                 min_segment_peak_margin_db=2.0,
             ),
             whisper=WhisperConfig(language="en"),
-            debug=DebugConfig(),
         )
         bus = EventBus()
         seen = seen if seen is not None else []
@@ -89,17 +89,32 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
             block_count=10, voice_blocks=6, vad_voice_blocks=6,
             vad_confidence=0.6, peak_rms_dbfs=-20.0,
         )
-        with patch.object(pipeline._debug_audio, "dump_if_enabled") as dump:
-            pipeline._process(SpeechWorkItem(
-                segment=segment,
-                trace=LatencyTrace("", 1.0, 1.0, whisper_language="en"),
-                whisper_language="en",
-            ))
+        pipeline._process(SpeechWorkItem(
+            segment=segment,
+            trace=LatencyTrace("", 1.0, 1.0, whisper_language="en"),
+            whisper_language="en",
+        ))
 
         self.assertEqual(recognizer.calls, 1)
         self.assertEqual(stats["filtered_speech"], 1)
         self.assertEqual(seen, [])
-        dump.assert_called_once_with(segment, "global_asr_runaway_repetition", "save_dropped_audio")
+
+    def test_nothing_said_stays_after_a_short_silence_and_no_sound_can_be_written_to_a_file(self):
+        pipeline, _stats, _seen = self._pipeline(FakeRecognizer("push"))
+        pipeline._weak_transcript_filter.ttl_seconds = 0.2
+        pipeline._weak_transcript_filter._remember("thankyou", time.time())
+        pipeline._incremental.draft = "what was said"
+        segment = _segment(duration_seconds=1.0, voice_duration_seconds=0.9)
+        pipeline._queue.put_nowait(SpeechWorkItem(segment=segment, trace=LatencyTrace("", 1.0, 1.0)))
+        still_there = weakref.ref(segment)
+        del segment
+        pipeline.start()
+        until = time.time() + 5
+        while (pipeline._weak_transcript_filter._suspects or pipeline._incremental.draft or still_there()) and time.time() < until:
+            time.sleep(0.05)
+        self.assertEqual((len(pipeline._weak_transcript_filter._suspects), pipeline._incremental.draft, still_there()), (0, "", None))
+        pipeline.stop()
+        self.assertNotIn("wave", vars(sys.modules[SpeechPipeline.__module__]))
 
     def test_language_switch_resets_pending_and_queue(self):
         recognizer = FakeRecognizer("push")
@@ -139,7 +154,6 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
         config = AppConfig(
             audio=AudioConfig(latency_mode="balanced"),
             whisper=WhisperConfig(language="zh"),
-            debug=DebugConfig(),
         )
         pipeline, stats, seen = self._pipeline(recognizer, config=config)
         segment = _segment(
@@ -619,7 +633,6 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
         config = AppConfig(
             audio=AudioConfig(latency_mode="balanced"),
             whisper=WhisperConfig(language="en"),
-            debug=DebugConfig(),
         )
         pipeline, stats, seen = self._pipeline(recognizer, config=config)
         segment = _segment(
@@ -645,7 +658,7 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
 
     def _heard(self, language, text, no_speech_prob=0.01, voice=0.48, avg_logprob=-0.1):
         """What a source set to `language` shows for one piece of clear sound."""
-        config = AppConfig(audio=AudioConfig(latency_mode="fast"), debug=DebugConfig(),
+        config = AppConfig(audio=AudioConfig(latency_mode="fast"),
                            whisper=WhisperConfig(language=language, source_language=language),
                            translation=TranslationConfig(source_lang=language, target_lang="de" if language == "en" else "en"))
         pipeline, _, seen = self._pipeline(FakeRecognizer(result=TranscriptionResult(

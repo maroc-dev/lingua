@@ -81,14 +81,12 @@ class LatencyModePolicyTest(unittest.TestCase):
     def test_english_direction_uses_multilingual_realtime_wait_without_pure_english_mode(self):
         from voxgo.asr.pipeline import SpeechPipeline
         from voxgo.asr.whisper_engine import WhisperConfig
-        from voxgo.config.schema import DebugConfig
         from voxgo.runtime.events import EventBus
 
         config = AppConfig(
             audio=AudioConfig(latency_mode=LATENCY_MODE_FAST),
             whisper=WhisperConfig(language="auto"),
             translation=TranslationConfig(source_lang="en", target_lang="zh"),
-            debug=DebugConfig(),
         )
         pipeline = SpeechPipeline(
             lambda: config,
@@ -113,14 +111,12 @@ class LatencyModePolicyTest(unittest.TestCase):
     def test_pure_english_environment_shortens_pending_wait_without_changing_acceptance(self):
         from voxgo.asr.pipeline import SpeechPipeline
         from voxgo.asr.whisper_engine import WhisperConfig
-        from voxgo.config.schema import DebugConfig
         from voxgo.runtime.events import EventBus
 
         config = AppConfig(
             audio=AudioConfig(latency_mode=LATENCY_MODE_FAST),
             whisper=WhisperConfig(language="en", pure_english_environment=True),
             translation=TranslationConfig(source_lang="en", target_lang="zh"),
-            debug=DebugConfig(),
         )
         pipeline = SpeechPipeline(
             lambda: config,

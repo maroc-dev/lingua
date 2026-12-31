@@ -108,7 +108,6 @@ class SpeechWorkItem:
     candidate_reason: str = ""
     low_confidence: bool = False
     short_segment: bool = False
-    dumped_low_confidence: bool = False
     source_lang: str = ""
     target_lang: str = ""
     whisper_language: str = ""

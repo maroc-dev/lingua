@@ -20,6 +20,9 @@ KEPT = 4  # of the pause, for a next sentence that starts at once. More could ho
 FLUSH = np.zeros(RATE * 6 // 10, np.float32)  # one step of the model, so the last word comes out
 SILENT = 1.5  # seconds without a word that end a sentence when music hides the pause
 STALE = 20  # seconds without any word after which the model gets a fresh stream
+RENEW = 120  # seconds of speech without a pause after which the next stream begins, or each step would cost more
+WARM, LATEST = 5, 30  # seconds the next stream listens along: it writes the first words worse, and must agree by then
+SAME = 8  # characters both streams must have heard at the same moment before the next one takes over
 LONGEST = {"zh": 35, "ja": 40, "ko": 50}  # characters of a sentence that fill about two lines, others 90
 WORD = re.compile(r"\w\w")  # after "J. K." the name can still come
 COMMA = re.compile(r"[,;:，、；：](?!\d)")
@@ -125,19 +128,29 @@ class Listener:
         """Drops everything heard so far."""
         self._rest = np.zeros(0, np.float32)
         self._recent = deque(maxlen=BEFORE)  # (sound, arrival)
+        self._arrived = 0.0  # of the newest sound
         self._peak = 0.0  # how loud it was lately
         self._voices = deque([False] * PAUSE, maxlen=PAUSE)
-        self._stream = None
+        self._drop()
+
+    def _drop(self):
+        self._stream = self._next = self._line = None  # _line is the sentence going on, _next see _renew
+        self._since = self._seen = 0  # the second at which the stream began, and how many of its pieces were taken
+        self._text, self._times = "", []  # what is not in a finished sentence, and when each character was said
+        self._last = deque(maxlen=SAME)  # (character, second) of the newest ones
 
     def hear(self, sound, arrived):
         """Any amount of new sound as float32 at 16 kHz, and the time.monotonic() at which its end arrived."""
+        self._arrived = arrived
         self._rest = np.concatenate([self._rest, sound])
         while len(self._rest) >= BLOCK:
             block, self._rest = self._rest[:BLOCK], self._rest[BLOCK:]
             self._block(block, arrived - len(self._rest) / RATE)
 
-    def pause(self):
-        """No more sound comes for now."""
+    def pause(self, sound=np.zeros(0, np.float32)):
+        """No more sound comes for now, this was the last. The model only writes the last word once silence follows."""
+        silence = np.zeros(BLOCK * (PAUSE + 1), np.float32)
+        self.hear(np.concatenate([sound, silence]), self._arrived + (len(sound) + len(silence)) / RATE)
         self._finish()
         self.forget()
 
@@ -157,15 +170,14 @@ class Listener:
         if not any(self._voices):
             self._finish()
             self._recent = deque(list(self._recent)[-KEPT:], maxlen=BEFORE)
-        elif self._length - self._heard > (SILENT if self._text else STALE):
+        elif self._length - self._heard > (SILENT if self._heard else STALE):
             self._finish(flush=False)  # nothing was said in the second that the next stream hears again
             self._begin()
 
     def _begin(self):
-        self._stream, self._text, self._times = self._speech.stream(self._language), "", []
-        self._length = self._heard = 0.0  # seconds in the stream, and of its last word
-        self._clock = deque(maxlen=1200)  # (second in the stream, arrival) of the last two minutes
-        self._done, self._line = 0, None  # characters in finished sentences, and the one going on
+        self._stream = self._speech.stream(self._language)
+        self._length = self._heard = 0.0  # seconds since the last pause, and of the last word
+        self._clock = deque(maxlen=1200)  # (second, arrival) of the last two minutes
         missing = BEFORE - len(self._recent)
         if missing:
             self._feed(np.zeros(BLOCK * missing, np.float32), self._recent[0][1] - 0.1)
@@ -176,38 +188,60 @@ class Listener:
         self._length += len(sound) / RATE
         self._clock.append((self._length, arrived))
         self._take(self._speech.hear(self._stream, sound))
+        if self._length - self._since > RENEW:
+            self._renew(sound)
+
+    def _renew(self, sound):
+        """A second stream hears the same sound, until its text holds the newest characters of the first one. What
+        comes after them is new, so no word gets lost or comes twice."""
+        if not self._next:
+            self._next = self._speech.stream(self._language), self._length - len(sound) / RATE
+        stream, since = self._next
+        heard = self._speech.hear(stream, sound)
+        if not heard or self._length - since < WARM or len(self._last) < SAME:
+            return
+        last, second = "".join(char for char, _ in self._last), self._last[-1][1]
+        text, late = "", self._length - since > LATEST
+        for number, (piece, at) in enumerate(heard, 1):
+            text += piece
+            if text.endswith(last) and abs(since + at - second) < 0.3 or late and number == len(heard):
+                self._stream, self._since, self._seen, self._next = stream, since, number, None
+                self._take(heard)
+                return
 
     def _finish(self, flush=True):
         if self._stream:
             if flush:
                 self._take(self._speech.hear(self._stream, FLUSH))
             self._cut(over=True)
-            self._show(self._text[self._done:], True)
-            self._stream = None
+            self._show(self._text, True)
+            self._drop()
 
     def _take(self, heard):
-        if not heard:
+        """heard: everything the stream has written, of which only the end is new."""
+        new, self._seen = (heard or [])[self._seen:], len(heard or ()) or self._seen
+        new = [(char, self._since + second) for piece, second in new for char in piece]
+        self._last.extend(new)
+        new = [(char, second) for char, second in new if own_script(char, self._language)]
+        if not new:
             return
-        heard = [(own_script(piece, self._language), second) for piece, second in heard]
-        text = "".join(piece for piece, _ in heard)
-        if text == self._text:
-            return
-        self._text, self._heard = text, heard[-1][1]
-        self._times = [second for piece, second in heard for _ in piece]
+        self._heard = new[-1][1]
+        self._text += "".join(char for char, _ in new)
+        self._times += [second for _, second in new]
         self._cut()
         # "Go. N" is not cut before the next word is whole, but that word never shows in this sentence.
-        self._show((sentences(text[self._done:], self._language) or [""])[0], False)
+        self._show((sentences(self._text, self._language) or [""])[0], False)
 
     def _cut(self, over=False):
-        while end := cut(self._text[self._done:], self._language, self._times[self._done:], over):
-            self._show(self._text[self._done:self._done + end], True)
-            self._done += end
+        while end := cut(self._text, self._language, self._times, over):
+            self._show(self._text[:end], True)
+            self._text, self._times = self._text[end:], self._times[end:]
 
     def _show(self, text, final):
         said = text.strip()
         if not SAID.search(said):
             return
-        start = text.index(said) + self._done
+        start = text.index(said)
         line = self._line
         if not line or said != line.text or final:
             new = Line(line.number if line else next(self._numbers), said,

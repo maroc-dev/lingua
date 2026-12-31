@@ -57,10 +57,10 @@ def test_a_line_leaves_after_five_minutes_and_not_before(qt, clock):
     store, source, removed = history.History(), settings.Source("Game"), []
     store.removed.connect(lambda: removed.append(len(store.lines)))
     assert not store._timer.isActive()
-    said(store, source, 1)
+    said(store, source, 1, delay=0)
     assert store._timer.isActive() and store._timer.isSingleShot() and store._timer.interval() == 300_000
     clock[0] += 60
-    said(store, source, 2)
+    said(store, source, 2, delay=0)
     assert store._timer.interval() == 240_000  # for the oldest line
     clock[0] = 1299.9
     store._timer.timeout.emit()
@@ -71,7 +71,7 @@ def test_a_line_leaves_after_five_minutes_and_not_before(qt, clock):
     clock[0] = 1360
     store._timer.timeout.emit()
     assert not store.lines and not store._timer.isActive()
-    said(store, source, 3)
+    said(store, source, 3, delay=0)
     store.clear()
     assert not store.lines and not store._timer.isActive()
 
@@ -79,9 +79,22 @@ def test_a_line_leaves_after_five_minutes_and_not_before(qt, clock):
 def test_lines_leave_by_themselves(qt, monkeypatch):
     monkeypatch.setattr(history, "KEPT", 0.1)
     store = history.History()
-    said(store, settings.Source("Game"), 1)
-    said(store, settings.Source("Game"), 2)
+    said(store, settings.Source("Game"), 1, delay=0)
+    said(store, settings.Source("Game"), 2, delay=0)
     assert len(store.lines) == 2 and until(lambda: not store.lines)
+
+
+def test_a_late_translation_leaves_five_minutes_after_the_speech_too(qt, clock):
+    store, source = history.History(), settings.Source("Game")
+    said(store, source, 1, delay=40)
+    said(store, source, 2, delay=0)
+    said(store, source, 3, delay=10)  # of another source
+    clock[0] += 260
+    store._timer.timeout.emit()
+    assert [line.original for line in store.lines] == ["Line 2", "Line 3"]
+    clock[0] += 40
+    store._timer.timeout.emit()
+    assert not store.lines
 
 
 def test_a_line_knows_its_program_and_never_shows_its_words_in_a_log(qt):
@@ -94,14 +107,14 @@ def test_a_line_knows_its_program_and_never_shows_its_words_in_a_log(qt):
 
 def test_nothing_is_written_while_subtitles_come_in(qt, data):
     chosen = settings.Settings(sources=[settings.Source("Game")])
-    store = history.History(chosen)
+    store = history.History()
     window, page = page_for(fake_app(store, chosen))
     window.show()
     for number in range(20):
         said(store, chosen.sources[0], number)
     page._update()
     window.close()
-    store.close()
+    store.clear()
     assert not list(data.iterdir())
 
 
@@ -164,7 +177,7 @@ def page_for(app):
 def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):
     chosen = settings.Settings(sources=[settings.Source("Discord", learn="ja"), settings.Source("Game", learn="ko")])
     discord, game = chosen.sources
-    store = history.History(chosen)
+    store = history.History()
     for number in range(MANY):
         said(store, discord if number % 150 < 75 else game, number, speaker=Speaker("1", "Alex") if number else None)
     app = fake_app(store, chosen)
@@ -199,12 +212,12 @@ def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):
     assert not store.lines and not page.drawn and not page.clear.isEnabled()
     assert page.lines.document().isEmpty() and not page.empty.isHidden()
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_each_line_can_be_read_aloud(qt):
     chosen = settings.Settings(sources=[settings.Source("Game", learn="ja"), settings.Source("Film", learn="zh")])
-    store = history.History(chosen)
+    store = history.History()
     for source in chosen.sources:
         said(store, source, 1)
     app = fake_app(store, chosen)
@@ -219,12 +232,12 @@ def test_each_line_can_be_read_aloud(qt):
     page.opened()
     assert page.spoken == {"ja": True, "zh": True}
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_copy_is_quiet_until_the_mouse_or_the_keyboard_is_on_its_line(qt):
     chosen = settings.Settings(sources=[settings.Source("Game", learn="ja")])
-    store = history.History(chosen)
+    store = history.History()
     for number in range(2):
         said(store, chosen.sources[0], number)
     window, page = page_for(fake_app(store, chosen))
@@ -246,7 +259,7 @@ def test_copy_is_quiet_until_the_mouse_or_the_keyboard_is_on_its_line(qt):
     qt.processEvents()
     assert not page.lines.hasFocus() or lit() == {"0"}
     window.close()
-    store.close()
+    store.clear()
 
 
 def fragments(block):
@@ -259,14 +272,14 @@ def fragments(block):
 def test_groups_break_when_the_name_changes(qt):
     """Finding 7: Change keeps the source id but makes it another app."""
     chosen = settings.Settings(sources=[settings.Source("Game")])
-    store, source = history.History(chosen), chosen.sources[0]
+    store, source = history.History(), chosen.sources[0]
     said(store, source, 1, name="Game")
     said(store, source, 2, name="WebChat")
     page = HistoryPage(fake_app(store, chosen))
     page.render()
     headers = [block.text().split("  ")[0] for block in blocks(page) if block.userState() == -1]
     assert headers == ["WebChat", "Game"]
-    store.close()
+    store.clear()
 
 
 def blocks(page):
@@ -290,7 +303,7 @@ def test_new_lines_are_small_edits_that_keep_the_selection(qt, monkeypatch):
     chosen = settings.Settings(sources=[settings.Source(f"App {code}", learn=code) for code in ("ja", "ko", "zh", "es")])
     clock = count()  # the one of Windows stands still for 16 ms, and all these lines would leave together
     monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: next(clock) / 1000))
-    store = history.History(chosen)
+    store = history.History()
     long_history(store, chosen.sources, MANY)
     window, page = page_for(fake_app(store, chosen))
     started = time.perf_counter()
@@ -315,13 +328,13 @@ def test_new_lines_are_small_edits_that_keep_the_selection(qt, monkeypatch):
     page.render()
     assert edited == page.lines.document().toPlainText() and len(page._order) == MANY
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_a_burst_of_lines_waits_only_once(qt):
     """Finding 8: a timer that starts again with every line would show nothing during a burst."""
     chosen = settings.Settings(sources=[settings.Source("Game")])
-    store = history.History(chosen)
+    store = history.History()
     window, page = page_for(fake_app(store, chosen))
     window.show()
     said(store, chosen.sources[0], 1)
@@ -329,13 +342,13 @@ def test_a_burst_of_lines_waits_only_once(qt):
     said(store, chosen.sources[0], 2)
     assert 0 <= page._soon.remainingTime() < 200
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_words_after_an_emoji_and_after_a_line_break(qt):
     """Finding 9."""
     chosen = settings.Settings(sources=[settings.Source("Game", learn="ja")])
-    store, source = history.History(chosen), chosen.sources[0]
+    store, source = history.History(), chosen.sources[0]
     store.add("Game", source, Subtitle(source.id, "one\ntwo", "🐉猫犬魚", 1.0, speaker=Speaker("1", "🐉")))
     app = fake_app(store, chosen)
     window, page = page_for(app)
@@ -350,13 +363,13 @@ def test_words_after_an_emoji_and_after_a_line_break(qt):
         QTest.keyClick(page.lines, Qt.Key_Return)
         assert app.shown[-1][:3] == expected
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_hidden_or_minimized_history_waits_and_catches_up(qt):
     """Finding 10."""
     chosen = settings.Settings(sources=[settings.Source("Game")])
-    store, source = history.History(chosen), chosen.sources[0]
+    store, source = history.History(), chosen.sources[0]
     window, page = page_for(fake_app(store, chosen))
     window.show()
     said(store, source, 1)
@@ -372,16 +385,16 @@ def test_hidden_or_minimized_history_waits_and_catches_up(qt):
     qt.processEvents()
     assert "Line 2" in page.lines.document().toPlainText()
     window.close()
-    store.close()
+    store.clear()
 
 
 def test_expired_lines_leave_the_page_and_the_reader_stays(qt, clock):
     chosen = settings.Settings(sources=[settings.Source("Game", learn="ja")])
-    store, source = history.History(chosen), chosen.sources[0]
+    store, source = history.History(), chosen.sources[0]
     window, page = page_for(fake_app(store, chosen))
     window.show()
     for number in range(60):
-        said(store, source, number)
+        said(store, source, number, delay=0)
         clock[0] += 1
     page._update()
     qt.processEvents()
@@ -419,7 +432,7 @@ def test_expired_lines_leave_the_page_and_the_reader_stays(qt, clock):
 
 def test_a_new_language_gets_its_loudspeaker_at_once(qt):
     chosen = settings.Settings(sources=[settings.Source("Game", learn="ja"), settings.Source("Film", learn="zh")])
-    store = history.History(chosen)
+    store = history.History()
     app, asked = fake_app(store, chosen), []
     app.voices.available = lambda language: asked.append(language) or language == "ja"
     window, page = page_for(app)
@@ -440,7 +453,7 @@ def session(started):
 @pytest.mark.parametrize("colors", ["dark", "light"])
 def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     chosen = settings.Settings(speech_model="small", sources=[settings.Source("Discord"), settings.Source("Game")])
-    store = history.History(chosen)
+    store = history.History()
     for delay in (1.0, 5.0, 4.0):
         said(store, chosen.sources[0], 0, delay)
     app = fake_app(store, chosen, colors)
@@ -455,13 +468,13 @@ def test_performance_counts_only_while_visible_and_says_when_slow(qt, colors):
     assert "fewer sources" in page.hint.text() and "gear of the source on the Dashboard, then Change" in page.hint.text()
     page.hide()
     assert not page._timer.isActive()
-    store.close()
+    store.clear()
 
 
 def test_performance_follows_a_changed_source(qt, monkeypatch):
     """Findings 7 and 12: a new session starts afresh, its card shows the new name, and no hint names missing choices."""
     chosen = settings.Settings(speech_model="live", sources=[settings.Source("Game")])
-    store, source = history.History(chosen), chosen.sources[0]
+    store, source = history.History(), chosen.sources[0]
     said(store, source, 1, 4.0)
     time.sleep(0.05)  # the Windows clock moves in steps of about 16 ms
     app = fake_app(store, chosen)
@@ -484,4 +497,4 @@ def test_performance_follows_a_changed_source(qt, monkeypatch):
     page.show_numbers()
     page.show_numbers()  # twice in one step of the Windows clock
     page.hide()
-    store.close()
+    store.clear()

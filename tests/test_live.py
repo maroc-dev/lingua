@@ -25,8 +25,9 @@ def qt():
 class Speech:
     """A model that knows by the loudness of a block which word it is, so a lost or repeated word shows."""
 
-    def __init__(self, words):
+    def __init__(self, words, after=0):
         self.words, self.streams, self.sounds = words, 0, 0
+        self.after = after  # blocks that must follow a word before it is written
 
     def load(self):
         pass
@@ -44,7 +45,7 @@ class Speech:
         stream.steps, found, before = steps, [], 0
         for at in range(0, steps * 8960 // BLOCK):
             number = round(float(stream.sound[at * BLOCK + BLOCK // 2]) * 50)
-            if number not in (before, 0, 45):
+            if number not in (before, 0, 45) and at < steps * 8960 // BLOCK - self.after:
                 found.append((self.words[number - 1], at / 10))
             before = number
         return found
@@ -61,6 +62,49 @@ def talk(words, plan, language="en"):
             now += 0.1
             listener.hear(np.full(BLOCK, number / 50, np.float32), now)
     return speech, listener, lines
+
+
+@pytest.mark.parametrize("phase", range(6))
+def test_speech_without_a_pause_gets_new_streams_and_every_word_once(monkeypatch, phase):
+    monkeypatch.setattr(live, "RENEW", 20)
+    words = [f" Word{n}" + "." * (n % 8 == 0) for n in range(1, 41)]
+    plan = [(0, phase), *((n, 3) for _ in range(20) for n in range(1, 41)), (0, 10)]
+    kept = []
+    hear = live.Listener.hear
+    monkeypatch.setattr(live.Listener, "hear", lambda self, *sound: (hear(self, *sound), kept.append(
+        (len(self._text), len(self._times), self._seen))))
+    speech, listener, lines = talk(words, plan)
+    assert " ".join(finals(lines)) == "".join(words * 20).strip() and 8 <= speech.streams <= 13
+    assert [line.number for line in lines if line.final] == list(range(1, 101))
+    assert max(size for size, *_ in kept) < 100 and max(seen for *_, seen in kept) < 120  # 240 s have 800 words
+
+
+def test_streams_that_never_agree_are_still_replaced(monkeypatch):
+    monkeypatch.setattr(live, "RENEW", 20)
+    speech = Speech([])
+    speech.hear = lambda stream, sound: [(f" {stream.number}x{n}", n) for n in range(count(stream, sound))]
+    speech.stream = lambda language: SimpleNamespace(number=next(numbers), heard=0)
+    numbers = itertools.count()
+
+    def count(stream, sound):
+        stream.heard += len(sound)
+        return stream.heard // live.RATE
+    listener = live.Listener(speech, "en", itertools.count(1), lambda line: None)
+    listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: True)
+    for at in range(3000):
+        listener.hear(np.ones(BLOCK, np.float32), at / 10)
+    assert listener._seen < 60 and next(numbers) >= 5
+
+
+def test_the_last_word_is_whole_when_the_sound_just_stops():
+    speech, lines = Speech([" one", " two"], after=9), []
+    listener = live.Listener(speech, "en", itertools.count(1), lines.append)
+    listener._voice = SimpleNamespace(is_speech=lambda pcm, rate: any(pcm))
+    for at, number in enumerate([1] * 4 + [2] * 3):
+        listener.hear(np.full(BLOCK, number / 50, np.float32), at / 10)
+    listener.pause(np.full(BLOCK // 2, 2 / 50, np.float32))
+    assert finals(lines) == ["one two"]
+    assert (listener._text, listener._times, listener._line, len(listener._last), len(listener._recent)) == ("", [], None, 0, 0)
 
 
 def finals(lines):
@@ -180,6 +224,7 @@ class Capture(SystemAudioCapture):
 
     def __init__(self, config):
         super().__init__(config)
+        self._running = True
         Capture.made = self
 
     def start(self):
@@ -259,7 +304,10 @@ def test_nothing_from_before_a_pause_shows_after_it(running):
     time.sleep(0.2)
     running.qt.processEvents()
     assert not running.shown
+    before = Capture.made
+    assert not before._running
     running.engine.pause(running.source.id, False)
+    wait(running.qt, lambda: Capture.made is not before)
     for number, blocks in ((4, 3), (5, 3), (0, 10)):
         Capture.made.play(number, blocks)
     wait(running.qt, lambda: running.shown and running.shown[-1].final)
@@ -271,6 +319,85 @@ def test_an_app_that_sends_no_silence_still_ends_its_sentence(running):
         Capture.made.play(number, 3)
     wait(running.qt, lambda: running.shown and running.shown[-1].final)
     assert running.shown[-1].original == "one two"
+
+
+def test_what_is_said_while_paused_never_shows_also_not_when_the_model_was_busy(running):
+    speech, busy, go = running.engine.recognizer, threading.Event(), threading.Event()
+    hear = speech.hear
+    speech.hear = lambda *sound: (busy.set(), go.wait(10), hear(*sound))[-1]
+    Capture.made.play(1, 4)
+    assert busy.wait(5)
+    before = Capture.made
+    running.engine.pause(running.source.id, True)
+    before.play(2, 6)
+    running.engine.pause(running.source.id, False)
+    before.play(3, 6)
+    go.set()
+    wait(running.qt, lambda: Capture.made is not before and not before._running)
+    for number, blocks in ((4, 3), (0, 10)):
+        Capture.made.play(number, blocks)
+    wait(running.qt, lambda: running.shown and running.shown[-1].final)
+    assert {item.original for item in running.shown} == {"four"}
+
+
+def test_a_paused_source_does_nothing_at_all(running):
+    states = []
+    running.engine.status.connect(lambda *status: states.append(status[1]))
+    running.engine.pause(running.source.id, True)
+    made = Capture.made
+    wait(running.qt, lambda: not made._running and running.session._listener is None)
+    assert not running.session._thread.is_alive() and states == ["paused"]
+    time.sleep(0.2)
+    began = running.session.started
+    running.engine.pause(running.source.id, False)
+    wait(running.qt, lambda: states[-1] == "listening")
+    session = running.engine.sessions[running.source.id]
+    assert Capture.made is not made and session is not running.session and session.started == began
+    assert states == ["paused", "starting", "listening"]
+
+
+def test_nothing_from_before_a_pause_comes_after_it_with_either_model(qt):
+    for kind in (engine.Session, engine.WhisperSession):
+        lingua, shown, busy, go = engine.Engine("live"), [], threading.Event(), threading.Event()
+        lingua.translator = SimpleNamespace(translate=lambda text, *_: busy.set() or go.wait(5) and text)
+        lingua.subtitle.connect(shown.append)
+        session = kind(settings.Source("a"), lingua)
+        lingua.sessions[session.source.id] = session
+        lingua.queue_translation(session, "before", time.monotonic())
+        lingua.queue_translation(session, "waiting", time.monotonic())
+        assert busy.wait(5)
+        lingua.pause(session.source.id, True)
+        lingua.begin = lambda source, started: lingua.sessions.update({source.id: after})
+        after = SimpleNamespace(source=session.source, paused=False, sentence=None)
+        lingua.pause(session.source.id, False)
+        go.set()
+        lingua.queue_translation(after, "after", time.monotonic())
+        wait(qt, lambda: shown)
+        assert [item.original for item in shown] == ["after"]
+
+
+def test_a_source_stopped_while_it_loads_translates_nothing_and_quit_does_not_wait(qt):
+    lingua, loading, go, asked = engine.Engine("live"), threading.Event(), threading.Event(), []
+    lingua.recognizer = SimpleNamespace(load=lambda: loading.set() or go.wait(10))
+    lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text))
+    source = settings.Source("Game")
+    lingua.start(source)
+    assert loading.wait(5)
+    thread, began = lingua.sessions[source.id]._thread, time.monotonic()
+    lingua.close()
+    assert time.monotonic() - began < 2
+    go.set()
+    thread.join(5)
+    assert not asked and not thread.is_alive()
+
+
+def test_an_app_that_started_lingua_says_so_without_an_error_in_the_log(running, monkeypatch):
+    logged, states = [], []
+    monkeypatch.setattr(engine.logger, "exception", lambda *text: logged.append(text))
+    running.engine.status.connect(lambda *status: states.append(status[1:]))
+    Capture.made._capture_fault = engine.OwnVoice("Choose another app.")
+    wait(running.qt, lambda: ("failed", "Choose another app.") in states)
+    assert not logged
 
 
 def test_a_closed_app_keeps_its_last_words_and_a_stopped_source_shows_nothing(running):
@@ -301,12 +428,130 @@ def job(source, number, text, final=False, ended=None):
     return live.Line(number, text, now, now if ended is None else ended, final)
 
 
+def add(lingua, name):
+    session = SimpleNamespace(source=settings.Source(name), paused=False, sentence=None, stop=lambda: None)
+    lingua.sessions[session.source.id] = session
+    return session
+
+
+def test_words_of_the_next_person_never_stand_under_the_name_of_the_first(qt):
+    lingua, shown, half = engine.Engine("live"), [], threading.Event()
+    held = threading.Event()
+    lingua.translator = SimpleNamespace(
+        translate=lambda text, *_: (half.set(), held.wait(5)) and text.upper() if "bridge" in text else text.upper())
+    lingua.subtitle.connect(shown.append)
+    session, now = add(lingua, "a"), time.monotonic()
+    names = {now: None, now - 3: "Alice", now - 1: "Bob"}
+    lingua.who = lambda source, start, end: names[end]
+
+    def say(number, text, ended, final=False):
+        lingua.hear(session, live.Line(number, text, now - 5, ended, final))
+    say(1, "I go back to base, you must take the bridge and", now)
+    assert half.wait(5)
+    say(1, "I go back to base,", now - 3, True)  # while the translation of both is still on its way
+    say(2, "you must take the bridge and", now - 1)
+    held.set()
+    wait(qt, lambda: any(item.final for item in shown))
+    say(3, "one two three four, five six seven eight", now)
+    wait(qt, lambda: shown[-1].line == 3 and shown[-1].translated)
+    say(3, "one two three four,", now - 3, True)  # and after it was shown
+    wait(qt, lambda: shown[-1].line == 3 and shown[-1].final)
+    for item in shown:
+        if item.speaker == "Alice":
+            assert item.original.upper().startswith(item.translated), item
+    assert shown[-1].translated == "ONE TWO THREE FOUR,"
+
+
+def test_a_finished_sentence_is_finished_once(qt):
+    lingua, shown = engine.Engine("live"), []
+    older, free, asked = threading.Event(), threading.Event(), threading.Event()
+
+    def translate(text, *_):
+        if text == "Older.":
+            older.set()
+            free.wait(5)
+        elif text.endswith("today."):
+            asked.set()
+        return text.upper()
+
+    def read(source, original, translated):
+        if original.endswith("today.") and not translated:
+            free.set()  # the translator takes the job that waits while the final words are still being shown
+            asked.wait(5)
+        return {}
+    lingua.translator, lingua._read = SimpleNamespace(translate=translate), read
+    lingua.subtitle.connect(shown.append)
+    session = add(lingua, "a")
+    lingua.hear(session, job(session, 1, "Older.", True))
+    assert older.wait(5)
+    lingua.hear(session, job(session, 2, "We are going home"))
+    lingua.hear(session, job(session, 2, "We are going home today.", True))
+    assert session.sentence is None
+    lingua.hear(session, job(session, 3, "Later.", True))
+    wait(qt, lambda: any(item.final and item.line == 3 for item in shown))
+    assert [item.line for item in shown if item.final] == [1, 2, 3]
+    gc.collect()
+    assert not [item for item in gc.get_objects() if type(item) is engine.Sentence]  # nothing said stays behind
+
+
+def test_a_late_translation_is_still_of_the_whole_sentence_and_comes_before_previews(qt):
+    lingua, asked, shown = engine.Engine("live"), [], []
+    busy, go = threading.Event(), threading.Event()
+    lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text) or busy.set() or go.wait(10) and text)
+    lingua.subtitle.connect(shown.append)
+    a, b, c = add(lingua, "a"), add(lingua, "b"), add(lingua, "c")
+    late = time.monotonic() - 11
+    lingua.hear(a, job(a, 1, "x", True))
+    assert busy.wait(5)
+    lingua.hear(b, job(b, 2, "a preview of four words"))
+    lingua.hear(c, job(c, 3, "a preview that is too late", ended=late))
+    lingua.hear(a, job(a, 4, "safe only for pedestrians", True, late))
+    lingua.hear(a, job(a, 5, "hopeless", True, time.monotonic() - 100))
+    go.set()
+    wait(qt, lambda: shown[-1].line == 2 and shown[-1].translated)
+    assert asked == ["x", "safe only for pedestrians", "a preview of four"]
+    last = next(item for item in shown if item.line == 4 and item.final)
+    assert last.translated == "safe only for pedestrians" and last.delay > engine.STALE_SECONDS
+
+
+def test_a_status_from_before_never_reaches_a_stopped_or_new_source(qt):
+    lingua, states = engine.Engine("live"), []
+    lingua.status.connect(lambda *status: states.append(status[1]))
+    old = engine.Session(settings.Source("a"), lingua)
+    lingua.sessions[old.source.id] = old
+    worker = threading.Thread(target=lambda: old._status(engine.LISTENING))
+    worker.start()
+    worker.join()
+    lingua.stop(old.source.id)
+    qt.processEvents()
+    assert states == ["stopped"]
+    busy, go = threading.Event(), threading.Event()
+
+    def translate(text, *_):
+        if text != "old":
+            return text
+        busy.set()
+        go.wait(5)
+        raise RuntimeError("old")
+    lingua.translator, shown = SimpleNamespace(translate=translate), []
+    lingua.subtitle.connect(shown.append)
+    before = SimpleNamespace(source=old.source, paused=False, sentence=None)
+    lingua.sessions[old.source.id] = before
+    lingua.queue_translation(before, "old", time.monotonic())
+    assert busy.wait(5)
+    after = SimpleNamespace(source=old.source, paused=False, sentence=None)
+    lingua.sessions[old.source.id] = after
+    go.set()
+    lingua.queue_translation(after, "new", time.monotonic())
+    wait(qt, lambda: shown)
+    assert states == ["stopped"]
+
+
 def test_a_cut_does_not_count_words_as_late_that_were_there_already(qt):
     lingua, shown = engine.Engine("live"), []
     lingua.translator = SimpleNamespace(translate=lambda text, *_: text)
     lingua.subtitle.connect(shown.append)
-    session = SimpleNamespace(source=settings.Source("a"), paused=False, sentence=None)
-    lingua.sessions[session.source.id] = session
+    session = add(lingua, "a")
     lingua.hear(session, job(session, 1, "first part, second"))
     lingua.hear(session, job(session, 1, "first part,", True, time.monotonic() - 4))
     wait(qt, lambda: shown and shown[-1].final)
@@ -318,9 +563,7 @@ def test_only_the_newest_words_are_translated_and_sources_take_turns(qt, monkeyp
     busy, go = threading.Event(), threading.Event()
     lingua.translator = SimpleNamespace(translate=lambda text, *_: asked.append(text) or busy.set() or go.wait(10) and text)
     lingua.subtitle.connect(shown.append)
-    sessions = [SimpleNamespace(source=settings.Source(name), paused=False, sentence=None) for name in "ab"]
-    lingua.sessions = {session.source.id: session for session in sessions}
-    a, b = sessions
+    a, b = add(lingua, "a"), add(lingua, "b")
     lingua.hear(a, job(a, 1, "a1 a2 a3 a4"))
     assert busy.wait(5)
     for text in ("a1 a2 a3 a4 a5 a6 a7", "a1 a2 a3 a4 a5 a6 a7 a8"):
@@ -328,8 +571,6 @@ def test_only_the_newest_words_are_translated_and_sources_take_turns(qt, monkeyp
     lingua.hear(a, job(a, 1, "a1 a2 a3 a4 a5 a6 a7 a8 a9", True))
     lingua.hear(a, job(a, 2, "next one here", True))
     lingua.hear(b, job(b, 3, "b1", True))
-    lingua.hear(b, job(b, 4, "late", True, time.monotonic() - 60))
     go.set()
-    wait(qt, lambda: sum(item.final for item in shown) == 4)
+    wait(qt, lambda: sum(item.final for item in shown) == 3)
     assert asked == ["a1 a2 a3", "a1 a2 a3 a4 a5 a6 a7 a8 a9", "b1", "next one here"]
-    assert [item.original for item in shown if item.final][-1] in ("late", "next one here")

@@ -76,6 +76,7 @@ class Profile:
 class Settings:
     ready: bool = False  # first-run setup finished
     speech_model: str = "live"
+    live_lines: bool = False  # the live model has raised Look.lines once
     theme: str = "dark"
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"

@@ -2,10 +2,8 @@ import queue
 import re
 import threading
 import time
-import wave
 from collections import deque
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Optional
 
 from loguru import logger
@@ -64,10 +62,6 @@ class CandidateDecision:
     reason: str = ""
     low_confidence: bool = False
     short_segment: bool = False
-
-    @property
-    def should_dump_low_confidence(self) -> bool:
-        return self.low_confidence or self.short_segment
 
 
 @dataclass(frozen=True)
@@ -251,7 +245,7 @@ class WeakCandidateTranscriptFilter:
 
     def drop_reason(self, work_item: SpeechWorkItem, result, now: float = None) -> str:
         now = now or time.time()
-        self._prune(now)
+        self.prune(now)
         text = (getattr(result, "text", "") or "").strip()
         compact = normalize_transcript_for_repeat(text)
         if not compact:
@@ -352,61 +346,10 @@ class WeakCandidateTranscriptFilter:
     def _recent_suspect_count(self, compact: str, now: float) -> int:
         return sum(1 for created_at, text in self._suspects if text == compact and now - created_at <= self.ttl_seconds)
 
-    def _prune(self, now: float):
+    def prune(self, now: float):
         self._suspects = deque(
             ((created_at, text) for created_at, text in self._suspects if now - created_at <= self.ttl_seconds),
             maxlen=32,
-        )
-
-
-class DebugAudioDumper:
-    def __init__(self, config_getter):
-        self._config_getter = config_getter
-
-    def dump_if_enabled(self, segment: SpeechSegment, reason: str, flag_name: str) -> Optional[Path]:
-        config = self._config_getter()
-        debug = getattr(config, "debug", None)
-        if (
-            not debug
-            or not bool(getattr(debug, "enabled", False))
-            or not (
-                bool(getattr(debug, "save_failed_audio", False))
-                or bool(getattr(debug, flag_name, False))
-            )
-        ):
-            return None
-        return self.dump(segment, reason, getattr(debug, "diagnostics_audio_dir", "diagnostics/audio"))
-
-    def dump(self, segment: SpeechSegment, reason: str, directory: str = "diagnostics/audio") -> Optional[Path]:
-        try:
-            root = Path(directory or "diagnostics/audio")
-            if not root.is_absolute():
-                root = Path.cwd() / root
-            root.mkdir(parents=True, exist_ok=True)
-            path = root / self._filename(segment, reason)
-            with wave.open(str(path), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(max(1, int(getattr(segment, "sample_rate", 16000) or 16000)))
-                wf.writeframes(getattr(segment, "audio_data", b"") or b"")
-            logger.info("dumped debug wav: {}", path)
-            return path
-        except Exception as exc:
-            logger.warning("failed to dump debug wav for {}: {}", reason, exc)
-            return None
-
-    @staticmethod
-    def _filename(segment: SpeechSegment, reason: str) -> str:
-        timestamp = time.strftime("%Y%m%d-%H%M%S")
-        millis = int((time.time() % 1) * 1000)
-        safe_reason = _safe_filename(reason or "segment")
-        peak = _format_metric(getattr(segment, "peak_rms_dbfs", -120.0))
-        gate = _format_metric(getattr(segment, "energy_threshold_dbfs", -120.0))
-        voice = _format_metric(getattr(segment, "voice_duration_seconds", 0.0), scale=100)
-        total = _format_metric(getattr(segment, "duration_seconds", 0.0), scale=100)
-        return (
-            f"{timestamp}-{millis:03d}_{safe_reason}_peak{peak}_gate{gate}_"
-            f"voice_duration{voice}_total_duration{total}.wav"
         )
 
 
@@ -443,12 +386,10 @@ class SpeechPipeline:
         self._worker_thread = None
         self._model_preparation_requested = threading.Event()
         self._stop_requested = threading.Event()
-        self._recent_transcripts = deque(maxlen=12)
         self._weak_transcript_filter = WeakCandidateTranscriptFilter()
         self._candidate_policy = CandidatePolicy()
         self._pending_buffer = PendingSegmentBuffer(initial_policy.pending_timeout_seconds)
         self._busy_weak_buffer = BusyWeakCandidateBuffer(initial_policy.busy_weak_delay_seconds)
-        self._debug_audio = DebugAudioDumper(config_getter)
         self._recognition_busy = False
         self._incremental = IncrementalTranscript()
         self._last_transcription_finished_at = 0.0
@@ -467,14 +408,9 @@ class SpeechPipeline:
         if self._is_weak_work_item(item):
             self._diagnostic('increment', 'asr_weak_candidate_drops')
 
-    def remember_transcript(self, text: str):
-        with self._schedule_lock:
-            self._recent_transcripts.append((time.time(), text))
-
     def reset_for_language_switch(self, source_lang: str = "", target_lang: str = "", revision: int = 0):
         dropped = self.clear_pending_work("language_switch")
         with self._schedule_lock:
-            self._recent_transcripts.clear()
             self._weak_transcript_filter = WeakCandidateTranscriptFilter()
             self._last_transcription_finished_at = 0.0
             self._last_transcription_duration_seconds = 0.0
@@ -499,7 +435,6 @@ class SpeechPipeline:
 
         for queue_name, item in dropped:
             self._stats["dropped_speech"] = self._stats.get("dropped_speech", 0) + 1
-            self._debug_audio.dump_if_enabled(item.segment, f"{reason}_{queue_name}", "save_dropped_audio")
         if dropped:
             logger.info("speech pending work cleared: reason={}, dropped={}", reason, len(dropped))
         return len(dropped)
@@ -531,7 +466,6 @@ class SpeechPipeline:
                 segment.energy_threshold_dbfs,
                 segment.reason,
             )
-            self._debug_audio.dump_if_enabled(segment, decision.reason, "save_dropped_audio")
             return
 
         self._diagnostic(
@@ -551,13 +485,6 @@ class SpeechPipeline:
         self._apply_language_snapshot(work_item, config)
         self._refresh_trace_metadata(work_item, config, mode_policy)
         self._log_candidate(work_item)
-        if decision.should_dump_low_confidence:
-            dumped = self._debug_audio.dump_if_enabled(
-                segment,
-                _debug_reason(work_item, "low_confidence_candidate"),
-                "save_low_confidence_audio",
-            )
-            work_item.dumped_low_confidence = bool(dumped)
 
         self._flush_expired_pending(now)
         if self._pending_buffer.has_pending():
@@ -641,6 +568,7 @@ class SpeechPipeline:
 
     def _worker(self):
         apply_game_friendly_thread_priority("speech-worker")
+        worked = 0.0
         while True:
             if self._stop_requested.is_set():
                 return
@@ -648,10 +576,14 @@ class SpeechPipeline:
                 self._model_preparation_requested.clear()
                 self._prepare_recognizer()
                 continue
+            work_item = None  # nothing that was said stays here while this waits
             try:
                 work_item = self._queue.get(timeout=0.1)
             except queue.Empty:
+                self._weak_transcript_filter.prune(time.time())
                 with self._schedule_lock:
+                    if time.time() - worked > self._weak_transcript_filter.ttl_seconds:
+                        self._incremental.clear()
                     self._flush_expired_pending(time.time())
                     self._flush_busy_weak_buffer(time.time())
                 continue
@@ -665,6 +597,7 @@ class SpeechPipeline:
             finally:
                 self._recognition_busy = False
                 self._queue.task_done()
+                worked = time.time()
             with self._schedule_lock:
                 self._flush_busy_weak_buffer(time.time())
 
@@ -683,7 +616,6 @@ class SpeechPipeline:
                 self._stats['dropped_speech'] = self._stats.get('dropped_speech', 0) + 1
                 logger.info("stale speech work dropped before whisper: item_revision={}, current_revision={}, direction={}->{}",
                             item.language_revision, current_revision, item.source_lang, item.target_lang)
-                self._debug_audio.dump_if_enabled(segment, "stale_language_flow", "save_dropped_audio")
                 return
             mode_policy = self._effective_policy(config)
             if self._is_weak_work_item(item) and weak_expired(trace, mode_policy.weak_stale_drop_seconds):
@@ -703,7 +635,6 @@ class SpeechPipeline:
             if fatal_reason:
                 self._stats["filtered_speech"] += 1
                 logger.info("candidate dropped before whisper: {}", fatal_reason)
-                self._debug_audio.dump_if_enabled(segment, fatal_reason, "save_dropped_audio")
                 return
             weak_pre_drop_reason = self._weak_pre_whisper_drop_reason(item, mode_policy)
             if weak_pre_drop_reason:
@@ -719,7 +650,6 @@ class SpeechPipeline:
                     segment.energy_threshold_dbfs,
                     getattr(segment, "vad_confidence", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(segment, weak_pre_drop_reason, "save_dropped_audio")
                 return
             trace.dequeued_at = time.time()
             t0 = time.time()
@@ -774,7 +704,6 @@ class SpeechPipeline:
                     result.language or "unknown",
                     result.language_probability,
                 )
-                self._debug_audio.dump_if_enabled(segment, "stale_language_flow", "save_dropped_audio")
                 return
             if segment.partial:
                 # Neither a draft nor a rejected prefix consumes the weak
@@ -815,9 +744,6 @@ class SpeechPipeline:
                     segment.duration_seconds,
                     getattr(result, "compression_ratio", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(
-                    segment, "global_asr_runaway_repetition", "save_dropped_audio"
-                )
                 return
             if not text or not text.strip():
                 self._diagnostic('increment', 'asr_post_filter_drops')
@@ -832,7 +758,6 @@ class SpeechPipeline:
                     segment.peak_rms_dbfs,
                     segment.energy_threshold_dbfs,
                 )
-                self._debug_audio.dump_if_enabled(segment, "empty_asr", "save_empty_asr_audio")
                 return
             vad_drop_reason = self._vad_whisper_drop_reason(segment, result)
             if vad_drop_reason:
@@ -848,7 +773,6 @@ class SpeechPipeline:
                     getattr(result, "no_speech_prob", 0.0),
                     getattr(result, "compression_ratio", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(segment, vad_drop_reason, "save_dropped_audio")
                 return
             weak_drop_reason = self._weak_transcript_filter.drop_reason(item, result)
             if weak_drop_reason:
@@ -865,12 +789,10 @@ class SpeechPipeline:
                     getattr(result, "no_speech_prob", 0.0),
                     getattr(result, "compression_ratio", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(segment, weak_drop_reason, "save_dropped_audio")
                 return
             drop_reason = should_drop_transcription_result(
                 result,
                 expected_language=item.whisper_language,
-                recent_texts=self._recent_transcript_texts(),
                 config=config.whisper,
             )
             if drop_reason:
@@ -886,7 +808,6 @@ class SpeechPipeline:
                     getattr(result, "no_speech_prob", 0.0),
                     getattr(result, "compression_ratio", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(segment, drop_reason, "save_dropped_audio")
                 return
             forced_language_drop_reason = self._forced_language_drop_reason(item, result)
             if forced_language_drop_reason:
@@ -903,7 +824,6 @@ class SpeechPipeline:
                     getattr(result, "no_speech_prob", 0.0),
                     getattr(result, "compression_ratio", 0.0),
                 )
-                self._debug_audio.dump_if_enabled(segment, forced_language_drop_reason, "save_dropped_audio")
                 return
             logger.info(
                 "[recognition] chars={} (lang={}, prob={:.2f}, expected={}, direction={}->{}, revision={}, avg_logprob={:.2f}, no_speech={:.2f}, {:.1f}s)",
@@ -1084,11 +1004,6 @@ class SpeechPipeline:
                     raise
                 return transcribe(audio_data, sample_rate=sample_rate)
 
-    def _recent_transcript_texts(self, now: float = None) -> list:
-        now = now or time.time()
-        with self._schedule_lock:
-            return [text for created_at, text in self._recent_transcripts if now - created_at <= 8.0]
-
     def _effective_policy(self, config) -> RecognitionModePolicy:
         policy = RecognitionModePolicy.from_audio_config(config.audio)
         source_lang = str(getattr(getattr(config, "translation", None), "source_lang", "") or "").strip().lower()
@@ -1210,7 +1125,6 @@ class SpeechPipeline:
     def _discard_speech(self, item, reason):
         self._record_weak_drop(item)
         self._stats["dropped_speech"] = self._stats.get("dropped_speech", 0) + 1
-        self._debug_audio.dump_if_enabled(item.segment, reason, "save_dropped_audio")
 
     @staticmethod
     def _english_fast_item(item: SpeechWorkItem) -> bool:
@@ -1302,7 +1216,6 @@ class SpeechPipeline:
                         dropped.segment.voice_duration_seconds,
                         dropped.segment.duration_seconds,
                     )
-                    self._debug_audio.dump_if_enabled(dropped.segment, "queue_busy_weak_stale", "save_dropped_audio")
                 return
 
             # A busy worker can finish while this turn is already waiting.
@@ -1653,7 +1566,6 @@ def merge_speech_work_items(left: SpeechWorkItem, right: SpeechWorkItem, reason:
         candidate_reason=reason,
         low_confidence=left.low_confidence or right.low_confidence,
         short_segment=False,
-        dumped_low_confidence=left.dumped_low_confidence or right.dumped_low_confidence,
         source_lang=left.source_lang or getattr(left.trace, "source_lang", ""),
         target_lang=left.target_lang or getattr(left.trace, "target_lang", ""),
         whisper_language=left.whisper_language or getattr(left.trace, "whisper_language", ""),
@@ -1722,26 +1634,8 @@ def merge_speech_segments(left: SpeechSegment, right: SpeechSegment, reason: str
     )
 
 
-def _safe_filename(value: str) -> str:
-    cleaned = re.sub(r"[^0-9A-Za-z._-]+", "_", str(value or "segment"))
-    return cleaned.strip("._")[:80] or "segment"
-
-
-def _format_metric(value, scale: int = 10) -> str:
-    try:
-        return str(int(round(float(value) * scale)))
-    except Exception:
-        return "na"
-
-
 def _normalize_pipeline_language(value: str) -> str:
     return normalize_language_code(value)
-
-
-def _debug_reason(work_item: SpeechWorkItem, fallback: str) -> str:
-    labels = "_".join(work_item.candidate_labels or ())
-    reason = work_item.candidate_reason or fallback
-    return f"{labels}_{reason}" if labels else reason
 
 
 def _trace_whisper_model_size(whisper) -> str:

@@ -1,4 +1,5 @@
 """One session per audio source, all sharing one speech model and one translator."""
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -10,6 +11,9 @@ import soxr
 from loguru import logger
 from PyQt5.QtCore import QObject, pyqtSignal
 
+# Milliseconds. On Windows the threads of the translator would else go on calculating nothing for 0.2 s after each one.
+os.environ.setdefault("KMP_BLOCKTIME", "1")
+
 from lingua import models
 from lingua.live import RATE, Line, Listener, LiveSpeech, whole_words
 from lingua.translate import Translator
@@ -17,13 +21,13 @@ from voxgo.asr.language_profiles import effective_speech_config
 from voxgo.asr.pipeline import SpeechPipeline
 from voxgo.asr.whisper_engine import SpeechRecognizer, WhisperConfig
 from voxgo.audio.capture import AudioConfig, apply_audio_latency_preset, apply_english_realtime_latency_bias
-from voxgo.audio.process_loopback import ProcessAudioCapture, ProcessUnavailable
-from voxgo.config.models import DebugConfig
+from voxgo.audio.process_loopback import OwnVoice, ProcessAudioCapture, ProcessUnavailable
 from voxgo.config.schema import AppConfig
 from voxgo.runtime.events import EventBus, TranscriptReady
 from voxgo.translation.base import TranslationConfig
 
-STALE_SECONDS = 10  # a subtitle later than this no longer matches what is on screen
+STALE_SECONDS = 10  # a subtitle later than this no longer matches what is on screen, only the history still gets it
+FORGET_SECONDS = 60  # a finished sentence waits no longer for a busy translator, since nothing said is kept for long
 RETRY_SECONDS = 2
 
 STOPPED, STARTING, WAITING, LISTENING, PAUSED, FAILED = "stopped", "starting", "waiting", "listening", "paused", "failed"
@@ -76,12 +80,13 @@ def speech_config(source, speech_model="base"):
     whisper = WhisperConfig(model_size=speech_model, active_model_size=speech_model, beam_size=1,
                             language=source.listen, source_language=source.listen, model_dir=str(models.models_dir()))
     return effective_speech_config(AppConfig(
-        audio=audio, whisper=whisper, debug=DebugConfig(),
+        audio=audio, whisper=whisper,
         translation=TranslationConfig(provider="local", source_lang=source.listen, target_lang=source.learn)))
 
 
 class Session:
-    """Capture and recognition for one source. Runs until stop()."""
+    """Capture and recognition for one source, from start() to stop() or pause(). Resume makes a new one, so nothing
+    this one still has in its hands can come out later."""
 
     def __init__(self, source, engine):
         self.source, self._engine, self._speech = source, engine, engine.recognizer
@@ -106,21 +111,24 @@ class Session:
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=6)
-        self._speech = self._listener = None  # or this session would keep a model nobody uses any more
+        self._speech = self._listener = self.sentence = None  # or this session would keep a model nobody uses any more
 
     def pause(self, paused):
-        self.paused = paused
+        if paused:
+            self.paused = True
+            self._engine.end(self)
+        else:
+            self._engine.begin(self.source, self.started)
 
     def _status(self, state, message=""):
-        if self._stop.is_set():
-            return  # this source may already be running again in a newer session
-        self._engine.status.emit(self.source.id, PAUSED if self.paused and state == LISTENING else state, message)
+        self._engine.state.emit(self, state, message)
 
     def _run(self):
-        self._status(STARTING)
         try:
             # Load both models first, or the opening subtitles arrive seconds late.
             self._speech.load()
+            if self._stop.is_set():
+                return
             self._engine.translator.translate("Hello.", self.source.listen, self.source.learn, self.source.model)
         except Exception as exc:
             logger.exception("models failed to load")
@@ -132,6 +140,8 @@ class Session:
                 self._listen(capture)
             except ProcessUnavailable as exc:
                 self._status(WAITING, str(exc))
+            except OwnVoice as exc:
+                self._status(FAILED, str(exc))
             except Exception as exc:
                 logger.exception("capture failed for {}", self.source.name)
                 self._status(FAILED, str(exc))
@@ -143,33 +153,25 @@ class Session:
     def _listen(self, capture):
         capture.start()
         self._status(LISTENING)
-        listener, last = self._listener, time.monotonic()
+        listener, last = self._listener, 0
         listener.forget()
         to_model = soxr.ResampleStream(self.audio.sample_rate, RATE, 1, dtype="float32")
         while not self._stop.wait(0.05):
-            fault = capture.health_error()
-            if fault:
-                if not self.paused:
-                    listener.pause()
-                raise fault
-            if self.paused:
-                capture.clear_pending_audio()
-                listener.forget()
-                to_model.clear()
-                self.level = -120.0
-                continue
             blocks = capture.waiting_blocks()
+            fault = capture.health_error()  # after the blocks, because it throws away what is waiting
             for pcm, arrived in blocks:
-                if self.paused or self._stop.is_set():
-                    break
+                if self._stop.is_set():
+                    return
                 listener.hear(to_model.resample_chunk(np.frombuffer(pcm, "<i2").astype(np.float32) / 32768), arrived)
             now = time.monotonic()
             if blocks:
                 last, self.level = now, capture.last_level_dbfs
-            elif last and now - last > 0.7:  # some apps send nothing at all instead of silence
-                listener.pause()
+            if last and (fault or now - last > 0.7):  # some apps send nothing at all instead of silence
+                listener.pause(to_model.resample_chunk(np.zeros(0, np.float32), last=True))
                 to_model.clear()
                 last, self.level = 0, -120.0
+            if fault:
+                raise fault
 
 
 class WhisperSession(Session):
@@ -185,7 +187,7 @@ class WhisperSession(Session):
         self.pipeline = SpeechPipeline(
             lambda: self.config, lambda: self._speech, bus,
             {"speech_detected": 0, "filtered_speech": 0, "dropped_speech": 0, "errors": 0},
-            lambda: not self._stop.is_set(), lambda: self.paused,
+            lambda: not self._stop.is_set(), lambda: False,
             lambda: str(next(self._ids)), self._traces,
             lambda title, message, level: self._status(FAILED, message))
         self._listener = None
@@ -197,10 +199,6 @@ class WhisperSession(Session):
     def stop(self):
         super().stop()
         self.pipeline.stop()
-
-    def pause(self, paused):
-        super().pause(paused)
-        self.pipeline.clear_pending_work("pause")
 
     def _heard(self, event):
         trace = self._traces.pop(event.trace_id, None)
@@ -216,10 +214,6 @@ class WhisperSession(Session):
             fault = capture.health_error()
             if fault:
                 raise fault
-            if self.paused:
-                capture.clear_pending_audio()
-                self.level = -120.0
-                continue
             capture.process_audio()
             self.level = capture.last_level_dbfs
 
@@ -237,7 +231,8 @@ class Sentence:
 
     def __init__(self, line, speaker=None):
         self.line, self.speaker = line, speaker  # a live.Line
-        self.translated, self.done = "", None  # done: the words the translation is of
+        self.translated, self.done = "", ""  # done: the words the translation is of
+        self.over = False  # the subtitle that never changes again was sent
         self.shown = self.extra = self.delay = None
         self.since = line.ended  # what the delay counts from
         self.at = time.time() - (time.monotonic() - line.began)
@@ -247,11 +242,13 @@ class Sentence:
 class Engine(QObject):
     subtitle = pyqtSignal(object)
     status = pyqtSignal(str, str, str)  # source id, state, message
-    _ready = pyqtSignal(object, object)  # session, subtitle, from the threads of this engine
+    state = pyqtSignal(object, str, str)  # the same with the session, from the threads of this engine
+    _ready = pyqtSignal(object, object)  # session, subtitle, from them as well
 
     def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {}):
         super().__init__()
         self._ready.connect(self._deliver)
+        self.state.connect(self._deliver_state)
         self.who, self._read = who, read  # called from this engine's own threads
         self._stopping = []
         self.use_speech_model(speech_model)
@@ -270,30 +267,50 @@ class Engine(QObject):
 
     def start(self, source):
         self.stop(source.id)
+        self.begin(source)
+        self.status.emit(source.id, STARTING, "")
+
+    def restart(self, source):
+        """After a change of the model or language. A paused source stays paused, Resume uses what is chosen then."""
+        session = self.sessions.get(source.id)
+        if session and not session.paused:
+            self.start(source)
+
+    def begin(self, source, started=None):
         kind = Session if self.speech_model == "live" else WhisperSession
         self.sessions[source.id] = session = kind(source, self)
+        session.started = started or session.started
         session.start()
+
+    def end(self, session):
+        """Stopping waits for the audio thread, which must not freeze the window."""
+        worker = threading.Thread(target=session.stop, name="stop", daemon=True)
+        worker.start()
+        self._stopping = [old for old in self._stopping if old.is_alive()] + [worker]
 
     def stop(self, source_id):
         session = self.sessions.pop(source_id, None)
         if session:
-            # Stopping waits for the audio thread, which must not freeze the window.
-            worker = threading.Thread(target=session.stop, name="stop", daemon=True)
-            worker.start()
-            self._stopping = [old for old in self._stopping if old.is_alive()] + [worker]
+            self.end(session)
             self.status.emit(source_id, STOPPED, "")
 
     def pause(self, source_id, paused):
         session = self.sessions.get(source_id)
         if session and session.paused != paused:
             session.pause(paused)
-            self.status.emit(source_id, PAUSED if paused else LISTENING, "")
+            self.status.emit(source_id, PAUSED if paused else STARTING, "")
 
     def close(self):
+        """Quit waits a moment for the capture to end, but not for a model that is still loading."""
         for source_id in list(self.sessions):
             self.stop(source_id)
+        until = time.monotonic() + 1
         for worker in self._stopping:
-            worker.join(timeout=8)
+            worker.join(max(0, until - time.monotonic()))
+
+    def stopping(self):
+        """Whether something of a stopped source is still at work."""
+        return any(worker.is_alive() for worker in self._stopping)
 
     def queue_translation(self, session, text, ended, speaker=None):
         """A whole sentence that never changes."""
@@ -313,12 +330,16 @@ class Engine(QObject):
             # A sentence cut at its comma loses words, so everything left was on the screen already.
             cut = len(line.text) < len(before)
             sentence.since = time.monotonic() - sentence.delay if cut else line.ended
+            if not line.text.startswith(sentence.done):  # it also has words the next sentence got, maybe of somebody else
+                sentence.translated = sentence.done = ""
             if changed:
                 sentence.speaker = self.who(session.source, line.began, line.ended)
                 self._show(session, sentence)
-            due = line.final or grown(sentence.done or "", line.text, session.source.listen)
+            due = line.final or grown(sentence.done, line.text, session.source.listen)
         if due:
             self._wait(session, line.number, sentence)
+        if line.final:
+            session.sentence = None
 
     def _wait(self, session, number, sentence):
         """At most once per sentence, so the translator always works on its newest words."""
@@ -327,11 +348,13 @@ class Engine(QObject):
             self._work.notify()
 
     def _next(self):
-        """Sources take turns, each with its oldest sentence."""
+        """Finished sentences first. Sources take turns, each with its oldest sentence."""
         with self._work:
             while not self._waiting:
                 self._work.wait()
-            source_id, jobs = self._waiting.popitem(last=False)
+            source_id = next((key for key, jobs in self._waiting.items() if next(iter(jobs.values()))[1].line.final),
+                             next(iter(self._waiting)))
+            jobs = self._waiting.pop(source_id)
             job = jobs.popitem(last=False)[1]
             if jobs:
                 self._waiting[source_id] = jobs
@@ -342,26 +365,26 @@ class Engine(QObject):
 
     def _translate(self):
         while True:
-            session, sentence = self._next()
-            source, line = session.source, sentence.line  # more words can come in the meantime, but this one stays
-            if self._gone(session):
-                continue
-            late = time.monotonic() - line.ended > STALE_SECONDS
-            if late and not line.number:
-                continue
-            text = line.text if line.final else whole_words(line.text, source.listen).strip()
-            try:
-                # A live sentence that comes too late keeps the translation it has, but it still ends.
-                if text != sentence.done and not late:
-                    translated = self.translator.translate(text, source.listen, source.learn, source.model)
-                    with sentence.lock:
-                        sentence.translated, sentence.done = translated, text
-                with sentence.lock:
-                    if not (line.number and self._gone(session)):
-                        self._show(session, sentence, line.final)
-            except Exception as exc:
-                logger.exception("translation failed")
-                self.status.emit(source.id, FAILED, str(exc))
+            self._translate_one(*self._next())  # no variable here may hold a sentence while this waits
+
+    def _translate_one(self, session, sentence):
+        source, line = session.source, sentence.line  # more words can come in the meantime, but this one stays
+        if (self._gone(session) or sentence.over
+                or time.monotonic() - line.ended > (FORGET_SECONDS if line.final else STALE_SECONDS)):
+            return
+        text = line.text if line.final else whole_words(line.text, source.listen).strip()
+        try:
+            translated = sentence.translated
+            if text != sentence.done:
+                translated = self.translator.translate(text, source.listen, source.learn, source.model)
+            with sentence.lock:
+                if self._gone(session) or sentence.over or not sentence.line.text.startswith(text):
+                    return  # in the meantime the end of the text went to the next sentence, which has a job of its own
+                sentence.translated, sentence.done, sentence.over = translated, text, line.final
+                self._show(session, sentence, line.final)
+        except Exception as exc:
+            logger.exception("translation failed")
+            self.state.emit(session, FAILED, str(exc))
 
     def _show(self, session, sentence, final=False):
         """Call it with the lock of the sentence, so an update with fewer words never comes after one with more."""
@@ -374,7 +397,11 @@ class Engine(QObject):
         self._ready.emit(session, Subtitle(session.source.id, *texts, sentence.delay, sentence.speaker, **sentence.extra,
                                            line=line.number, final=final, at=sentence.at))
 
+    # Sources start, stop and pause on this thread too, so nothing of a session before can come after that.
     def _deliver(self, session, subtitle):
-        """Sources start and stop on this thread too, so words from the app before can never show under the new one."""
-        if self.sessions.get(subtitle.source_id) is session and not (subtitle.line and session.paused):
+        if not self._gone(session):
             self.subtitle.emit(subtitle)
+
+    def _deliver_state(self, session, state, message):
+        if not self._gone(session):
+            self.status.emit(session.source.id, state, message)

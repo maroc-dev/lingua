@@ -32,7 +32,6 @@ def speech_snapshot(config):
 
     return effective_speech_config(AppConfig(
         audio=deepcopy(config.audio), whisper=recognition_snapshot(config.whisper),
-        debug=deepcopy(config.debug),
         # Speech work needs the live deadline and language policy, never the key.
         translation=TranslationConfig(
             local_model=getattr(config.translation, "local_model", "opus-mt-en-zh"),

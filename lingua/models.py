@@ -155,7 +155,7 @@ TRANSLATION = {
 
 # Order matters here too: the first one is recommended.
 SPEECH = {
-    "live": Model("Nemotron Live", "Shows words while people talk. Needs 1 GB of memory", frozenset(),
+    "live": Model("Nemotron Live", "Shows words while people talk, needs 1 GB of memory", frozenset(),
         "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
         "ab43d895f5985b1bbab8b6eac8607fcdc05343f3", "OpenMDW-1.1", (
         File("encoder.int8.onnx", 657601403, "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"),
@@ -163,14 +163,14 @@ SPEECH = {
         File("joiner.int8.onnx", 9504438, "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce"),
         File("tokens.txt", 131440, "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a"),
     )),
-    "base": Model("Whisper Base", "Smaller download. Shows each sentence after it was said", frozenset(),
+    "base": Model("Whisper Base", "Shows each sentence after it was said", frozenset(),
         "Systran/faster-whisper-base", "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66", "MIT", (
         File("config.json", 2309, "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a"),
         File("model.bin", 145217532, "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"),
         File("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
         File("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
     )),
-    "small": Model("Whisper Small", "Shows each sentence after it was said, and is slow. Best with one app", frozenset(),
+    "small": Model("Whisper Small", "Shows each sentence after it was said, best with one app", frozenset(),
         "Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120", "MIT", (
         File("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
         File("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
@@ -181,7 +181,7 @@ SPEECH = {
 
 # These hear a finished sentence a second time. The key says what they run on.
 CHECK = {
-    "processor": Model("Parakeet", "Corrects each finished sentence on the processor. Needs 1.7 GB of memory", frozenset(),
+    "processor": Model("Parakeet", "Corrects each finished sentence on the processor, needs 1.7 GB of memory", frozenset(),
         "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0",
         "CC-BY-4.0", (
         File("encoder.int8.onnx", 653312901, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
@@ -189,7 +189,7 @@ CHECK = {
         File("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
         File("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
     )),
-    "graphics": Model("Whisper Large Turbo", "Corrects each finished sentence on the graphics card. Needs 1 GB of its memory",
+    "graphics": Model("Whisper Large Turbo", "Corrects each finished sentence on the graphics card, needs 1 GB of its memory",
         frozenset(), "ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1", "MIT", (
         File("ggml-large-v3-turbo-q5_0.bin", 574041195,
              "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),

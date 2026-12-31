@@ -245,8 +245,10 @@ def test_a_repaired_source_keeps_its_good_language_and_can_be_edited(data, qt, d
 
 @pytest.mark.parametrize("sources, setups", [([], 1), ([settings.Source("Game")], 0)])
 def test_first_run_setup_only_opens_without_sources(qt, monkeypatch, sources, setups):
-    opened = []
+    opened, left = [], []
     fake = SimpleNamespace(settings=settings.Settings(sources=sources), open=lambda: None,
+                           engine=SimpleNamespace(stopping=lambda: bool(setups)),
+                           tray=SimpleNamespace(hide=lambda: left.append("icon")),
                            updates=SimpleNamespace(check=lambda: None), add_source=lambda: opened.append(1))
     monkeypatch.setattr(app, "App", lambda _: fake)
     monkeypatch.setattr(app, "_ask_running", lambda *_: False)
@@ -254,8 +256,11 @@ def test_first_run_setup_only_opens_without_sources(qt, monkeypatch, sources, se
         monkeypatch.setattr(app, name, MagicMock())
     monkeypatch.setattr(app, "QApplication", MagicMock())
     monkeypatch.setattr(app.sys, "excepthook", app.sys.excepthook)
+    monkeypatch.setattr(app.os, "_exit", lambda code: left.append("process"))
     app.main(["lingua"])
     assert len(opened) == setups
+    # Python must not end in the usual way while a model is still loading in a thread, that crashes
+    assert left == ["icon", "process"] * setups
 
 
 def test_a_website_never_stands_above_words_another_one_said(qt, monkeypatch):
@@ -387,9 +392,41 @@ def test_the_live_model_brings_room_for_a_second_sentence(qt, monkeypatch):
     assert [source.look.lines for source in lingua.settings.sources] == [2, 3]
     assert all(box.height() > height for box, height in zip(boxes, before))
     assert not boxes[0].geometry().intersects(boxes[1].geometry())
-    lingua.settings.sources[0].look.lines = 1
+
+
+def test_another_speech_model_leaves_a_paused_source_paused_and_one_line_chosen_again(qt, monkeypatch):
+    began = []
+    monkeypatch.setattr(app.Engine, "use_speech_model", lambda *_: None)
+    monkeypatch.setattr(app.Engine, "begin", lambda self, source, started=None: began.append(source.name))
+    settings.save(settings.Settings(ready=True, speech_model="base", sources=[settings.Source("Game"), settings.Source("Chat")]))
+    lingua = app.App(qt)
+    game, chat = lingua.settings.sources
+    lingua.engine.sessions = {source.id: SimpleNamespace(source=source, paused=source is game, stop=lambda: None)
+                              for source in (game, chat)}
     lingua.use_speech_model("live")
-    assert lingua.settings.sources[0].look.lines == 1  # the user's own choice stays
+    assert began == ["Chat"] and lingua.engine.sessions[game.id].paused
+    lingua._overlay_asked(game, "restart")  # another language in the quick settings
+    assert began == ["Chat"]
+    game.look.lines = 1
+    lingua.use_speech_model("live")
+    lingua.use_speech_model("base")
+    lingua.use_speech_model("live")
+    assert game.look.lines == 1 and settings.load().live_lines
+    settings.save(settings.Settings(ready=True, speech_model="live"))  # from a version that did not write it down
+    assert app.App(qt).settings.live_lines
+
+
+def test_a_late_translation_only_goes_to_the_history_and_the_words_are_forgotten_with_it(qt, monkeypatch):
+    settings.save(settings.Settings(ready=True, sources=[settings.Source("Game")]))
+    lingua = app.App(qt)
+    source, forgotten = lingua.settings.sources[0], []
+    monkeypatch.setattr(lingua.dictionary, "forget", lambda: forgotten.append(True))
+    lingua._show_subtitle(engine.Subtitle(source.id, "late", "spät", engine.STALE_SECONDS + 1, line=1))
+    assert not lingua.overlays[source.id]._lines and [line.original for line in lingua.history.lines] == ["late"]
+    lingua._show_subtitle(engine.Subtitle(source.id, "now", "jetzt", 1.0, line=2))
+    assert len(lingua.overlays[source.id]._lines) == 1 and not forgotten
+    lingua.history.clear()
+    assert forgotten
 
 
 def test_dashboard_shows_what_a_source_is_doing(qt, monkeypatch):

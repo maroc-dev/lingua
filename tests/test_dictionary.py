@@ -902,7 +902,7 @@ def test_expired_subtitles_leave_the_sentence_window(monkeypatch):
         now[0] += seconds
         app.history._timer.timeout.emit()
     for number in range(20):
-        app.history.add("Game", game, Subtitle(game.id, f"Secret {number}", f"秘密 {number}", 1.0))
+        app.history.add("Game", game, Subtitle(game.id, f"Secret {number}", f"秘密 {number}", 0.0))
         now[0] += 1
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
     popup.window.show()

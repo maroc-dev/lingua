@@ -33,15 +33,18 @@ class History(QObject):
     removed = pyqtSignal()  # the oldest lines, or all of them
     cleared = pyqtSignal()  # by the user, after removed
 
-    def __init__(self, *_):  # app.py still passes the settings
+    def __init__(self):
         super().__init__()
         self.lines = deque()  # oldest first
         self._timer = QTimer(self, singleShot=True, timeout=self._expire)
         threading.Thread(target=_delete_saved, args=(data_dir(),), daemon=True).start()
 
     def add(self, name, source, said):
+        until = time.monotonic() + KEPT - said.delay  # it counts from the speech, a translation can be late
+        if self.lines:
+            until = max(until, self.lines[-1].until)  # the oldest line always goes first
         self.lines.append(Line(said.at, source.id, name, source.listen, source.learn, said.original, said.translated,
-                               getattr(said.speaker, "name", ""), source.path, said.delay, time.monotonic() + KEPT))
+                               getattr(said.speaker, "name", ""), source.path, said.delay, until))
         self._expire()
         self.added.emit()
 
@@ -51,8 +54,6 @@ class History(QObject):
     def clear(self):
         self._expire(math.inf)
         self.cleared.emit()
-
-    close = clear
 
     def _expire(self, now=None):
         now, before = now or time.monotonic(), len(self.lines)
