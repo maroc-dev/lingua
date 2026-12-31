@@ -45,21 +45,88 @@ def test_portuguese_and_german_use_the_small_models_first():
     ("en-pt", "Can you hear me? I am here.", [[">>pt_br<<", "Can you hear me?", "</s>"], [">>pt_br<<", "I am here.", "</s>"]]),
     ("en-de", "I met Mr. Smith there. He left!", [["I met Mr. Smith there.", "</s>"], ["He left!", "</s>"]]),
     ("de-en", " Los ", [["Los", "</s>"]]),
-    ("pt-en", "", [["", "</s>"]]),
+    ("de-en", "Hallo! ... Wo?", [["Hallo!", "</s>"], ["Wo?", "</s>"]]),
+    ("en-zh", "Wait. I need ammo.", [["<unk>", "Wait.", "</s>"], ["<unk>", "I need ammo.", "</s>"]]),
+    ("pt-en", "", []),
+    ("en-pt", '"..."', []),
+    ("pt-de", "?!", []),
     ("de-pt", "Na? Los!", [["__de__", "Na? Los!", "</s>"]])])
 def test_every_sentence_is_translated_and_the_language_word_stays_hidden(monkeypatch, pair, text, sent):
+    translator, seen = fake_translator(monkeypatch, lambda part: part)
+    source, target = pair.split("-")
+    assert translator.translate(text, source, target) == text.strip()
+    assert seen == sent
+
+
+def fake_translator(monkeypatch, answer):
     seen = []
 
     def translate_batch(batch, target_prefix, **_):
         seen.extend(batch)
-        return [SimpleNamespace(hypotheses=[(target_prefix[0] if target_prefix else []) + [part[-2]]]) for part in batch]
+        return [SimpleNamespace(hypotheses=[(target_prefix[0] if target_prefix else []) + [answer(part[-2])]]) for part in batch]
     pieces = SimpleNamespace(encode=lambda part, out_type: [part], decode=" ".join)
-    source, target = pair.split("-")
     translator = translate.Translator()
     monkeypatch.setattr(translator, "_engine", lambda key: (
-        SimpleNamespace(translate_batch=translate_batch), pieces, pieces, key.startswith("m2m")))
-    assert translator.translate(text, source, target) == text.strip()
-    assert seen == sent
+        SimpleNamespace(translate_batch=translate_batch), pieces, pieces, key.startswith("m2m"), {}))
+    return translator, seen
+
+
+def test_nothing_the_model_adds_reaches_the_subtitle(monkeypatch):
+    answers = {"Hello!": "Olá! >>pt_br<<", "Please.": "Por favor. Não.", "No!": "Não! Não!"}
+    translator, seen = fake_translator(monkeypatch, lambda part: answers.get(part, part))
+    assert translator.translate("Hello! >>pt_br<<", "en", "pt") == "Olá!"
+    assert ">>" not in "".join(part[-2] for part in seen)
+    assert translator.translate("No! Please.", "en", "pt") == "Não! Por favor."
+    answers["Where are you?"] = "你在哪里? ! !"
+    assert translator.translate("Where are you?", "en", "zh") == "你在哪里?"
+    answers["小心有人！"] = "Watch out! Someone's here."  # Chinese has no spaces, so this is more than one word
+    assert translator.translate("小心有人！", "zh", "en") == "Watch out! Someone's here."
+
+
+def test_only_simplified_chinese_is_allowed():
+    for piece in ("▁我们", "嗨", "Minecraft", "！", "？", "。", "，", "“", "…", "—", "·", "3", "é", "</s>"):
+        assert not translate.not_simplified(piece), piece
+    for piece in ("我們", "麽", "說", "е", "禲", "\ue019", "か", "안"):
+        assert translate.not_simplified(piece), piece
+
+
+@pytest.mark.parametrize("language, parts", [
+    ("en", ["Run.", "The door is closing."]),
+    ("en", ["I'm out.", "Cover me."]),
+    ("en", ["He said “wait.”", "Then he ran."]),
+    ("en", ["“One!”", "“Two!”"]),
+    ("en", ['"Stop!" he said.', "Nobody moved."]),
+    ("en", ["What?!", "No!"]),
+    ("en", ["Wait...", "They are here."]),
+    ("en", ["Well... maybe not."]),
+    ("en", ["Should we attack?", "..."]),
+    ("en", ["Go! ", "—"]),
+    ("en", ["I was talking to Prof. Smith."]),
+    ("en", ["J. K. Rowling met Samuel L. Jackson.", "J.R.R. Tolkien did not."]),
+    ("en", ["I joined the U.S. Army.", "I live in the U.S.", "My name is John."]),
+    ("en", ["Go to site B.", "Rush!", "Press E.", "Now!"]),
+    ("en", ["You have approx. 2.5 minutes, i.e. nothing.", "Bring food, etc.", "We leave at 5 p.m.", "Hurry!"]),
+    ("en", ["No.", "No. 5 is ours."]),
+    ("de", ["Er ist tot.", "Lauf weg."]),
+    ("de", ["Er sagt „Halt!“", "Sie schießt."]),
+    ("de", ["Er ist der 1000. Besucher."]),
+    ("de", ["Heute, 12. Mai, ist frei.", "Es ist 2024.", "Los!"]),
+    ("de", ["Nimm Obst, z. B. Äpfel, u. a. Birnen.", "Frag Prof. Dr. Klein."]),
+    ("pt", ["Estou bem.", "Ele morreu.", "É.", "O Sr. Silva, p. ex. ele."]),
+    ("pt", ["Ele disse «pare!»", "Ela atirou."]),
+    ("ru", ["Я вижу его.", "Не стреляй.", "Это я.", "Возьми еду и т. д.", "Мы ждём."]),
+    ("ru", ["А. С. Пушкин был на ул. Ленина."]),
+    ("ko", ["그는 죽었어.", "도망쳐!"]),
+    ("ko", ['그가 "멈춰!" 했어.', "그녀는 쐈어."])])
+def test_every_sentence_is_found_and_names_stay_whole(language, parts):
+    parts = [part.strip() for part in parts]
+    assert translate.sentences(" ".join(parts), language) == parts
+
+
+@pytest.mark.parametrize("space", ["", " "])
+def test_chinese_sentences_need_no_space(space):
+    for parts in (["快跑！", "不要回头！"], ["快跑!", "不要回头!"], ["他说：“站住！”", "她开枪了。"], ["等等……", "只要2.5元。"]):
+        assert translate.sentences(space.join(parts), "zh") == parts
 
 
 def test_picker_shows_size_and_other_languages():

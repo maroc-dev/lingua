@@ -17,7 +17,7 @@ from voxgo.audio.capture import (
     SpeechSegment,
     normalize_latency_mode,
 )
-from voxgo.asr.whisper_engine import normalize_transcript_for_repeat, should_drop_transcription_result
+from voxgo.asr.whisper_engine import is_short_word, normalize_transcript_for_repeat, should_drop_transcription_result
 from voxgo.asr.incremental import IncrementalTranscript
 from voxgo.asr.quiet_speech import clear_short_callout
 from voxgo.config.models import normalize_cpu_threads
@@ -291,11 +291,12 @@ class WeakCandidateTranscriptFilter:
         )
         suspect_text = compact in SUSPECT_SHORT_TRANSCRIPTS
         allowed_short = compact in ALLOW_WEAK_SHORT_TRANSCRIPTS
+        short_word = is_short_word(text, _normalize_pipeline_language(work_item.source_lang or work_item.whisper_language))
 
         if allowed_short and not (no_speech_prob >= 0.75 or avg_logprob <= -1.2):
             return ""
 
-        if weak_capture and suspect_text:
+        if weak_capture and suspect_text and not short_word:
             self._remember(compact, now)
             return (
                 "weak_candidate_suspect_phrase "
@@ -334,11 +335,11 @@ class WeakCandidateTranscriptFilter:
                     f"avg_logprob={avg_logprob:.2f}, no_speech={no_speech_prob:.2f})"
                 )
 
-        if weak_capture and self._recent_suspect_count(compact, now) >= 1 and compact_len <= 24:
+        if weak_capture and not short_word and self._recent_suspect_count(compact, now) >= 1 and compact_len <= 24:
             self._remember(compact, now)
             return f"weak_candidate_repeated_suspect_phrase (chars={len(compact)})"
 
-        if weak_capture and compact_len <= 1 and not allowed_short:
+        if weak_capture and compact_len <= 1 and not short_word:
             self._remember(compact, now)
             return f"weak_candidate_tiny_transcript (chars={len(compact)})"
 
@@ -818,7 +819,7 @@ class SpeechPipeline:
                     segment, "global_asr_runaway_repetition", "save_dropped_audio"
                 )
                 return
-            if not text or len(text.strip()) < 2:
+            if not text or not text.strip():
                 self._diagnostic('increment', 'asr_post_filter_drops')
                 self._stats["filtered_speech"] += 1
                 logger.info(

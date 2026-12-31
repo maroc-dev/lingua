@@ -80,14 +80,19 @@ ASR_HALLUCINATION_PATTERNS = (
     "游戏语音聊天",
     "广告或会议",
     "中英文混杂",
-    "thank you for watching",
-    "thanks for watching",
-    "感谢观看",
-    "谢谢观看",
-    "amara.org",
-    "untertitelung des zdf",
-    "untertitel im auftrag des zdf",
-    "редактор субтитров",
+)
+# Closing lines and credits Whisper learned from subtitle files. Only a whole line counts: people also talk about them.
+_EDITOR = r"(?:\s*\w\.\s*(?:\w\.\s*)?[\w-]+)"
+ASR_CREDIT_RE = re.compile(
+    r"(?:(?:"
+    r"(?:thank you|thanks)(?: (?:so|very) much| all)? for watching(?: (?:the|this|my|our) video)?"
+    r"|(?:感谢|谢谢)(?:大家|您|你|你们|各位)?的?观看"
+    r"|(?:legendas?|subtítulos|sous-titres|untertitel(?:ung)?|subtitles?)"
+    r"(?: (?:pela|da|das|por|la|de|comunidade?|realizad[oa]s|réalisés|par|communauté|von|der|aufgrund|im|auftrag|by|the))*"
+    r"(?: | d')amara\.org(?:[ -]community)?"
+    r"|untertitel(?:ung)?(?: im auftrag)? des zdf(?: für funk)?"
+    rf"|редактор субтитров{_EDITOR}?(?:,?\s*корректор{_EDITOR})?"
+    r")[\W\d]*)+"
 )
 SHORT_ASR_FILLER_PATTERNS = {
     "uh",
@@ -104,14 +109,36 @@ SHORT_ASR_FILLER_PATTERNS = {
     "哦",
     "额",
 }
-# Real one-word answers that look like English fillers or noise.
-SHORT_WORDS = {"pt": {"é", "um"}, "de": {"er", "um"}}
+# Real one-word answers that look like English fillers or noise, by the language the user picked.
+SHORT_WORDS = {
+    "pt": {"é", "e", "um", "ok", "okay"},
+    "de": {"er", "um", "ok", "okay"},
+    "ru": {"я", "и", "а"},
+    "zh": set("对對是好不走跑来來去有没沒行快停上下左右前后後冲衝打谁誰在我你他她"),
+    "ja": set("何誰え前後左右上下"),
+    "ko": set("네예응왜뭐가와야나너자안"),
+}
+# Calls people repeat, by language. The English ones are common in games in every language.
+REPEATED_CALLS = {
+    "pt": {"é", "vai", "não", "sim", "já", "corre", "corram", "para", "pare", "espera", "vem", "vamos", "bora", "atira",
+           "calma", "cuidado", "socorro", "aqui", "volta", "rápido", "isso", "tá"},
+    "de": {"los", "ja", "nein", "nö", "doch", "halt", "stopp", "lauf", "schnell", "komm", "weg", "raus", "hilfe", "hier",
+           "warte", "weiter", "achtung", "zurück", "feuer", "schiess", "gut"},  # case folding turns ß into ss
+    "ru": {"да", "нет", "не", "ну", "давай", "беги", "стой", "стоп", "быстро", "быстрее", "вперёд", "вперед", "иди", "сюда",
+           "назад", "жди", "подожди", "помоги", "помогите", "огонь", "стреляй", "тихо", "всё", "все", "так"},
+    "zh": set("对對是好不走跑来來快停上冲衝打") | {"快跑", "快走", "不要", "不是", "不行", "等等", "救命", "小心", "加油", "这里", "来了", "可以", "没有", "撤退"},
+    "ja": {"はい", "いいえ", "うん", "ううん", "いや", "だめ", "ダメ", "行け", "いけ", "逃げろ", "待って", "待て", "早く", "はやく",
+           "やめて", "やめろ", "来て", "来い", "走れ", "撃て", "助けて", "危ない", "そう", "ほら", "ねえ", "よし"},
+    "ko": {"네", "예", "왜", "가", "아니", "아니요", "빨리", "가자", "뛰어", "달려", "멈춰", "잠깐", "기다려", "안돼", "그래", "좋아", "여기", "도와줘",
+           "살려줘", "조심해", "쏴", "이리와", "제발"},
+}
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 LATIN_RE = re.compile(r"[a-zA-Z]")
 REPEAT_NORMALIZE_RE = re.compile(r"[\W_]+", re.UNICODE)
 REPEATED_NOISE_RUN_RE = re.compile(r"(.)\1{4,}", re.UNICODE)
-REPEATED_PHRASE_SPLIT_RE = re.compile(r"[.!?。！？,，;；:：]+|\s{2,}", re.UNICODE)
+REPEATED_PHRASE_SPLIT_RE = re.compile(r"[.!?。！？,，、;；:：]+|\s{2,}", re.UNICODE)
 GLOBAL_ASR_NO_SPEECH_SHORT_THRESHOLD = 0.65
+GLOBAL_ASR_REPEATED_CALL_NO_SPEECH_THRESHOLD = 0.75
 GLOBAL_ASR_LOW_LOGPROB_SHORT_THRESHOLD = -1.10
 GLOBAL_ASR_NOISE_TOKEN_NO_SPEECH_THRESHOLD = 0.30
 GLOBAL_ASR_NOISE_TOKEN_LOGPROB_THRESHOLD = -0.80
@@ -1390,7 +1417,7 @@ def is_likely_asr_hallucination(text: str) -> bool:
     normalized = " ".join((text or "").strip().casefold().split())
     if not normalized:
         return True
-    if normalized in ASR_HALLUCINATION_PATTERNS:
+    if ASR_CREDIT_RE.fullmatch(normalized):
         return True
     return any(pattern in normalized for pattern in ASR_HALLUCINATION_PATTERNS)
 
@@ -1401,17 +1428,21 @@ def normalize_transcript_for_repeat(text: str) -> str:
     return REPEAT_NORMALIZE_RE.sub("", normalized)
 
 
-def _is_short_repeated_game_command(text: str) -> bool:
-    """Keep brief repeated callouts even when Whisper marks them as quiet."""
-    words = re.findall(r"[A-Za-z]+", (text or "").casefold())
-    return 1 < len(words) <= 4 and len(set(words)) == 1 and words[0] in {
-        "go", "push", "run", "no", "yes", "gg", "nt", "wp", "mid",
-    }
+def is_short_word(text: str, language: str = "") -> bool:
+    """A digit is how Whisper writes a spoken number."""
+    compact = normalize_transcript_for_repeat(text)
+    return len(compact) == 1 and compact.isdecimal() or compact in SHORT_WORDS.get(language, ())
+
+
+def _is_short_repeated_call(text: str, language: str = "") -> bool:
+    """Keep two to four of the same callout even when Whisper marks them as quiet."""
+    compact = normalize_transcript_for_repeat(text)
+    calls = GLOBAL_ASR_ALLOWED_SHORT_TRANSCRIPTS | REPEATED_CALLS.get(language, set())
+    return any(compact == compact[:len(compact) // times] * times and compact[:len(compact) // times] in calls
+               for times in (2, 3, 4))
 
 
 def _is_repeated_noise_transcript(text: str) -> bool:
-    if _is_short_repeated_game_command(text):
-        return False
     compact = normalize_transcript_for_repeat(text)
     if len(compact) < 6:
         return False
@@ -1482,10 +1513,12 @@ def _is_global_short_or_suspicious_transcript(text: str) -> bool:
     return len(words) <= 2 and len(compact) <= GLOBAL_ASR_SHORT_COMPACT_MAX_LEN + 4
 
 
-def _is_suspicious_noise_token(text: str) -> bool:
+def _is_suspicious_noise_token(text: str, language: str = "") -> bool:
     compact = normalize_transcript_for_repeat(text)
     if not compact:
         return True
+    if is_short_word(text, language):
+        return False
     lowered = compact.casefold()
     return lowered in GLOBAL_ASR_NOISE_TOKENS or lowered in SHORT_ASR_FILLER_PATTERNS
 
@@ -1501,7 +1534,7 @@ def _is_short_anomalous_transcript(text: str, language: str = "") -> bool:
         return True
 
     lowered = compact.casefold()
-    if lowered in SHORT_WORDS.get(language, ()):
+    if is_short_word(text, language) or _is_short_repeated_call(text, language):
         return False
     if lowered in SHORT_ASR_FILLER_PATTERNS:
         return True
@@ -1549,18 +1582,22 @@ def should_drop_transcription_result(
         return "global_asr_runaway_repetition"
     if not text:
         return "识别文本为空"
-    short_game_callout = _is_short_repeated_game_command(text)
+    language = _normalize_filter_language(expected_language)
     no_speech_prob = float(getattr(result, "no_speech_prob", 0.0) or 0.0)
     avg_logprob = float(getattr(result, "avg_logprob", 0.0) or 0.0)
-    if _is_repeated_noise_transcript(text):
+    # Only the English calls may be more uncertain than this.
+    repeated_call = _is_short_repeated_call(text) or (
+        _is_short_repeated_call(text, language) and no_speech_prob < GLOBAL_ASR_REPEATED_CALL_NO_SPEECH_THRESHOLD
+        and avg_logprob > GLOBAL_ASR_LOW_LOGPROB_SHORT_THRESHOLD)
+    if not repeated_call and _is_repeated_noise_transcript(text):
         return "global_asr_repeated_noise"
-    if not short_game_callout and no_speech_prob >= 0.55 and _is_repeated_phrase_transcript(text, min_repeats=2):
+    if not repeated_call and no_speech_prob >= 0.55 and _is_repeated_phrase_transcript(text, min_repeats=2):
         return f"global_asr_no_speech_repeated_phrase no_speech={no_speech_prob:.2f}"
     # Keep the older phrase-loop protection for longer multilingual output.
     # The three or four repeated callouts common in games stay valid.
     if len(text) >= 30 and _is_repeated_phrase_transcript(text, min_repeats=5):
         return f"global_asr_repeated_phrase repeats={_repeated_phrase_count(text)}"
-    if _is_suspicious_noise_token(text) and (
+    if _is_suspicious_noise_token(text, language) and (
         no_speech_prob >= GLOBAL_ASR_NOISE_TOKEN_NO_SPEECH_THRESHOLD
         or avg_logprob <= GLOBAL_ASR_NOISE_TOKEN_LOGPROB_THRESHOLD
     ):
@@ -1568,13 +1605,13 @@ def should_drop_transcription_result(
             "global_asr_noise_token "
             f"no_speech={no_speech_prob:.2f} avg_logprob={avg_logprob:.2f}"
         )
-    if not short_game_callout and no_speech_prob >= GLOBAL_ASR_NO_SPEECH_SHORT_THRESHOLD and _is_global_short_or_suspicious_transcript(text):
+    if not repeated_call and no_speech_prob >= GLOBAL_ASR_NO_SPEECH_SHORT_THRESHOLD and _is_global_short_or_suspicious_transcript(text):
         return f"global_asr_no_speech_short no_speech={no_speech_prob:.2f}"
-    if not short_game_callout and avg_logprob <= GLOBAL_ASR_LOW_LOGPROB_SHORT_THRESHOLD and _is_global_short_or_suspicious_transcript(text):
+    if not repeated_call and avg_logprob <= GLOBAL_ASR_LOW_LOGPROB_SHORT_THRESHOLD and _is_global_short_or_suspicious_transcript(text):
         return f"global_asr_low_logprob_short avg_logprob={avg_logprob:.2f}"
     if is_likely_asr_hallucination(text):
         return "疑似 ASR 幻觉文本"
-    if _is_short_anomalous_transcript(text, _normalize_filter_language(expected_language)):
+    if _is_short_anomalous_transcript(text, language):
         return "疑似短异常文本"
 
     compact = normalize_transcript_for_repeat(text)

@@ -12,6 +12,9 @@ import re
 # With accents, or "não" counts as the two words "n" and "o".
 _LETTER = "[A-Za-z0-9À-ÖØ-öø-ÿ]"
 _WORD_RE = re.compile(rf"{_LETTER}+(?:['’]{_LETTER}+)*")
+# Other scripts often have no spaces, so there the same letters count, at least 8 times in a row.
+_OTHER_SCRIPT_LOOP_RE = re.compile(r"([^\W\d_a-zß-ÿ]{2,40}?)\1{7,}")
+_MIN_OTHER_SCRIPT_LOOP_LETTERS = 48
 _MAX_NGRAM_WORDS = 12
 _MIN_ABNORMAL_WORD_COUNT = 24
 _MIN_MULTIWORD_REPEAT_SPAN = 20
@@ -90,6 +93,9 @@ def is_runaway_repetition(
     ``compression_ratio`` is accepted for integration with Whisper results, but
     is not used as a standalone signal; the repeated text must meet these gates.
     """
+    letters = re.sub(r"[\W_]+", "", text.lower() if isinstance(text, str) else "")
+    if any(len(loop.group()) >= _MIN_OTHER_SCRIPT_LOOP_LETTERS for loop in _OTHER_SCRIPT_LOOP_RE.finditer(letters)):
+        return True
     analysis = analyze_repetition(text)
     if analysis.word_count < _MIN_ABNORMAL_WORD_COUNT:
         return False

@@ -86,7 +86,7 @@ class Voices(QObject):
         if self._closed:
             return
         self._jobs.put((str(text)[:LONGEST], language))
-        if self._thread is None or not self._thread.is_alive():
+        if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="voices", daemon=True)
             self._thread.start()
 
@@ -99,22 +99,21 @@ class Voices(QObject):
         return self._closed or not self._jobs.empty()
 
     def _run(self):
-        try:
-            com_start()
-        except OSError as exc:
-            logger.warning("voices not usable: {}", exc)
-            self.failed.emit(FAILED)
-            return  # the next request starts a new thread
+        started = False
         try:
             while (job := self._latest()) is not None:
                 try:
+                    if job[0] and not started:  # tried again for every request until it works
+                        com_start()
+                        started = True
                     if not self._speak(*job):
                         self.failed.emit(FAILED)
                 except Exception as exc:  # one bad request must not end the worker
                     logger.warning("voice failed: {}", type(exc).__name__)
                     self.failed.emit(FAILED)
         finally:
-            com_end()
+            if started:
+                com_end()
 
     def _speak(self, text, language):
         """False when no voice for the language could say it."""
@@ -131,19 +130,27 @@ class Voices(QObject):
             except OSError as exc:
                 logger.warning("voice {} failed: {}", found[token], exc)
                 continue
+            speaking = False
             try:
                 if self._cancelled():
                     return True
+                speaking = True
                 speaker.speak(text)
                 while not speaker.wait(STEP):
                     if self._cancelled():
-                        speaker.stop()
                         return True
+                speaking = False
                 return True
             except OSError as exc:
                 logger.warning("voice {} failed: {}", found[token], exc)
             finally:
-                speaker.close()
+                try:
+                    if speaking:  # also after an error, or two voices could talk at once
+                        speaker.stop()
+                except OSError as exc:
+                    logger.warning("voice {} did not stop: {}", found[token], exc)
+                finally:
+                    speaker.close()
         return self._cancelled()
 
     def _latest(self):

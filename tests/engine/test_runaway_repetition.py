@@ -24,6 +24,14 @@ class RunawayRepetitionTest(unittest.TestCase):
         self.assertFalse(is_runaway_repetition("Não, " * 12, 6))
         self.assertTrue(is_runaway_repetition("o que é " * 30))
 
+    def test_detects_loops_in_other_scripts(self):
+        # Whisper invented these from silence and noise.
+        for text in ("さあ、" + "お前は、" * 22, "スティック" * 30, "이 영상은 " + "영상에서 " * 17, "我认为你会不会有什么事 " * 9,
+                     "Слышь, " + "дай, " * 17):
+            self.assertTrue(is_runaway_repetition(text, duration_seconds=2.5), text)
+        for text in ("빨리! " * 8, "давай " * 6, "快跑！" * 10, "はい、" * 8):
+            self.assertFalse(is_runaway_repetition(text, duration_seconds=2.5), text)
+
     def test_detects_repeated_phrase_with_punctuation(self):
         text = " ".join(["I heard two sets of footsteps, but"] * 25)
         self.assertTrue(is_runaway_repetition(text))

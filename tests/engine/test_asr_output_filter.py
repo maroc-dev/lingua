@@ -59,9 +59,27 @@ class ASROutputFilterTest(unittest.TestCase):
         self.assertTrue(should_drop_transcription_result(_result("Um."), "en"))
 
     def test_invented_subtitle_credits_are_filtered(self):
-        for text in ("Legendas pela comunidade Amara.org", "Untertitel der Amara.org-Community",
-                     "Untertitelung des ZDF, 2020", "Редактор субтитров А. Семкин"):
-            self.assertTrue(should_drop_transcription_result(_result(text)), text)
+        for text in ("Legendas pela comunidade Amara.org", "Subtitles by the Amara.org community",
+                     "Untertitel der Amara.org-Community",
+                     "Untertitelung des ZDF, 2020", "Untertitel im Auftrag des ZDF für funk, 2017",
+                     "Sous-titres réalisés par la communauté d'Amara.org", "Редактор субтитров А. Семкин",
+                     "Редактор субтитров А.Семкин Корректор А.Егорова", "Thank you for watching!",
+                     "Thanks for watching. Thanks for watching.", "感谢观看", "谢谢大家的观看。"):
+            self.assertEqual(should_drop_transcription_result(_result(text)), "疑似 ASR 幻觉文本", text)
+            self.assertEqual(should_drop_transcription_result(_result(text + " Gut?")), "", text)
+
+    def test_sentences_about_subtitles_are_kept(self):
+        for text in ("Você conhece o Amara.org?", "Die Untertitelung des ZDF war fehlerhaft.", "I work at Amara.org.", "Subtitles are on Amara.org.",
+                     "Мой брат редактор субтитров.", "Редактор субтитров работает дома.", "Thanks for watching my dog.",
+                     "Thank you for watching the kids today.", "谢谢观看我们的比赛直播", "Die Untertitel von Amara.org sind gut."):
+            self.assertEqual(should_drop_transcription_result(_result(text)), "", text)
+
+    def test_uncertain_repeated_calls_and_loops_are_still_filtered(self):
+        for text, language, options in (
+                ("Los! Los! Los!", "de", {"avg_logprob": -1.2}), ("Vai! Vai! Vai!", "pt", {"no_speech_prob": 0.76}), ("Vai! " * 8, "pt", {}), ("Ja, " * 8, "de", {}),
+                ("ha ha ha ha", "de", {}), ("а-а-а", "ru", {}), ("Los! Los! Los!", "pt", {"no_speech_prob": 0.6}),
+                ("快" * 6, "zh", {}), ("Um.", "pt", {"no_speech_prob": 0.7}), ("Er?", "de", {"avg_logprob": -1.2})):
+            self.assertTrue(should_drop_transcription_result(_result(text, **options), language), text)
 
     def test_real_short_sentence_is_kept(self):
         reason = should_drop_transcription_result(_result("I don't know.", avg_logprob=-0.47, no_speech_prob=0.14))
@@ -88,7 +106,7 @@ class ASROutputFilterTest(unittest.TestCase):
         )
 
     def test_long_multilingual_phrase_loops_are_still_filtered(self):
-        for text in ("Roger that. " * 6, "我在中路。" * 10):
+        for text in ("Roger that. " * 6, "我在中路。" * 10, "スタッフの音が、" * 7):
             with self.subTest(text=text):
                 self.assertIn("global_asr_repeated_phrase", should_drop_transcription_result(_result(text)))
 

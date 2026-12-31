@@ -1,7 +1,9 @@
 import os
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -277,20 +279,50 @@ def test_close_returns_at_once_and_nothing_speaks_after(fake):
 
 
 @linux
-def test_com_starts_and_ends_once_per_thread(fake):
+def test_com_that_fails_to_start_does_not_strand_the_next_request(fake):
     fake.done.set()
-    fake.com_fails = 1
+    fake.com_fails = 3
+    speech, messages = voices.Voices(settings.Settings()), []
+
+    def failed(message):
+        messages.append(message)
+        if len(messages) == 3:
+            for text in ("older", "newest"):  # while the failure is still being reported
+                speech.say(text, "en")
+    speech.failed.connect(failed, Qt.DirectConnection)
+    speech.say("", "en")  # only stops, so there is nothing to fail
+    for number in range(3):
+        speech.say("lost", "en")
+        assert wait_for(lambda: len(messages) == number + 1)
+    assert wait_for(lambda: fake.said() == [("token-en", "newest")])
+    assert messages == [voices.FAILED] * 3 and speech._jobs.empty()
     fake.broken.add("token-en")
-    speech, messages = speaker()
-    speech.say("one", "en")
-    assert wait_for(lambda: messages == [voices.FAILED])
-    assert wait_for(lambda: not speech._thread.is_alive())
     speech.say("two", "en")  # creation fails, COM still ends on that thread
-    assert wait_for(lambda: len(messages) == 2)
+    assert wait_for(lambda: len(messages) == 4)
     speech.close()
     assert wait_for(lambda: len(fake.com) == 2)
     (start, first), (end, last) = fake.com
     assert (start, end) == ("start", "end") and first == last
+
+
+@linux
+@pytest.mark.parametrize("stop_works", [True, False])
+def test_a_voice_that_fails_while_speaking_is_stopped_before_the_next_one(fake, monkeypatch, stop_works):
+    fake.done.set()
+    fake.unplayable.add("token-ja")
+    if not stop_works:
+        def stop(self):
+            fake.log.append(("stop", self.token))
+            raise OSError("no sound device")
+        monkeypatch.setattr(voices.Speaker, "stop", stop)
+    speech, messages = speaker()
+    speech.say("one", "ja")
+    assert wait_for(lambda: fake.log[-1] == ("close", "token-ja2"))
+    assert [entry[:2] for entry in fake.log] == [
+        ("new", "token-ja"), ("speak", "token-ja"), ("stop", "token-ja"), ("close", "token-ja"),
+        ("new", "token-ja2"), ("speak", "token-ja2"), ("close", "token-ja2")]
+    assert not messages
+    speech.close()
 
 
 def page(qt, monkeypatch, found):
@@ -338,51 +370,93 @@ def test_installed_voices_are_read_from_windows():
         assert codes <= set(voices.LANGUAGE_IDS.values())
 
 
-def first_voice(root):
-    return next(((token, codes) for token, _, codes in voices.installed() if token.split("\\", 1)[1].startswith(root)
-                 and codes), None)
+def loudest(heard, start, end):
+    """The peak of what was recorded between two moments; no sound data at all is a failure."""
+    pcm = b"".join(data for at, data in heard if start <= at <= end)
+    assert pcm, "nothing was recorded"
+    return int(np.abs(np.frombuffer(pcm, dtype=np.int16).astype(int)).max())
+
+
+# Speaks like the app, but in a process of its own, so that this test can play a sound that must be recorded.
+SAY = """
+import sys
+from PyQt5.QtCore import Qt
+from lingua import settings, voices
+token, language, text = sys.argv[1:]
+voices.installed = lambda: [(token, "the only voice", {language})]
+class Speaker(voices.Speaker):
+    def __init__(self, chosen, rate):
+        super().__init__(chosen, rate)
+        self.chosen = chosen
+    def speak(self, text):
+        print("speaks", flush=True)
+        super().speak(text)
+    def wait(self, ms):
+        done = super().wait(ms)
+        if done:
+            print("done", self.chosen, flush=True)
+        return done
+voices.Speaker = Speaker
+speech = voices.Voices(settings.Settings())
+speech.failed.connect(lambda message: print("failed", flush=True), Qt.DirectConnection)
+print("ready", flush=True)
+sys.stdin.readline()
+speech.say(text, language)
+sys.stdin.readline()
+"""
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not os.environ.get("LINGUA_SOUND_TESTS"),
                     reason="needs Windows with a sound card and LINGUA_SOUND_TESTS=1")
 @pytest.mark.parametrize("root", [voices.CLASSIC, voices.ONECORE], ids=["classic", "onecore"])
-def test_whole_pc_capture_leaves_our_voice_out(root, monkeypatch):
-    from voxgo.audio import process_loopback
-    voice = first_voice(root)
-    if voice is None:
-        pytest.skip("no such voice installed")
-    token, codes = voice
-    language = sorted(codes)[0]
-    finished = threading.Event()
+def test_whole_pc_capture_leaves_our_voice_out(root):
+    import winsound
 
-    class Speaker(voices.Speaker):
-        def wait(self, ms):
-            done = super().wait(ms)
-            if done:
-                finished.set()
-            return done
-    monkeypatch.setattr(voices, "Speaker", Speaker)
-    speech, messages = speaker(voices={language: token})
+    from voxgo.audio import process_loopback
+    token, language = next(((token, sorted(codes)[0]) for token, _, codes in voices.installed()
+                            if token.split("\\", 1)[1].startswith(root) and codes), (None, None))
+    if token is None:
+        pytest.skip("no such voice installed")
+    repo = Path(__file__).resolve().parents[1]
+    process = subprocess.Popen([sys.executable, "-c", SAY, token, language, pronunciation.SAMPLES[language]], cwd=repo,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(repo)})
     cancel, recorders = threading.Event(), {}
-    # Both on their own threads like in the app, because Qt claims the main one; both hear the same utterance.
-    for exclude in (True, False):
-        ready, heard = threading.Event(), []
-        worker = threading.Thread(target=process_loopback.stream_process,
-                                  args=(os.getpid(), cancel, ready.set, heard.append, exclude))
-        worker.start()
-        recorders[exclude] = ready, heard, worker
+
+    def play():
+        """A sound from this process: only the recording of everything else may hear it."""
+        start = time.monotonic()
+        winsound.PlaySound(str(repo / "tests" / "data" / "en.wav"), winsound.SND_FILENAME)
+        end = time.monotonic()
+        time.sleep(1)  # let it fade before the next sound
+        return start, end
     try:
+        assert process.stdout.readline().strip() == "ready"
+        # Both on their own threads like in the app, because Qt claims the main one; both hear the same sounds.
+        for exclude in (True, False):
+            ready, heard = threading.Event(), []
+            worker = threading.Thread(target=process_loopback.stream_process, args=(
+                process.pid, cancel, ready.set, lambda data, heard=heard: heard.append((time.monotonic(), data)), exclude))
+            worker.start()
+            recorders[exclude] = ready, heard, worker
         assert all(ready.wait(5) for ready, _, _ in recorders.values())
-        speech.say(pronunciation.SAMPLES[language], language)
-        assert finished.wait(20) and not messages
-        assert all(worker.is_alive() for _, _, worker in recorders.values())
+        before = play()
+        process.stdin.write("\n")
+        process.stdin.flush()
+        assert process.stdout.readline().strip() == "speaks"
+        start = time.monotonic()
+        assert process.stdout.readline().strip() == f"done {token}"
+        spoken = start, time.monotonic()
+        time.sleep(1)
+        after = play()
     finally:
         cancel.set()
         for _, _, worker in recorders.values():
             worker.join(10)
-        speech.close()
+        process.kill()
+        process.communicate()
 
-    def loudest(heard):
-        return int(np.abs(np.frombuffer(b"".join(heard) or b"\0\0", dtype=np.int16).astype(int)).max())
-    assert loudest(recorders[False][1]) > 1000
-    assert loudest(recorders[True][1]) < 50
+    everything_else, voice = recorders[True][1], recorders[False][1]
+    assert loudest(voice, *spoken) > 1000
+    assert loudest(everything_else, *before) > 1000 and loudest(everything_else, *after) > 1000
+    assert loudest([(spoken[0], b"\0\0"), *everything_else], *spoken) < 50  # Windows may send nothing while it is silent

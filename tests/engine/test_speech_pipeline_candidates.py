@@ -14,6 +14,7 @@ from voxgo.audio.capture import AudioConfig, SpeechSegment
 from voxgo.config.schema import AppConfig, DebugConfig
 from voxgo.runtime.events import EventBus, TranscriptReady
 from voxgo.runtime.work_items import LatencyTrace, SpeechWorkItem
+from voxgo.translation.base import TranslationConfig
 
 
 class FakeRecognizer:
@@ -641,6 +642,50 @@ class SpeechPipelineCandidateTest(unittest.TestCase):
         self.assertEqual(recognizer.calls, 1)
         self.assertEqual(seen, [])
         self.assertEqual(stats["filtered_speech"], 1)
+
+    def _heard(self, language, text, no_speech_prob=0.01, voice=0.48, avg_logprob=-0.1):
+        """What a source set to `language` shows for one piece of clear sound."""
+        config = AppConfig(audio=AudioConfig(latency_mode="fast"), debug=DebugConfig(),
+                           whisper=WhisperConfig(language=language, source_language=language),
+                           translation=TranslationConfig(source_lang=language, target_lang="de" if language == "en" else "en"))
+        pipeline, _, seen = self._pipeline(FakeRecognizer(result=TranscriptionResult(
+            text, language, 1.0, avg_logprob=avg_logprob, no_speech_prob=no_speech_prob, compression_ratio=1.0,
+            segment_count=1)), config)
+        blocks = round(voice / 0.12)
+        pipeline._process(_segment(
+            duration_seconds=voice + 0.48, voice_duration_seconds=voice, block_count=blocks + 4, voice_blocks=blocks,
+            vad_voice_blocks=blocks, energy_voice_blocks=blocks, vad_confidence=0.95, activity_source="vad",
+            peak_rms_dbfs=-15.0, energy_threshold_dbfs=-42.0))
+        return [event.text for event in seen]
+
+    def test_confident_short_words_in_the_chosen_language_are_kept(self):
+        for language, words in {"pt": "É.|É|Um.|Ok.|Não!|2.", "de": "Er?|Um!|Ja.|Nö.|Okay.", "ru": "Я.|Да.|Не!", "en": "No.|Go!|5!",
+                                "zh": "对。|对|走！|好", "ja": "何？|右！|はい", "ko": "네.|왜?|응"}.items():
+            for word in words.split("|"):
+                for no_speech_prob in (0.01, 0.31):
+                    with self.subTest(word=word, language=language, no_speech_prob=no_speech_prob):
+                        self.assertEqual(self._heard(language, word, no_speech_prob), [word])
+        self.assertEqual(self._heard("en", "Um."), [])
+        self.assertEqual(self._heard("de", "É."), [])
+
+    def test_uncertain_short_words_are_still_dropped(self):
+        for options in ({"no_speech_prob": 0.6}, {"avg_logprob": -0.8}):
+            self.assertEqual(self._heard("pt", "É.", **options), [])
+            self.assertEqual(self._heard("de", "Er?", **options), [])
+
+    def test_repeated_calls_in_the_chosen_language_are_kept(self):
+        for language, calls in {"pt": "Já, já, já, já!|Vai! Vai! Vai!|Não, não, não, não.", "de": "Ja, ja, ja, ja!|Los! Los! Los!",
+                                "ru": "Да, да, да, да!|Беги! Беги!", "zh": "快！快！快！|对对对|快跑！快跑！", "ja": "はいはい|行け！行け！行け！",
+                                "ko": "빨리! 빨리! 빨리!|네네네", "en": "Go! Go! Go!|Yes, yes, yes, yes!"}.items():
+            for call in calls.split("|"):
+                for no_speech_prob in (0.01, 0.57, 0.655):
+                    with self.subTest(call=call, no_speech_prob=no_speech_prob):
+                        self.assertEqual(self._heard(language, call, no_speech_prob, voice=1.2), [call])
+
+    def test_sentences_that_name_a_credit_are_kept(self):
+        for language, text in (("pt", "Você conhece o Amara.org?"), ("de", "Die Untertitelung des ZDF war fehlerhaft.")):
+            self.assertEqual(self._heard(language, text, voice=2.4), [text])
+        self.assertEqual(self._heard("de", "Untertitelung des ZDF, 2020", voice=2.4), [])
 
     def test_weak_short_candidate_thank_you_is_filtered_after_whisper(self):
         recognizer = FakeRecognizer(
