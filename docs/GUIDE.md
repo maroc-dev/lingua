@@ -88,7 +88,7 @@ The last subtitles, with the names of the speakers. Each one is forgotten five m
 
 ## Settings
 
-The colour of the words being said, text size, background, theme and shortcuts.
+The colour of the words being said, text size, background, theme, updates and shortcuts.
 
 **Discord names**: press **Connect** and approve in Discord to see who said each line. When you add Discord as a source,
 Lingua asks whether to show who is speaking. Press **Connect** and approve in Discord, or **Not now** and connect later in
@@ -103,8 +103,18 @@ them.
 
 ## Updating and removing Lingua
 
-Lingua looks for a new version once a day and shows an **Update** button when there is one. It never updates by itself. If an
-update stops halfway, run `Lingua-Setup.exe` again. That repairs Lingua and keeps your settings.
+Lingua looks for a new version when it starts and every six hours. When there is one, an **Update** button appears on the left.
+Press it and confirm: Lingua downloads the new version, closes for a moment and opens again. **Check for updates** in **Settings**
+looks at once.
+
+**Update automatically** in **Settings** is off until you turn it on. Then Lingua downloads a new version while no source listens,
+and installs it the next time you start Lingua. It never closes by itself and never downloads while a source listens. The button
+on the left says **Restart to update** when the new version is ready, and installs it at once. If that goes wrong, Lingua opens as
+always and does not try the same version by itself again.
+
+If an update stops halfway, run
+[Lingua-Setup.exe](https://github.com/maroc-dev/lingua/releases/latest/download/Lingua-Setup.exe) again. That repairs Lingua and
+keeps your settings.
 
 Uninstalling removes the language models and keeps your settings. [Privacy](../PRIVACY.md#how-to-delete-it) says how to delete
 everything.

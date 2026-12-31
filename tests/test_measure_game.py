@@ -81,7 +81,7 @@ def lingua(tmp_path, monkeypatch):
 
     def notes():
         shift = time.perf_counter() - time.monotonic() + now
-        found = [(kind, None if math.isnan(delay) else delay, number, round(began - shift, 2), round(ended - shift, 2))
+        found = [(kind, None if math.isnan(delay) else delay, number, round(began - shift, 1), round(ended - shift, 1))  # Windows counts in steps of 16 ms
                  for kind, _, delay, number, began, ended in told]
         told.clear()
         return found

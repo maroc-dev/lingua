@@ -1,16 +1,16 @@
 """How subtitles and the app look, and the shortcuts."""
 from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtGui import QColor, QPainter
-from PyQt5.QtWidgets import QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QCheckBox, QVBoxLayout, QWidget
 
-from lingua import theme
+from lingua import VERSION, theme
 from lingua.discord_card import DiscordCard
 from lingua.engine import Subtitle
 from lingua.identity import EVERYTHING, app_picture
 from lingua.overlay import draw_card
 from lingua.settings import Source
 from lingua.shortcut_rows import ShortcutRows
-from lingua.widgets import AccentChoice, Panel, Row, Segments, heading, section, slider
+from lingua.widgets import AccentChoice, Panel, Row, Segments, button, heading, section, slider
 
 
 class Preview(QWidget):
@@ -50,6 +50,14 @@ class SettingsPage(QWidget):
         self.preview, self.sliders, self.accent = Preview(app), {}, AccentChoice(look.accent)
         self.accent.picked.connect(self._recolor)
         self.shortcuts = ShortcutRows(app)
+        self.look = button("Check for updates", self._look_for_update)
+        self.version = Row(f"Version {VERSION}", self.look)
+        app.updates.found.connect(
+            lambda version: self._answer(f"Version {version} is ready. Install it with the button on the left."))
+        app.updates.nothing.connect(self._nothing)
+        self.automatic = QCheckBox(accessibleName="Update automatically", checked=app.settings.auto_update)
+        self.automatic.setFixedSize(26, 26)
+        self.automatic.toggled.connect(app.use_auto_update)
         page = QVBoxLayout(self)
         for part in (
                 heading("Settings"), self.preview, section("Subtitles"),
@@ -57,7 +65,10 @@ class SettingsPage(QWidget):
                       self._slider("Text size", "Text size", 14, 48, "font_size", 1, str),
                       self._slider("Background", "Background", 0, 100, "background_opacity", 100, "{}%".format),
                       self._slider("Stays for", "Seconds a subtitle stays", 2, 20, "seconds", 1, "{} s".format)),
-                section("App"), Panel(Row("Theme", self.theme)),
+                section("App"), Panel(
+                    Row("Theme", self.theme), self.version,
+                    Row("Update automatically", self.automatic,
+                        detail="Downloads a new version while no source listens and installs it at the next start")),
                 section("Shortcuts"), self.shortcuts,
                 section("Discord"), DiscordCard(app)):
             page.addWidget(part)
@@ -78,6 +89,22 @@ class SettingsPage(QWidget):
         self.accent.show_color(self.app.settings.look.accent)
         self.preview.sample.look = look
         self.preview.update()
+        self.automatic.blockSignals(True)
+        self.automatic.setChecked(self.app.settings.auto_update)
+        self.automatic.blockSignals(False)
+
+    def _look_for_update(self):
+        self.look.setEnabled(False)
+        self.version.say("Asking GitHub")
+        self.app.updates.check()
+
+    def _answer(self, text):
+        self.look.setEnabled(True)
+        self.version.say(text)
+
+    def _nothing(self, text):
+        if not self.look.isEnabled():  # somebody asked, the regular check stays silent
+            self._answer(text)
 
     def _recolor(self, color):
         self.app.change_look("accent", color)
