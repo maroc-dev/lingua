@@ -119,8 +119,9 @@ A loss that the game alone also shows against itself is marked as noise. Close o
 below the budget, or the table says nothing.
 
 **The budget for the average frames is not met on the PCs measured here.** One source that talks costs 3 to 7% of them on
-eight real cores and 3 to 18% on two, instead of at most 3%. On two real cores the slowest one percent stayed within its 5%
-with a game on every thread, but not in each run with a game on half of them. On eight it lost up to 19%. "Noise" means that the game alone varies by as much. Bold is over the budget.
+eight real cores and 3 to 18% on two, instead of at most 3%. The slowest one percent stayed within
+its 5% in the quietest run on two real cores, but not in every other one. On eight it lost up to 19%. "Noise" means that the
+game alone varies by as much. Bold is over the budget.
 
 ### Windows, two real cores
 
@@ -146,8 +147,12 @@ A silent source costs nothing that can be measured. A game on two threads fills 
 then shares a core with the game, also at the lowest priority. Staying below 3% there would take about a quarter of the
 calculation of today, so a much smaller speech model or a processor with more real cores.
 
-Two earlier runs on other machines of the same kind: with one source the game on 4 threads lost 4.2 and 2.7% (noise 4.3 and
-6.9%), the game on 2 threads 11.2 and 17.7%. In the second of them that game also lost 7.7% of its slowest one percent.
+Four more runs on other machines of the same kind, with one source:
+
+| Game | Average frames | Noise | Slowest 1% |
+|---|---|---|---|
+| 4 of 4 threads | -4.2, -2.7, -6.9, -4.9% | 4.3, 6.9, 3.9, 5.0% | noise in three runs, -47.2% in one (noise 24.0%) |
+| 2 of 4 threads | -11.2, -17.7, -15.5, -14.2% | 0.7 to 2.0% | -3.2 to -8.1% |
 
 #### Most subtitles are missing when a game needs the whole PC
 
@@ -158,15 +163,17 @@ With "Game first", which is on from the start, Lingua gets too little time on su
 |---|---|---|---|
 | without a pause, no game | all | all | 0.57 s / 0.64 s |
 | without a pause, game on 4 of 4 threads | **8 of 60 s** | 8 s | 6.77 s / 8.19 s |
+| the same in two other runs | **8 and 3 of 60 s** | 6 and 2 s | 6.82 and 7.43 s / 8.54 and 9.11 s |
+| the same two with "Subtitles first" | 60 and **45 of 60 s** | all and 48 s | 1.69 and 5.46 s / 1.94 and 5.56 s |
 | 5 s of speech, 5 s of silence, no game | all, 31 s | 31 s | 0.59 s / 0.66 s |
 | the same, game on 4 of 4 threads | **18 of about 31 s** | 16 s | 5.89 s / 7.35 s |
 
 Nothing of what was missing had reached the history by the end of that minute. After a minute Lingua drops it.
 
-**If that happens on your PC, open Languages and choose "Subtitles first" next to "When your PC is fully busy".** The words
-then came after 0.7 instead of 4.3 seconds. It costs the game 9.0% instead of 4.2% of its average frames and 7.7% instead of
-2.2% of its slowest one percent. Those numbers come from turns of 6 seconds. For a whole minute it was measured on
-[eight real cores](#16-logical-processors-eight-real-cores), where it brought almost all words back. A frame limit in the
+**If that happens on your PC, open Languages and choose "Subtitles first" next to "When your PC is fully busy".** In a
+whole minute that brought back all words on one machine and three quarters of them on a slower one. On
+[eight real cores](#16-logical-processors-eight-real-cores) it brought back almost all. In turns of 6 seconds it cost the game
+9.0% instead of 4.2% of its average frames and 7.7% instead of 2.2% of its slowest one percent. A frame limit in the
 game that leaves some processor time free should help as well, but that was not measured.
 
 ### 16 logical processors, eight real cores
@@ -230,7 +237,12 @@ When a game needs every thread, hearing again hardly happens with "Game first". 
 | game on 16 of 16 threads, "Game first" | 1 / 0 | 1 / 0 |
 | the same with "Subtitles first" | 10 / 0 | 1 / 2 |
 
-The other sentences keep their live words. Windows was not measured with this turned on.
+The other sentences keep their live words.
+
+**On Windows with two real cores**, on the processor: a game on 2 of 4 threads lost **28.2%** of its average frames and **41.7%** of
+its slowest one percent, with one frame of 156 ms. That run was noisy (11.5% and 14.8%), but without hearing again the same
+game lost 11 to 18%. A game on 4 of 4 threads lost 3.5%, because no sentence was heard again at all. Memory grew from 1.1 to
+1.8 GB. On such a PC, leave it off while you play. The graphics card was not measured on Windows.
 
 ## What Lingua does about it
 
