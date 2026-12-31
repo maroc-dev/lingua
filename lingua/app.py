@@ -13,7 +13,8 @@ from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 import lingua
 from lingua import models, settings, source_menu, theme
 from lingua.dictionary import Dictionary
-from lingua.discord import Discord
+from lingua.discord import _PROGRAMS, Discord
+from lingua.discord_card import DiscordDialog
 from lingua.engine import STALE_SECONDS, STOPPED, Engine
 from lingua.history import History
 from lingua.hotkeys import Hotkeys, parse
@@ -199,6 +200,7 @@ class App(QObject):
         self._edit(None)
 
     def _edit(self, source):
+        before = _program(source.path) if source else ""
         dialog = SourceDialog(self.settings, source, self.window)
         if not dialog.exec_():
             return
@@ -219,8 +221,18 @@ class App(QObject):
         session = self.engine.sessions.get(source.id)
         if not (session and session.paused):  # only Resume ends a pause
             self.start_source(source)
+        if _program(source.path) != before:
+            self._ask_discord(source)
 
     edit_source = _edit
+
+    def _ask_discord(self, source):
+        _, active, stopping, _ = self.discord.state()
+        if _program(source.path) not in _PROGRAMS or not source.speakers or active and not stopping:
+            return
+        for old in self.window.findChildren(DiscordDialog):
+            old.close()
+        DiscordDialog(self, self.window).show()  # not exec_: everything else goes on
 
     def use_speech_model(self, key):
         if key == self.settings.speech_model:
@@ -331,6 +343,10 @@ class App(QObject):
             overlay.set_editing(self.editing)
         self.edit_action.setText("Done moving" if self.editing else "Move subtitles")
         self.window.dashboard.show_editing()
+
+
+def _program(path):
+    return path.replace("\\", "/").rsplit("/", 1)[-1].casefold()
 
 
 def _ask_running(name, message):
