@@ -41,6 +41,9 @@ class FakeDiscord:
         self.pong = None
         self.commands = []
         self.refuse = {}  # command or event: the error codes of its next answers
+        self.scopes = []
+        self.allowed = [["rpc.voice.read"]]
+        self.reason = "invalid_scope"
 
     async def serve(self, reader, writer):
         task = asyncio.current_task()
@@ -65,12 +68,13 @@ class FakeDiscord:
                     data, answer = {"code": codes.pop(0), "message": "foreign-message-must-not-leak"}, "ERROR"
                 elif command == "AUTHORIZE":
                     assert args["client_id"] == APP
-                    assert args["scopes"] == ["rpc.voice.read"]
+                    self.scopes.append(args["scopes"])
                     assert args["prompt"] == "consent"
                     assert args["code_challenge_method"] == "S256"
                     self.approvals.append(args)
-                    if self.deny:
-                        data = {"code": 5000, "message": "OAuth2 Error: access_denied: foreign-message-must-not-leak"}
+                    if self.deny or args["scopes"] not in self.allowed:
+                        reason = "access_denied" if self.deny else self.reason
+                        data = {"code": 5000, "message": f"OAuth2 Error: {reason}: foreign-message-must-not-leak"}
                         answer = "ERROR"
                     else:
                         data = {"code": "local-test-code"}
@@ -276,6 +280,44 @@ def test_refused_built_in_id_explains_itself(transport, built_in):
             client.connect()
             await until(lambda: not client.state()[1])
             assert client.state() == (f"{discord._NOT_INVITED} (Discord: 5000 access_denied)", False, False, True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["invalid_scope", ""])  # Discord also sends a refusal without a reason
+def test_discord_that_wants_the_general_permission_too_gets_asked_once_more(transport, monkeypatch, reason):
+    fake_oauth(monkeypatch)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.allowed, server.reason = [["rpc", "rpc.voice.read"]], reason
+        async with running(server, transport):
+            client = listening(Settings(discord_client_id=APP))
+            client.connect()
+            try:
+                await until(lambda: client.state()[0] == "Connected to Discord voice.")
+                assert server.scopes == [["rpc.voice.read"], ["rpc", "rpc.voice.read"]]
+            finally:
+                await close(client)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_an_account_that_is_no_tester_is_told_so(transport, built_in, own):
+    built_in.write_text("" if own else APP)
+
+    async def scenario():
+        server = FakeDiscord()
+        server.allowed = []
+        async with running(server, transport):
+            client = discord.Discord(Settings(discord_client_id=APP if own else ""))
+            await until(lambda: not client.state()[1])
+            client.connect()
+            await until(lambda: not client.state()[1])
+            text = discord._NOT_TESTER if own else discord._NOT_INVITED
+            assert client.state() == (f"{text} (Discord: 5000 invalid_scope)", False, False, not own)
+            assert len(server.scopes) == 2
 
     asyncio.run(scenario())
 

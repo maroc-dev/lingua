@@ -25,12 +25,11 @@ class DiscordCard(Card):
         self.status = label(kind="muted", wrap=True)
         self.note = label("Discord will ask for your permission.", "muted", wrap=True)
         self.guide = _linked(
-            ("Your own free application works without an invitation.<br>" if self.built_in else
-             "Until Discord approves Lingua, you need your own free application.<br>")
-            + '1. Open the <a href="https://discord.com/developers/applications">Discord Developer Portal</a> '
-            'and choose New Application.<br>'
+            '1. Open the <a href="https://discord.com/developers/applications">Discord Developer Portal</a> '
+            'and create your own free application.<br>'
             '2. On the OAuth2 page, turn on Public Client, add the redirect http://localhost and save.<br>'
-            '3. Copy the Application ID from General Information. Paste it here and connect.',
+            '3. On the App Testers page, invite your own Discord account. Accept the invitation Discord sends you.<br>'
+            '4. Copy the Application ID from General Information. Paste it here and connect.',
             "Discord application setup guide")
         self.client_id = QLineEdit(app.settings.discord_client_id)
         self.client_id.setAccessibleName("Discord application ID")

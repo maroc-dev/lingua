@@ -27,6 +27,8 @@ _HEADER = struct.Struct("<II")
 _MAX_FRAME = 1024 * 1024
 _MAX_AVATAR = 64 * 1024
 _SCOPE = "rpc.voice.read"
+# Reading voice is all Lingua needs, but Discord refuses that alone for some applications and accepts it beside "rpc".
+_SCOPES = ([_SCOPE], ["rpc", _SCOPE])
 # Discord only gives a sign-in to an application with this address under Redirects, and wants it named when the code is
 # exchanged. Nothing is ever opened there: the code comes through the local connection.
 _REDIRECT = "http://localhost"
@@ -39,12 +41,15 @@ _CHANNEL_EVENTS = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELE
 _PROGRAMS = ("discord.exe", "discordptb.exe", "discordcanary.exe")
 # https://docs.discord.com/developers/topics/opcodes-and-status-codes#rpc
 _NO_CHANNEL, _WRONG_ID = 4005, 4007
-_NO_ACCESS = (4006, 4009, 5000)  # no permission, bad token, OAuth2 error
+_OAUTH = 5000
+_NO_ACCESS = (4006, 4009, _OAUTH)  # no permission, bad token, OAuth2 error
 _AVATAR = r"(?:a_)?[a-f0-9]{32}"
 BUILT_IN = asset("discord-app-id.txt")  # written by the build, because Discord forbids IDs in public code
 # Discord does not document how a cancelled approval differs from an account it does not let in, so this fits both.
-_NOT_INVITED = ("Discord did not give permission. Until Discord approves Lingua, only invited people can connect this "
-                "way, but your own ID works too.")
+_NOT_INVITED = ("Discord did not give permission. Lingua's own ID works only for people who were invited as App Testers "
+                "and accepted. Without an invitation, use your own ID.")
+_NOT_TESTER = ("Discord does not let this account use the application. Add it under App Testers in the Developer Portal, "
+               "accept the invitation and connect again.")
 
 
 @dataclass(frozen=True)
@@ -359,18 +364,28 @@ async def _token_request(http, client_id, **form):
 async def _authorize(rpc, http, client_id):
     verifier = secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
-    try:
-        result = await rpc.call("AUTHORIZE", {
-            "client_id": client_id, "scopes": [_SCOPE], "prompt": "consent",
+
+    async def ask(scopes):
+        return await rpc.call("AUTHORIZE", {
+            "client_id": client_id, "scopes": scopes, "prompt": "consent",
             "code_challenge": challenge, "code_challenge_method": "S256",
         }, timeout=120)
+
+    try:
+        try:
+            result = await ask(_SCOPES[0])
+        except _Refused as error:
+            if error.code != _OAUTH or "access_denied" in str(error):  # the user said no
+                raise
+            result = await ask(_SCOPES[1])
     except TimeoutError:
         raise _UserAction("Discord approval did not finish. Connect again and approve in Discord.") from None
     except _Refused as error:
         if error.code == _WRONG_ID:
             raise
         if error.code in _NO_ACCESS:
-            raise _Denied("Discord did not give permission. Connect again and approve in Discord.", error) from None
+            raise _Denied(_NOT_TESTER if "invalid_scope" in str(error) else
+                          "Discord did not give permission. Connect again and approve in Discord.", error) from None
         # No automatic retry, it would open Discord's question again and again.
         raise _Unfinished(f"Discord did not finish the approval. Connect again. (Discord: {error})") from None
     return await _token_request(http, client_id, grant_type="authorization_code", redirect_uri=_REDIRECT,
