@@ -646,6 +646,41 @@ def test_every_finished_translation_is_on_the_screen_until_it_was_read(box, cloc
                         assert talk[number + 1][0].split()[0] in shown(box)  # and then the live words again
 
 
+TALK = {"en": "We have to cross the old bridge.", "de": "Wir müssen die alte Steinbrücke überqueren.",
+        "pt": "Precisamos atravessar a velha ponte.", "ru": "Нам нужно перейти старый мост.",
+        "ja": "食事が終わったらすぐ行こう。", "zh": "我们必须穿过那座石桥。", "ko": "지금 바로 다리를 건너야 해."}
+
+
+def drawn(card, subtitle):
+    """The letters of its translation that are drawn inside the card."""
+    return {block.offset + index for block in card.text if block.subtitle is subtitle and block.sentence == subtitle.translated
+            for line in block.lines()
+            if card.clip.adjusted(-1, -1, 1, 1).contains(line.naturalTextRect().translated(block.pos + card.origin))
+            for index in range(line.textStart(), line.textStart() + line.textLength())}
+
+
+@pytest.mark.parametrize("language", TALK)
+@pytest.mark.parametrize("size", [(260, 116), (372, 116), (464, 146), (653, 208)])
+def test_a_preview_never_cuts_a_translation_nobody_could_read(qt, size, language):
+    """Next to a preview as much of it is drawn as when it has the box for itself."""
+    text, area = TALK[language], QRect(0, 0, *size)
+    source = Source("App", listen="de" if language == "en" else "en", learn=language)
+    for font in range(14, 49):
+        for lines in (1, 2, 3, 4) if font % 8 == 0 else (2,):
+            for reading in (False, True) if language in ("ja", "zh") else (False,):
+                source.look.font_size, source.look.lines, source.look.show_reading = font, lines, reading
+                final = Subtitle("x", "Let’s go now.", text, 0, line=1,
+                                 readings=tuple((letter, "よみ") for letter in text) if reading else ())
+                alone = drawn(overlay.CardLayout(area, source, "App", [final], False, unread=[final]), final)
+                before = None
+                for original, translated in (("Why?", ""), ("Why should we do that now", text[:6]),
+                                             ("Why should we do that now, nobody is waiting", text * 2)):
+                    preview = Subtitle("x", original, translated, 0, line=2, final=False)
+                    before = overlay.CardLayout(area, source, "App", [final, preview], False, before=before, unread=[final])
+                    assert drawn(before, final) >= alone, (font, lines, reading, original)
+                    assert before.text
+
+
 def test_the_first_words_show_in_large_text(box):
     box.set_state(LISTENING)
     box.resize(300, 116)

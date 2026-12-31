@@ -5,7 +5,7 @@ import urllib.error
 from PyQt5.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPalette, QPen, QPixmap
 from PyQt5.QtWidgets import (QButtonGroup, QColorDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QRadioButton,
-                             QSizePolicy, QSlider, QVBoxLayout, QWidget)
+                             QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from lingua import models, theme
 
@@ -186,6 +186,41 @@ def slider(name, low, high, value, show, change, step=1, width=44):
     return both, bar, lambda number: shown.setText(show(number))
 
 
+class Choices(QButtonGroup):
+    """Buttons of which one is chosen. Tab and the arrows reach each of them and choose none, because a choice can start
+    a download or load a model. Space, Enter or a click chooses."""
+
+    def addButton(self, button, number=-1):
+        super().addButton(button, number)
+        button.installEventFilter(self)
+        self._open_to_tab()
+
+    def _open_to_tab(self):
+        for button in self.buttons():
+            button.setFocusPolicy(Qt.TabFocus)  # Qt takes it from all but the one that has the focus
+
+    def eventFilter(self, button, event):
+        if event.type() == QEvent.FocusOut:
+            self._open_to_tab()
+        elif event.type() == QEvent.KeyPress:
+            step = {Qt.Key_Left: -1, Qt.Key_Up: -1, Qt.Key_Right: 1, Qt.Key_Down: 1}.get(event.key())
+            if step:
+                usable = [other for other in self.buttons() if other.isEnabled() and other.isVisible()]
+                target = usable[(usable.index(button) + step) % len(usable)]
+                target.setFocus(Qt.TabFocusReason)
+                area = target.parentWidget()
+                while area and not isinstance(area, QScrollArea):
+                    area = area.parentWidget()
+                if area:
+                    area.ensureWidgetVisible(target)
+                return True
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+                button.click()
+                return True
+            self._open_to_tab()
+        return super().eventFilter(button, event)
+
+
 class Segments(QFrame):
     """A choice between a few short words."""
     picked = pyqtSignal(int)
@@ -197,7 +232,7 @@ class Segments(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(2, 2, 2, 2)
         row.setSpacing(0)
-        self.group = QButtonGroup(self)
+        self.group = Choices(self)
         for number, name in enumerate(names):
             part = QPushButton(name, checkable=True, checked=number == chosen, focusPolicy=Qt.TabFocus, autoDefault=False)
             self.group.addButton(part, number)
@@ -250,7 +285,7 @@ class AccentChoice(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self.group = QButtonGroup(self)
+        self.group = Choices(self)
         for number, (name, value) in enumerate(theme.ACCENTS.items()):
             swatch = Swatch(name, value)
             self.group.addButton(swatch, number)

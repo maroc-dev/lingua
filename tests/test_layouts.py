@@ -7,11 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
+from PyQt5.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PyQt5.QtGui import QHelpEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QWidget
 
-from lingua import app, engine, hotkeys, layouts, overlay, settings
+from lingua import app, engine, hotkeys, layouts, models, overlay, settings, source_dialog
 from lingua.pages.layouts import LayoutsPage
 from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
 from voxgo.audio import process_loopback
@@ -111,6 +112,7 @@ def test_switching_applies_at_once_and_keeps_overlays_and_capture(lingua, monkey
 
 def test_a_custom_profile_leaves_sources_it_does_not_know(lingua):
     game, chat = lingua.settings.sources
+    game.place = settings.Place("", 0.0, 0.0, 0.3, 0.1)
     lingua.layouts.create("Mine")
     del lingua.layouts.get("Mine").sources[chat.id]
     lingua.layouts.switch("Gaming")
@@ -647,3 +649,132 @@ def test_a_new_user_starts_with_communication_and_the_form_still_counts(qt, monk
 
 def test_someone_with_sources_from_before_layouts_keeps_their_arrangement(lingua):
     assert lingua.layouts.active == "Custom" and lingua.settings.sources[0].place == settings.Place()
+
+
+def _add(lingua, monkeypatch, name):
+    monkeypatch.setattr(lingua, "start_source", lambda source: None)
+    monkeypatch.setattr(app, "SourceDialog", lambda *_: SimpleNamespace(
+        exec_=lambda: True, source=settings.Source(name, f"C:/{name}.exe")))
+    lingua.add_source()
+    return lingua.settings.sources[-1]
+
+
+@pytest.mark.parametrize("name", ["Gaming", "Cinema", "Communication", "Custom"])
+@pytest.mark.parametrize("area", [(683, 340), (560, 300)])
+def test_four_boxes_never_cover_each_other_while_there_is_room(lingua, monkeypatch, name, area):
+    for source in list(lingua.settings.sources):
+        lingua.remove_source(source)
+    _screens(monkeypatch, Screen("A", 0, 0, *area))
+    monkeypatch.setitem(layouts.KINDS, "cinema", (layouts.KINDS["cinema"][0], (0.3, 0.6, 0.4, 0.3, 0.1)))  # or four never fit
+    lingua.layouts.switch(name)
+    for number in range(4):
+        _add(lingua, monkeypatch, f"App{number}")
+        assert _apart(lingua), number
+    for other in ("Gaming", "Cinema", "Communication", "Custom", name):
+        lingua.layouts.switch(other)
+        assert _apart(lingua), other
+    places = [layouts.to_rect(source.place, layouts.QGuiApplication.screens(), layouts.QGuiApplication.primaryScreen())
+              for source in settings.load().sources]
+    assert places == [box.geometry() for box in lingua.overlays.values()]  # and so after the next start
+
+
+@pytest.mark.parametrize("why", ["dragged", "locked"])
+def test_room_for_a_new_box_never_moves_a_chosen_or_locked_one(lingua, monkeypatch, why):
+    for source in list(lingua.settings.sources):
+        lingua.remove_source(source)
+    _screens(monkeypatch, Screen("A", 0, 0, 683, 340))
+    kept = lingua.overlays[_add(lingua, monkeypatch, "App0").id]
+    assert kept.source.place.automatic
+    corner, middle = QRect(0, 224, 260, 116), QRect(210, 112, 260, 116)
+
+    def put(rect):
+        kept.move_to(rect)
+        assert not kept.source.place.automatic
+        if why == "locked":
+            kept.source.place.automatic = kept.source.locked = True
+    put(corner)
+    for number in range(1, 4):
+        _add(lingua, monkeypatch, f"App{number}")
+        assert _apart(lingua) and kept.geometry() == corner
+    for source in lingua.settings.sources[1:]:
+        lingua.remove_source(source)
+    put(middle)
+    for number in range(1, 4):  # nothing fits beside it now
+        _add(lingua, monkeypatch, f"App{number}")
+        assert kept.geometry() == middle
+
+
+def test_a_place_from_an_older_file_counts_as_chosen(lingua, data):
+    saved = json.loads((data / "settings.json").read_text(encoding="utf-8"))
+    for source in saved["sources"]:
+        source["place"].pop("automatic")
+    (data / "settings.json").write_text(json.dumps(saved), encoding="utf-8")
+    assert not any(source.place.automatic for source in settings.load().sources)
+    lingua.settings.sources[0].place.automatic = True
+    lingua.save()
+    assert [source.place.automatic for source in settings.load().sources] == [True, False]
+
+
+def test_a_layout_that_does_not_know_a_box_does_not_put_it_on_another(lingua, monkeypatch):
+    game, chat = lingua.settings.sources
+    game.place, chat.place = settings.Place("", 0.32, 0.4, 0.36, 0.2), settings.Place("", 0.0, 0.0, 0.3, 0.1)
+    lingua.layouts.arrange()
+    lingua.layouts.switch("Gaming")
+    _add(lingua, monkeypatch, "New")
+    lingua.layouts.switch("Custom")
+    assert _apart(lingua)
+
+
+def test_boxes_that_grow_with_the_text_move_apart(qt, monkeypatch):
+    places = [settings.Place("A", 0.2, y, 0.6, 0.12, automatic=True) for y in (0.2, 0.46, 0.31)]
+    settings.save(settings.Settings(ready=True, sources=[
+        settings.Source(f"App{i}", f"C:/{i}.exe", look=settings.Look(font_size=14), place=place)
+        for i, place in enumerate(places)]))
+    lingua, main = app.App(qt), Screen("A", 0, 0, 1920, 1040)
+    lingua.tray.hide()
+    _screens(monkeypatch, main)
+    monkeypatch.setattr(overlay.Overlay, "screen", lambda self: main)
+    lingua.layouts.arrange()
+    assert _apart(lingua)
+    lingua.change_look("lines", 2)
+    lingua.change_look("font_size", 48)
+    QTest.qWait(600)
+    assert _apart(lingua) and all(box.height() > 300 for box in lingua.overlays.values())
+    lingua.window.close()
+
+
+@pytest.mark.parametrize("name", ["Gaming", "Cinema", "Custom"])
+def test_the_original_words_are_shown_as_the_form_says(lingua, monkeypatch, name):
+    monkeypatch.setattr(source_dialog, "list_applications", lambda: [])
+    monkeypatch.setattr(models, "installed", lambda key: True)
+    monkeypatch.setattr(lingua, "start_source", lambda source: None)
+    lingua.layouts.switch(name)
+    for wanted in (None, True, False):
+        def fill(form):
+            assert form.original.isChecked() is (name != "Cinema")  # what the layout in use does
+            if wanted is not None:
+                form.original.setChecked(wanted)
+            form.go.click()
+            return True
+        monkeypatch.setattr(source_dialog.SourceDialog, "exec_", fill)
+        lingua.add_source()
+        new = lingua.settings.sources[-1]
+        assert new.look.show_original is (name != "Cinema" if wanted is None else wanted)
+        assert new.look.font_size == layouts.KINDS[name.lower()][0].get("font_size", settings.Look().font_size)
+        assert settings.load().sources[-1].look == new.look
+        lingua.remove_source(new)
+
+
+def test_a_long_layout_name_leaves_the_buttons_in_the_window(qt, lingua):
+    name = "Bildschirmübertragungsanwendung"
+    lingua.layouts.create(name)
+    window = lingua.window
+    window.resize(683, 340)
+    window.show()
+    index = list(window.pages).index(LayoutsPage)
+    window.open_page(index)
+    qt.processEvents()
+    assert window._pages.widget(index).horizontalScrollBar().maximum() == 0
+    label = window.pages[LayoutsPage].cards[name].name
+    QApplication.sendEvent(label, QHelpEvent(QEvent.ToolTip, QPoint(1, 1), QPoint(1, 1)))
+    assert label.text() == label.toolTip() == name

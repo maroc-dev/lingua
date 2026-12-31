@@ -27,23 +27,31 @@ def defaults(kind, sources):
     """What a profile of this kind holds for these sources, stacked upwards in their order. The look starts from
     Look(), so a slider moved in another profile does not leak into it."""
     changes, (x, y, width, height, step) = KINDS[kind]
-    return {source.id: {"place": Place("", x, max(0.0, y - i * step), width, height),
+    return {source.id: {"place": Place("", x, max(0.0, y - i * step), width, height, automatic=True),
                         "look": replace(Look(), **changes), "visible": True} for i, source in enumerate(sources)}
 
 
+def new_look(settings):
+    """What a source added now starts with: the look of the layout in use, in the colour the user chose."""
+    kind = next((profile.kind for profile in settings.layouts if profile.name == settings.active_layout), "custom")
+    return replace(settings.look if kind == "custom" else Look(), **KINDS[kind][0], accent=settings.look.accent)
+
+
 def _overlapped(one, other):
-    """Whether two stored places overlap, which the user then wants."""
-    return one.screen == other.screen and (one.x < other.x + other.width and other.x < one.x + one.width
-                                           and one.y < other.y + other.height and other.y < one.y + one.height)
+    """Whether two stored places overlap and the user wants that. Lingua never does, so not if it picked both."""
+    return (not (one.automatic and other.automatic) and one.screen == other.screen
+            and (one.x < other.x + other.width and other.x < one.x + one.width
+                 and one.y < other.y + other.height and other.y < one.y + one.height))
 
 
 def _free(rect, others, area):
-    """The nearest place, up, down, left or right of the others, that keeps rect on its screen and off them."""
-    moves = [(0, other.top() - GAP - 1 - rect.bottom()) for other in others]
-    moves += [(0, other.bottom() + GAP + 1 - rect.top()) for other in others]
-    moves += [(other.left() - GAP - 1 - rect.right(), 0) for other in others]
-    moves += [(other.right() + GAP + 1 - rect.left(), 0) for other in others]
-    free = [moved for moved in (rect.translated(dx, dy) for dx, dy in moves)
+    """The nearest place that keeps rect on its screen and off the others."""
+    width, height = rect.width(), rect.height()
+    xs, ys = [rect.x(), area.left(), area.right() + 1 - width], [rect.y(), area.top(), area.bottom() + 1 - height]
+    for other in others:
+        xs += other.left() - GAP - width, other.right() + 1 + GAP
+        ys += other.top() - GAP - height, other.bottom() + 1 + GAP
+    free = [moved for moved in (QRect(x, y, width, height) for x in xs for y in ys)
             if area.contains(moved) and not any(moved.intersects(other) for other in others)]
     return min(free, key=lambda moved: (moved.center() - rect.center()).manhattanLength(), default=None)
 
@@ -55,35 +63,63 @@ def _at_edges(rect, area):
             for y in (rect.y(), area.top(), area.bottom() + 1 - rect.height())]
 
 
-def fit(places, screens, primary):
-    """Rectangles for the stored places on the screens there are now. Every one is fully visible, and one that now
-    covers another it did not cover before moves. Every order is tried, at most 24 for four overlays, and the one
-    that leaves the fewest overlaps, moves the fewest and moves them the shortest way wins. The places stay as they are."""
-    start = [to_rect(place, screens, primary) for place in places]
-    areas = [next((s for s in screens if s.name() == place.screen), primary).availableGeometry() for place in places]
-
-    def attempt(order, first=None):
+def _untangle(start, areas, wanted, fixed, easy):
+    """Move rectangles that cover each other apart. Every order is tried, at most 24 for four overlays, and the one
+    that leaves the fewest overlaps, moves the fewest and moves them the shortest way wins. wanted(i, j): this overlap
+    may stay. fixed: indices that never move. easy: those that move before any other does."""
+    def attempt(order, wishes=start):
         rects = list(start)
-        if first:
-            rects[order[0]] = first
         for done, i in enumerate(order):
-            others = [rects[j] for j in order[:done] if not _overlapped(places[i], places[j])]
+            rects[i] = wishes[i]
+            others = [rects[j] for j in (*fixed, *order[:done]) if not wanted(i, j)]
             if any(rects[i].intersects(other) for other in others):
                 # no room at all on a tiny screen: overlapping is better than leaving the screen
                 rects[i] = _free(rects[i], others, areas[i]) or rects[i]
         return rects
 
     def cost(rects):
-        overlaps = sum(rects[i].intersects(rects[j]) and not _overlapped(places[i], places[j])
-                       for i in range(len(rects)) for j in range(i))
-        moved = [(rect.center() - first.center()).manhattanLength() for rect, first in zip(rects, start) if rect != first]
-        return overlaps, len(moved), sum(moved)
-    orders = list(itertools.permutations(range(len(places))))
+        overlaps = sum(rects[i].intersects(rects[j]) and not wanted(i, j) for i in range(len(rects)) for j in range(i))
+        moved = [i for i, rect in enumerate(rects) if rect != start[i]]
+        return overlaps, len(set(moved).difference(easy)), len(moved), sum(
+            (rects[i].center() - start[i].center()).manhattanLength() for i in moved)
+    orders = list(itertools.permutations(i for i in range(len(start)) if i not in fixed))
     best = min(map(attempt, orders), key=cost)
-    if cost(best)[0]:  # one in the middle can leave no room on either side, so try with one at an edge or corner
-        best = min([best, *(attempt(order, first) for order in orders
-                            for first in _at_edges(start[order[0]], areas[order[0]]))], key=cost)
+    if cost(best)[0]:  # what stands in the middle can leave no room on either side, so begin at an edge or corner
+        edges = [_at_edges(rect, area) for rect, area in zip(start, areas)]
+        best = min([best, *(attempt(order, [edge if i in moved else start[i] for i, edge in enumerate(side)])
+                            for order in orders for side in zip(*edges) for moved in (order[:1], order))], key=cost)
     return best
+
+
+def _screen(place, screens, primary):
+    return next((screen for screen in screens if screen.name() == place.screen), primary)
+
+
+def fit(places, screens, primary, locked=()):
+    """Rectangles for the stored places on the screens there are now. Every one is fully visible, and one that now
+    covers another it did not cover before moves. One the user chose only moves off another such one, and those at the
+    indices in locked never do. The places stay as they are."""
+    start = [to_rect(place, screens, primary) for place in places]
+    chosen = [i for i, place in enumerate(places) if not place.automatic]
+
+    def wanted(i, j):
+        return _overlapped(places[i], places[j])
+    clash = any(start[i].intersects(start[j]) and not wanted(i, j) for i, j in itertools.combinations(chosen, 2))
+    return _untangle(start, [_screen(place, screens, primary).availableGeometry() for place in places], wanted,
+                     set(locked) if clash else {*locked, *chosen},
+                     [i for i in range(len(places)) if i not in chosen])
+
+
+def _with_room(places, locked, screens, primary):
+    """The places again with room for the last one, which is new. Another one moves only if Lingua picked its place,
+    it is not locked and nothing else helps."""
+    start, last = [to_rect(place, screens, primary) for place in places], len(places) - 1
+    areas = [_screen(place, screens, primary) for place in places]
+    rects = _untangle(start, [screen.availableGeometry() for screen in areas],
+                      lambda i, j: last not in (i, j) and start[i].intersects(start[j]),
+                      [i for i in range(last) if locked[i] or not places[i].automatic], [last])
+    return [place if rect == old else replace(to_place(rect, screen), automatic=True)
+            for place, rect, old, screen in zip(places, rects, start, areas)]
 
 
 class Layouts(QObject):
@@ -158,48 +194,50 @@ class Layouts(QObject):
         self._apply(self.get(name))
 
     def _fill(self, profile):
-        """A built-in profile gives a source it has not seen its look and the first of its places that covers no
-        other overlay of it, or else the nearest free one, so Gaming does something for a source added later."""
+        """A profile gives a source it has not seen a place that covers no other overlay of it. In a built-in one that
+        is the first free one of its places, with its look, so Gaming does something for a source added later."""
         qt, sources = QGuiApplication, self.app.settings.sources
         screens, primary = qt.screens(), qt.primaryScreen()
-        taken = [to_rect(profile.sources[source.id]["place"], screens, primary)
-                 for source in sources if source.id in profile.sources]
-        slots = list(defaults(profile.kind, sources).values())
+        known = [source for source in sources if source.id in profile.sources]
+        slots = [] if profile.kind == "custom" else list(defaults(profile.kind, sources).values())
         for i, source in enumerate(sources):
-            if source.id in profile.sources:
+            if source in known:
                 continue
-            free = [slot for slot in slots if not any(to_rect(slot["place"], screens, primary).intersects(rect)
-                                                      for rect in taken)]
-            slot = {**(free[0] if free else slots[i]), "visible": source.visible}
-            rect = to_rect(slot["place"], screens, primary)
-            if not free:
-                screen = next((s for s in screens if s.name() == slot["place"].screen), primary)
-                rect = _free(rect, taken, screen.availableGeometry()) or rect
-                slot["place"] = to_place(rect, screen)
+            taken = [to_rect(profile.sources[other.id]["place"], screens, primary) for other in known]
+            if slots:
+                slot = next((slot for slot in slots if not any(
+                    to_rect(slot["place"], screens, primary).intersects(rect) for rect in taken)), slots[i])
+                slot = {**slot, "visible": source.visible}
+            else:
+                slot = {"place": replace(source.place), "look": replace(source.look), "visible": source.visible}
             profile.sources[source.id] = slot
-            taken.append(rect)
+            known.append(source)
+            if slot["place"].automatic:  # one the user chose elsewhere stays there
+                places = _with_room([profile.sources[other.id]["place"] for other in known],
+                                    [other.locked for other in known], screens, primary)
+                for other, place in zip(known, places):
+                    profile.sources[other.id]["place"] = place
 
     def _load(self, profile, sources):
         """These sources take the profile's place, look and visibility."""
-        if profile.kind != "custom":
-            self._fill(profile)
+        self._fill(profile)
         for source in sources:
-            stored = profile.sources.get(source.id)
-            if stored:  # sources a custom profile does not know keep their place
-                source.place = replace(stored["place"])
-                vars(source.look).update(asdict(stored["look"]))  # an open editor may hold this look
-                source.visible = stored["visible"]
+            stored = profile.sources[source.id]
+            source.place = replace(stored["place"])
+            vars(source.look).update(asdict(stored["look"]))  # an open editor may hold this look
+            source.visible = stored["visible"]
 
     def added(self, source):
-        """A new source gets the active built-in profile's look and a free place before anything remembers it."""
-        accent, original = source.look.accent, source.look.show_original
-        self._load(self.get(self.active), [source])
-        source.look.accent = accent
-        source.look.show_original &= original  # switched off in the form just now
-        overlay = self.app.overlays[source.id]
-        overlay.place()
-        self.uncover(overlay, [other.geometry() for other in self.app.overlays.values() if other is not overlay])
-        overlay.refresh()
+        """A new source gets the active built-in profile's look and a free place before anything remembers it. What was
+        set in the form stays."""
+        accent, original, profile = source.look.accent, source.look.show_original, self.get(self.active)
+        source.place.automatic = True
+        self.remember()  # the others as they are on the screen now
+        del profile.sources[source.id]
+        self._load(profile, self.app.settings.sources)
+        source.look.accent, source.look.show_original = accent, original
+        self.arrange()
+        self.app.overlays[source.id].refresh()
 
     def uncover(self, overlay, others):
         """Move the overlay to the nearest free place if it covers one of these rectangles. They are what the screen
@@ -210,6 +248,8 @@ class Layouts(QObject):
             free = _free(rect, others, screen.availableGeometry())
             if free:
                 overlay.make_room(free)
+            else:  # only by moving others too, once all of them have their new size
+                self._settle.start()
 
     def _apply(self, profile):
         for overlay in self.app.overlays.values():
@@ -224,7 +264,9 @@ class Layouts(QObject):
     def arrange(self):
         """Every overlay again from its stored fractions, on the screens there are now."""
         qt, overlays = QGuiApplication, list(self.app.overlays.values())
-        for overlay, rect in zip(overlays, fit([item.source.place for item in overlays], qt.screens(), qt.primaryScreen())):
+        locked = [i for i, item in enumerate(overlays) if item.source.locked]
+        for overlay, rect in zip(overlays, fit([item.source.place for item in overlays], qt.screens(), qt.primaryScreen(),
+                                               locked)):
             overlay.setGeometry(rect)
 
     def check_name(self, name, old=""):

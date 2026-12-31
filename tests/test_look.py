@@ -1,6 +1,7 @@
 """The accent, the shared parts and the last subtitles on the Dashboard."""
 import json
 import time
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -351,7 +352,8 @@ def test_a_choice_that_is_not_downloaded_is_downloaded_first(qt, lingua, languag
     monkeypatch.setattr(models, "installed", lambda key: key in here)
     monkeypatch.setattr(models, "download", lambda key, progress, cancelled: here.add(key))
     languages.pick("graphics")
-    assert settings.load().check == "off" and not languages.checks["off"].isEnabled()
+    assert settings.load().check == "off" and languages.checks["graphics"].radio.isChecked()
+    assert not languages._have.isEnabled()
     wait(qt, lambda: settings.load().check == "graphics")
     assert languages.checks["off"].isEnabled() and here == {"live", "graphics"}
 
@@ -393,6 +395,153 @@ def test_advanced_opens_with_the_keyboard_and_threads_change_once_when_the_slide
     default = settings.Settings()
     languages._reset()
     assert used[-1] == (default.speech_threads, default.translation_threads) and len(used) == 3
+
+
+@pytest.fixture
+def jobs(monkeypatch, languages):
+    """Only the live model is here, and downloads wait for the test."""
+    started = []
+    monkeypatch.setattr(models, "installed", lambda key: key == "live")
+    monkeypatch.setattr(widgets.Download, "start", lambda job: started.append(job))
+    languages.rebuild()
+    return started
+
+
+def reopen(qt, lingua):
+    lingua.window.open_page(0)
+    lingua.window.open_page(list(lingua.window.pages).index(pages_languages.Languages))
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qt.processEvents()
+
+
+def test_a_download_and_the_last_choice_outlive_the_controls_of_the_page(qt, lingua, languages, jobs):
+    languages.pick("processor")
+    reopen(qt, lingua)
+    jobs[0].progress.emit(5)
+    assert languages.checks["processor"].detail.text() == "Downloading, 5%" and languages.checks["processor"].radio.isChecked()
+    languages.pick("off")
+    assert jobs[0]._cancelled and languages.checks["off"].radio.isChecked()
+    jobs[0].done.emit()  # it was too late to stop
+    assert settings.load().check == lingua.engine.check.kind == "off" and languages.checks["off"].radio.isChecked()
+
+    languages.pick("processor")
+    languages.pick("graphics")
+    languages.pick("processor")
+    assert len(jobs) == 2 and jobs[1]._cancelled  # never two at once
+    jobs[1].failed.emit("")
+    assert [job.keys for job in jobs[2:]] == [["processor"]]
+    languages._speech["base"].radio.click()
+    assert languages._speech["base"].detail.text() == "Downloads next" and len(jobs) == 3
+    jobs[2].done.emit()
+    assert settings.load().check == "processor" and settings.load().speech_model == "live" and jobs[3].keys == ["base"]
+    reopen(qt, lingua)
+    jobs[3].done.emit()
+    assert settings.load().speech_model == "base" and not languages._job and not languages._wanted
+
+
+def test_a_failed_download_says_so_only_to_somebody_who_still_wants_it(qt, lingua, languages, jobs, monkeypatch):
+    told = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *said: told.append(said[2]))
+    languages.pick("processor")
+    languages.pick("off")
+    jobs[0].failed.emit("No connection.")
+    assert not told and not languages._job
+    languages.pick("processor")
+    jobs[1].failed.emit("No connection.")
+    assert told == ["No connection."] and languages.checks["off"].radio.isChecked() and languages._have.isEnabled()
+
+
+def test_threads_that_were_set_are_kept_whatever_comes_next(qt, lingua, languages, monkeypatch):
+    used = []
+    monkeypatch.setattr(lingua.engine, "use_threads", lambda *numbers: used.append(numbers))
+    languages.advanced.head.click()
+    speech, before = languages._bars["speech_threads"], lingua.settings.speech_threads
+    QTest.keyClick(speech, Qt.Key_Right)
+    languages.pick("processor")
+    assert languages._bars["speech_threads"].value() == lingua.settings.speech_threads == before + 1
+    wait(qt, lambda: used)
+    assert used == [(before + 1, lingua.settings.translation_threads)] and settings.load().speech_threads == before + 1
+    languages._bars["speech_threads"].setSliderDown(True)
+    languages._bars["speech_threads"].setValue(before + 3)
+    languages.rebuild()  # the mouse can not let go of it any more
+    wait(qt, lambda: len(used) == 2)
+    QTest.keyClick(languages._bars["speech_threads"], Qt.Key_Right)
+    lingua._close()  # before the models were loaded again
+    assert settings.load().speech_threads == before + 4 and len(used) == 2
+
+
+def test_arrows_and_tab_reach_every_choice_and_choose_none(qt, lingua, languages, jobs):
+    window = lingua.window
+    window.resize(683, 340)
+    qt.processEvents()
+    QApplication.setActiveWindow(window)
+    page, settings_page = window._pages.currentWidget(), window.pages[SettingsPage]
+    before = asdict(lingua.settings)
+    for buttons in ([choice.radio for choice in languages._speech.values()], languages.show_as.group.buttons(),
+                    [choice.radio for choice in languages.checks.values()]):
+        for key, order in ((Qt.Key_Down, buttons[1:] + buttons[:1]), (Qt.Key_Up, buttons[::-1]), (Qt.Key_Tab, buttons[1:])):
+            buttons[0].setFocus()
+            for button in order:
+                QTest.keyClick(QApplication.focusWidget(), key)
+                assert QApplication.focusWidget() is button
+                assert page.viewport().rect().contains(button.mapTo(page.viewport(), button.rect().center()))
+    window.open_page(list(window.pages).index(SettingsPage))
+    for group in (settings_page.theme.group, settings_page.accent.group):
+        buttons = group.buttons()
+        buttons[0].setFocus()
+        for button in buttons[1:] + buttons[:1]:
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Right)
+            assert QApplication.focusWidget() is button
+    assert not jobs and asdict(lingua.settings) == before
+    window.open_page(list(window.pages).index(pages_languages.Languages))
+    for number, (key, press) in enumerate((("processor", Qt.Key_Space), ("graphics", Qt.Key_Return))):
+        languages.checks[key].radio.setFocus()
+        QTest.keyClick(languages.checks[key].radio, press)
+        assert languages.checks[key].radio.isChecked() and languages.checks[key].radio.hasFocus()  # the new one
+        assert len(jobs) == number + 1
+        languages.pick("off")
+        jobs[-1].failed.emit("")
+
+
+def test_a_removal_outlives_the_controls_and_a_second_one_waits(qt, lingua, languages, monkeypatch):
+    here, held, told = {"live", "small", "processor"}, {"small"}, []
+    monkeypatch.setattr(models, "installed", lambda key: key in here)
+    monkeypatch.setattr(models, "remove", lambda key: key in held or here.discard(key))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *said: told.append(said[2]))
+    languages.rebuild()
+
+    def push(title):
+        next(push for push in languages._have.findChildren(QPushButton) if title in push.accessibleName()).click()
+    push("Whisper Small")
+    reopen(qt, lingua)
+    assert not languages._have.isEnabled() and not languages._speech["small"].isEnabled()
+    push("Parakeet")
+    languages._remove("processor", "Parakeet")
+    held.clear()
+    wait(qt, lambda: not languages._going)
+    assert here == {"live", "processor"} and languages._have.isEnabled()
+    push("Parakeet")
+    assert here == {"live"} and not told
+    here.add("small")
+    held.add("small")
+    languages.rebuild()
+    push("Whisper Small")
+    languages._going = "small", 0  # ten seconds later
+    wait(qt, lambda: told)
+    assert languages._have.isEnabled() and "still has this model open" in told[0]
+
+
+def test_removing_asks_who_uses_the_model_now(lingua, languages, monkeypatch):
+    here, asked = {"live", "opus-en-ru"}, []
+    monkeypatch.setattr(models, "installed", lambda key: key in here)
+    monkeypatch.setattr(models, "remove", here.discard)
+    monkeypatch.setattr(QMessageBox, "question", lambda *said: asked.append(said[2]) or QMessageBox.No)
+    languages.rebuild()
+    remove = next(push for push in languages._have.findChildren(QPushButton) if "English to Russian" in push.accessibleName())
+    source = lingua.settings.sources[0]
+    source.listen, source.learn, source.model = "en", "ru", "opus-en-ru"  # with Quick settings, the page stays open
+    remove.click()
+    assert len(asked) == 1 and "opus-en-ru" in here
 
 
 def test_performance_says_how_long_the_second_hearing_takes(lingua, languages):
