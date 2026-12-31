@@ -106,6 +106,8 @@ For maintainers. Merging into `main` is the release:
 2. The version is `VERSION` in `lingua/__init__.py` and the number of the run, such as `0.1.0.61`. The checks add that number.
 3. There is no release when only documents, tests, `tools/`, `.github/`, `pyproject.toml` or `.gitignore` changed.
 4. The notes are the titles of the merged pull requests. Lingua shows their first 2,000 characters before an update, as plain text.
+5. If somebody merges a change of a workflow while the checks of an earlier merge still run, that earlier release can fail. The next one
+   contains both.
 
 Raise `VERSION` in `lingua/__init__.py` and `pyproject.toml` through a pull request when people should notice the change:
 the second number for something new, the first for a big step. It must only go up, and always has three numbers.

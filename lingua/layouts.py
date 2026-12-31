@@ -113,10 +113,12 @@ def fit(places, screens, primary, locked=(), heights=()):
     covers another it did not cover before moves. One the user chose only moves off another such one, and those at the
     indices in locked never do. heights: what each one needs at least, 0 for no matter. The places stay as they are."""
     start = [to_rect(place, screens, primary) for place in places]
+    chosen = [i for i, place in enumerate(places) if not place.automatic]
     for i, height in enumerate(heights):
         area = _screen(places[i], screens, primary).availableGeometry()
-        start[i] = _taller(start[i], min(height, area.height() // len(places) - GAP), area)
-    chosen = [i for i, place in enumerate(places) if not place.automatic]
+        rect = _taller(start[i], min(height, area.height() // len(places) - GAP), area)
+        if not any(rect.intersects(start[j]) and not start[i].intersects(start[j]) for j in {*locked, *chosen} - {i}):
+            start[i] = rect  # below a box that stays where it is, a low one is better than one that jumps over it
 
     def wanted(i, j):
         return _overlapped(places[i], places[j])

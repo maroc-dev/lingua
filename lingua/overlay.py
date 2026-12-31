@@ -738,6 +738,8 @@ class Overlay(QWidget):
 
     def toggle_locked(self):
         self.source.locked = not self.source.locked
+        if self.source.locked:
+            self.make_room(self.geometry())  # it stays as it is shown, which can be higher than the stored place
         self.refresh()
         self.changed.emit()
 

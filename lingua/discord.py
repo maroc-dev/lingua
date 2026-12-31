@@ -604,6 +604,7 @@ class Discord(QObject):
             with self._lock:
                 self._task = None
                 self._past.clear()  # the timer that would do it ended with the loop
+                self._prune_timer = None
                 forget = self._forget or invalid_token
                 self._denied = denied
                 if not forget:
