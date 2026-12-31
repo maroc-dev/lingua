@@ -9,6 +9,7 @@ started this one cannot be captured, because its process tree includes this one.
 import ctypes as C
 from ctypes import wintypes as W
 import os
+import re
 import sys
 import threading
 import time
@@ -144,6 +145,11 @@ def own_voice_problem(path):
     return ""
 
 
+def app_key(path):
+    """The path to compare apps by. Discord, Slack and others move to a new folder app-<version> with every update."""
+    return re.sub(r"(?<=[\\/]app-)\d+\.\d[^\\/]*(?=[\\/])", "", path.casefold())
+
+
 def resolve_target(config):
     """Find a running app by its path, including apps that only live in the tray."""
     path = str(config.process_path or "").casefold()
@@ -151,7 +157,7 @@ def resolve_target(config):
         raise RuntimeError("Select an application first")
     rows = list(_processes())
     found = [process_identity(pid) for pid in root_process(rows, os.path.basename(path))]
-    found = [item for item in found if item and item["path"].casefold() == path]
+    found = [item for item in found if item and app_key(item["path"]) == app_key(path)]
     if not found:
         raise ProcessUnavailable("Waiting for the application to start.")
     target = min(found, key=lambda item: item["started"])

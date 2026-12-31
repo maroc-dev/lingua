@@ -13,6 +13,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QToolTip, QWidget
 
 from lingua import app, engine, hotkeys, layouts, models, overlay, settings, source_dialog
+from lingua.discord import Speaker
 from lingua.pages.layouts import LayoutsPage
 from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
 from voxgo.audio import process_loopback
@@ -676,6 +677,62 @@ def test_four_boxes_never_cover_each_other_while_there_is_room(lingua, monkeypat
     places = [layouts.to_rect(source.place, layouts.QGuiApplication.screens(), layouts.QGuiApplication.primaryScreen())
               for source in settings.load().sources]
     assert places == [box.geometry() for box in lingua.overlays.values()]  # and so after the next start
+
+
+@pytest.mark.parametrize("area", [(1920, 1032), (1536, 816), (1280, 672), (1366, 720)])  # 100%, 125%, 150%, 1366 x 768
+@pytest.mark.parametrize("name", ["Gaming", "Cinema", "Communication", "Custom"])
+@pytest.mark.parametrize("language", ["ja", "de"])
+def test_a_new_box_of_discord_has_room_for_two_people(lingua, monkeypatch, name, area, language):
+    for source in list(lingua.settings.sources):
+        lingua.remove_source(source)
+    _screens(monkeypatch, Screen("A", 0, 0, *area))
+    lingua.layouts.switch(name)
+    game = _add(lingua, monkeypatch, "game")
+    alone = lingua.overlays[game.id].geometry()
+    source = _add(lingua, monkeypatch, "Discord")
+    source.learn, box = language, lingua.overlays[source.id]
+    assert _apart(lingua) and lingua.overlays[game.id].geometry() == alone  # and nothing changes for others
+    texts = {"ja": ("相手チームがどこへ行ったか見た人いる？", "大きな家の後ろにいると思う。"),
+             "de": ("Hat jemand gesehen, wohin das andere Team ging?", "Ich glaube, sie sind hinter dem großen Haus.")}[language]
+    for number, (person, text) in enumerate(zip(("Alexandra", "Sam"), texts)):
+        box.add(engine.Subtitle(source.id, "Did anybody see where the other team went?", text, 0,
+                                speaker=Speaker(person, person), line=number + 1))
+    card = box._card()
+    assert [header.text for header in card.headers] == ["Alexandra · Discord", "Sam · Discord"]
+    assert {block.sentence for block in card.text} >= set(texts)
+    assert not source.look.show_original or sum(block.sentence.startswith("Did") for block in card.text)
+    lingua.layouts.arrange()  # what the next start does
+    assert box.height() == lingua.overlays[source.id].height() and _apart(lingua)
+
+
+def test_only_a_box_that_lingua_placed_gets_taller_for_names(lingua, monkeypatch):
+    _screens(monkeypatch, Screen("A", 0, 0, 1280, 672))
+    lingua.layouts.switch("Communication")
+    source = _add(lingua, monkeypatch, "Discord")
+    box = lingua.overlays[source.id]
+    grown, place = box.geometry(), replace(source.place)
+    assert grown.height() > 200
+    for change in ({"locked": True}, {"speakers": False}, {"path": "C:/Game.exe"}):
+        before = {name: getattr(source, name) for name in change}
+        vars(source).update(change)
+        lingua.layouts.arrange()
+        assert box.height() == round(place.height * 672)
+        vars(source).update(before)
+    lingua.layouts.arrange()
+    assert box.geometry() == grown and source.place == place  # the stored place stays, for other screens
+    box.move_to(QRect(100, 100, 300, 130))
+    lingua.change_look("text_color", "#FFFFFF")
+    lingua.layouts.arrange()
+    assert box.width() == 300 and box.height() < 215  # as before: only for the size of the text
+
+
+def test_an_app_that_updated_itself_still_brings_its_layout(lingua, monkeypatch):
+    old, new = (f"C:/Local/slack/app-4.36.{n}/slack.exe" for n in (140, 141))
+    lingua.layouts.add_app("Gaming", old)
+    lingua.layouts.foreground(new)
+    assert lingua.layouts.active == "Gaming"
+    lingua.layouts.add_app("Cinema", new)
+    assert not lingua.layouts.get("Gaming").apps and lingua.layouts.get("Cinema").apps == [new]
 
 
 @pytest.mark.parametrize("why", ["dragged", "locked"])

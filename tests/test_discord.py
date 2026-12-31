@@ -5,9 +5,9 @@ import json
 import os
 import struct
 import sys
-import threading
 import time
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 
@@ -757,22 +757,26 @@ def test_attribution_across_noise_overlap_leave_and_channel_switch(transport, mo
                 assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")
                 await server.event("VOICE_STATE_DELETE", member(FIRST, "One"))
                 await server.sync()
-                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")  # what was said stays theirs
                 server.channel, server.users = "602", [member(ME, "Local"), member(FIRST, "New alias")]
                 await server.event("VOICE_CHANNEL_SELECT", {"channel_id": "602", "guild_id": "701"})
                 await until(lambda: ("SPEAKING_STOP", "602") in server.subscriptions)
-                await until(lambda: client.speaker(PROGRAM, start, end) is not None)  # it asks who is there after that
+                await until(lambda: client._since < discord.math.inf)  # it asks who is there after that
                 assert all(channel != "601" for _, channel in server.subscriptions)
-                assert client.speaker(PROGRAM, start, end) == discord.UNKNOWN
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")  # a line of the call before
+                assert client.speaker("/apps/DiscordPTB.exe", start, end) is None
 
                 await asyncio.sleep(0.14)
-                start = time.monotonic()
+                old, start = start, time.monotonic()
+                assert client.speaker(PROGRAM, start - 0.01, start) == discord.UNKNOWN  # nobody of the call before
                 await server.speech("START")
                 await asyncio.sleep(0.23)
                 end = time.monotonic()
                 assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "New alias")
+                assert client.speaker(PROGRAM, old, end) == discord.UNKNOWN  # over two calls
             finally:
                 await close(client)
+            assert client.speaker(PROGRAM, start, end) is None and not client._past and not client._history
 
     asyncio.run(scenario())
 
@@ -781,10 +785,13 @@ def call(monkeypatch, *spoke, now=103.0, **more):
     """Discord in a call: (who, began, stopped) for each time somebody spoke, with 100 as the start of the line."""
     monkeypatch.setattr(discord.time, "monotonic", lambda: now)
     names = {"a": ("Alice", ""), "b": ("Bob", ""), "c": ("Carol", ""), **{str(i): (f"P{i}", "") for i in range(7)}}
-    return SimpleNamespace(**{**dict(
-        _lock=threading.Lock(), _program="d", _since=0, _members=names, _avatars={},
+    client = discord.Discord(Settings())
+    vars(client).update({**dict(
+        _program="d", _since=0, _members=names,
         _speaking={who: (100 + began, who != "?") for who, began, stopped in spoke if stopped is None},
-        _history=[(who, 100 + began, 100 + stopped, who != "?") for who, began, stopped in spoke if stopped]), **more})
+        _history=deque((who, 100 + began, 100 + stopped, names.get(who, ("", "")))
+                       for who, began, stopped in spoke if stopped)), **more})
+    return client
 
 
 def who(client, start=100, end=101):
@@ -797,7 +804,7 @@ def test_a_line_names_everybody_who_spoke_at_once(monkeypatch):
     client = call(monkeypatch, *crowd)
     assert who(client, 99, 102) == "P6 + P5 + P4 + P3 + P2 + P1 + P0"
     assert len(discord.Discord.speaker(client, "D", 99, 102).people) == 7
-    client._members["3"] = "", ""
+    client = call(monkeypatch, *crowd, ("?", 0, 1.5))
     assert who(client, 99, 102) == "Unknown speaker"
 
 
@@ -823,6 +830,96 @@ def test_only_who_surely_spoke_in_a_line_is_named(monkeypatch, spoke, name):
     assert who(client) == (name or "Unknown speaker")
     client._since = discord.math.inf  # no call any more
     assert who(client) is None
+
+
+def leaves(client, now, monkeypatch):
+    monkeypatch.setattr(discord.time, "monotonic", lambda: now)
+    client._reset_voice()
+
+
+def in_loop(test):
+    """The timer that forgets what was said needs the loop of the connection."""
+    async def run():
+        test()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("why", ["left", "other call", "restart", "another Discord"])
+def test_a_name_stays_with_what_was_said_after_the_call(monkeypatch, why):
+    def test():
+        client = call(monkeypatch, ("a", 0, 0.8), ("b", 1.2, None), _avatars={"face": "face.png"})
+        client._members["b"] = client._members["b"][0], "face"
+        leaves(client, 102.0, monkeypatch)  # while Bob talks
+        if why == "other call":
+            client._members, client._since = {"b": ("New Bob", ""), "c": ("Carol", "")}, 102.3
+            client._history.append(("b", 102.5, 103.5, ("New Bob", "")))
+        elif why == "another Discord":
+            client._program = "ptb"
+        monkeypatch.setattr(discord.time, "monotonic", lambda: 104.0)
+        assert who(client, 100, 100.8) == "Alice"
+        assert discord.Discord.speaker(client, "D", 101.2, 102.2) == discord.Speaker("b", "Bob", "face.png")
+        assert client.speaker("other", 101.2, 102.0) is None and client.speaker("ptb", 101.2, 102.0) is None
+        assert client.turns("D", 100, 102) == [(100.8, 101.2)] and not client.turns("ptb", 100, 102)
+        new = "New Bob" if why == "other call" else None
+        assert who(client, 102.5, 103.5) == new  # nobody of the old call
+        assert who(client, 101.2, 103.5) == "Unknown speaker"  # over the end of the call
+        assert not client._members or why == "other call"
+    in_loop(test)
+
+
+def test_what_was_said_in_a_call_is_forgotten_after_a_minute(monkeypatch):
+    def test():
+        client = call(monkeypatch, ("1", 0, 1), ("b", 30, 31), now=131.0)
+        client._avatars = {"face": "face.png"}
+        client._members["1"] = "Alice", "face"
+        client._history[0] = *client._history[0][:3], ("Alice", "face")
+        client._voice_event("VOICE_STATE_DELETE", member("1", "Alice"), ME)
+        assert client._avatars  # still the picture of what Alice said
+        leaves(client, 132.0, monkeypatch)
+        assert client._prune_timer and not client._history and not client._avatars and not client._members
+        monkeypatch.setattr(discord.time, "monotonic", lambda: 170.0)
+        client._prune()
+        assert "Alice" not in repr(client._past) and "Bob" in repr(client._past) and client._prune_timer
+        monkeypatch.setattr(discord.time, "monotonic", lambda: 192.5)
+        client._prune()
+        assert not client._past and not client._prune_timer
+    in_loop(test)
+
+
+def test_disconnect_and_close_forget_the_calls_at_once(monkeypatch):
+    def test():
+        for end in ("disconnect", "close"):
+            client = call(monkeypatch, ("a", 0, 1))
+            leaves(client, 102.0, monkeypatch)
+            assert who(client) == "Alice"
+            client._history.append(("b", 102, 103, ("Bob", "")))
+            client._since = 101
+            client._worker = SimpleNamespace(join=lambda: None)
+            getattr(client, end)()
+            assert not client._past and who(client) is None
+            client._reset_voice()  # the connection ends a moment later
+            assert not client._past and not client._history
+    in_loop(test)
+
+
+def test_a_picture_of_who_left_stays_while_their_words_do(monkeypatch):
+    client = call(monkeypatch, ("1", 0, 1), _avatars={"face": "face.png", "other": "other.png"})
+    client._members = {"1": ("Alice", "face"), "2": ("Bob", "other")}
+    client._history[0] = *client._history[0][:3], ("Alice", "face")
+    for left, name in (("1", "Alice"), ("2", "Bob")):
+        client._voice_event("VOICE_STATE_DELETE", member(left, name), ME)
+    assert client.speaker("D", 100, 101).avatar == "face.png" and set(client._avatars) == {"face"}
+
+
+def test_an_updated_discord_is_still_the_same_one(monkeypatch):
+    old, new, other = (rf"C:\Local\{path}" for path in (
+        r"Discord\app-1.0.9100\Discord.exe", r"Discord\app-1.0.9101\Discord.exe", r"DiscordPTB\app-1.0.9100\DiscordPTB.exe"))
+    client = call(monkeypatch, ("a", 0, 1), ("b", 1.2, 2), _program=discord.app_key(new))
+    for path, name in ((old, "Alice"), (new, "Alice"), (other, None)):
+        said = client.speaker(path, 100, 101)
+        client.listen([path])
+        assert (said and said.name) == name and client._wanted() is bool(name)
+        assert bool(client.turns(path, 100, 102)) is bool(name)
 
 
 def test_who_only_just_began_takes_no_name_away(monkeypatch):
@@ -874,7 +971,7 @@ def test_no_word_of_the_next_person_is_taken_into_a_line(monkeypatch, around, al
     FRAME.pack(7, 0),
     b"",
 ])
-def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_frame):
+def test_connection_loss_ends_active_speech(transport, monkeypatch, bad_frame):
     fake_oauth(monkeypatch)
 
     async def scenario():
@@ -897,7 +994,9 @@ def test_connection_loss_discards_active_speech(transport, monkeypatch, bad_fram
                 else:
                     server.writer.close()
                 await until(lambda: server.connections == 2)
-                assert client.speaker(PROGRAM, start, end) in (None, discord.UNKNOWN)  # before and after it joins again
+                assert client.speaker(PROGRAM, start, end) == discord.Speaker(FIRST, "One")  # it was said before that
+                assert client.speaker(PROGRAM, start, time.monotonic() + 0.01) == discord.UNKNOWN
+                assert not client._speaking
                 assert len(server.approvals) == 1
             finally:
                 await close(client)

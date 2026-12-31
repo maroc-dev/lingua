@@ -172,13 +172,17 @@ is one source for 60 seconds. The frames of the game were not counted in that mi
 
 | | Played | Found by the model | In the subtitle box | With a translation | Only in the history | Words / translation after | Window timer late by |
 |---|---|---|---|---|---|---|---|
-| without a pause, no game | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| without a pause, game on 4 of 4 threads | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| the same with "Subtitles first" | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| 5 s of speech, 5 s of silence, no game | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
-| the same, game on 4 of 4 threads | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] | [measure] |
+| without a pause, no game | 59 s | 50 s | 50 s | 49 s | 0 s | 0.68 s / 0.79 s | 1 ms |
+| without a pause, game on 4 of 4 threads | 58 s | **14 s** | **14 s** | 13 s | 0 s | 5.87 s / 6.83 s | 5 ms |
+| the same with "Subtitles first" | 59 s | 43 s | 43 s | 42 s | 0 s | 4.26 s / 4.49 s | 7 ms |
+| 5 s of speech, 5 s of silence, no game | 29 s | 27 s | 27 s | 26 s | 0 s | 0.71 s / 0.82 s | 2 ms |
+| the same, game on 4 of 4 threads | 29 s | 11 s | 10 s | 10 s | 1 s | 5.84 s / 7.04 s | 1 ms |
 
-Each second of speech counts once, and only what came during that minute.
+Each second of speech counts once, and only what came during that minute. A second machine of the same kind, with "Hear each
+sentence again" on the processor, brought 52, 17, 41, 25 and 14 s into the box.
+
+So with "Game first" on such a PC, most of what is said without a pause is missing. Lingua hears the newest speech and skips what it
+has no time for.
 
 - **Found by the model** goes from the first to the last word of each sentence. The gaps between sentences are missing, so it is
   less than what was played even when no word is lost. Compare each row with the one without a game.
@@ -191,8 +195,9 @@ Each second of speech counts once, and only what came during that minute.
   two of them does not show.
 
 **If subtitles come late or are missing on your PC, open Languages and choose "Subtitles first" next to "When your PC is fully
-busy".** In the turns of 6 seconds above, words then came after 0.71 s instead of 4.29 s. It cost the game 9.0% instead of
-4.2% of its average frames and 7.7% instead of 2.2% of its slowest one percent. A frame limit in the game that leaves some
+busy".** In the minute above, 43 s of speech then reached the box instead of 14 s, and words came after 4.3 s instead of 5.9 s.
+The game pays for it: in the first table it lost 9.0% instead of 4.2% of its average frames, and 7.7% instead of 2.2% of its slowest
+one percent. In a later run it lost 14.6%, but the game alone already varied by 12.9%. A frame limit in the game that leaves some
 processor time free may help as well, but that was not measured.
 
 ### 16 logical processors, eight real cores

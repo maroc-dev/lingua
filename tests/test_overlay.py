@@ -295,6 +295,66 @@ def test_names_stay_when_older_original_words_have_to_go(box):
     assert headers(box) == ["Alex · Discord", "Sam · Discord"] and text in shown(box)
 
 
+CALL = {"ja": ("相手チームがどこへ行ったか見た人いる？", "大きな家の後ろにいると思う。", "わかった、一緒に行こう。"),
+        "de": ("Hat jemand gesehen, wohin das andere Team ging?", "Ich glaube, sie sind hinter dem großen Haus.",
+               "Gut, dann gehen wir zusammen."), "en": ("Did anybody see where the other team went?",
+                                                         "I think they are behind the big house.", "Okay, then let us go.")}
+
+
+def said_by(card):
+    """[(the subtitle, the name above its words)] from the top to the bottom."""
+    said = []
+    for block in card.text:
+        if block.subtitle not in [subtitle for subtitle, _ in said]:
+            above = [header.text for header in card.headers if header.y < block.top + block.layout.lineAt(block.first).y() + 1]
+            said.append((block.subtitle, above[-1] if above else ""))
+    return said
+
+
+@pytest.mark.parametrize("language", CALL)
+@pytest.mark.parametrize("width", [260, 358, 430, 538])
+def test_no_words_stand_under_those_of_somebody_else_without_a_name(qt, width, language):
+    """For every height a box can have, with 1080p at 100%, 125% and 150% and 1366 x 768 among the widths."""
+    names = "Alexandra", "Sam", "Tom", "Mia", "Eva"
+    people = [Speaker(name, name) for name in names]
+    crowds = (people, people[:1], [UNKNOWN], [people[1], UNKNOWN, None])
+    for font in (14, 20, 48):
+        source = Source("Discord", "Discord.exe", listen="de" if language == "en" else "en", learn=language,
+                        look=Look(font_size=font))
+        for height in (116, 128, 155, 196, 240):
+            for crowd in crowds:
+                lines = []
+                for number in range(3):
+                    speaker = crowd[number % len(crowd)]
+                    whole_line = Subtitle("x", CALL["en" if language != "en" else "de"][number % 3], CALL[language][number % 3], 0,
+                                          line=number + 1, speaker=speaker)
+                    live = replace(whole_line, original="I think", translated="", final=False)
+                    before = None
+                    for newest, unread in ((live, lines[-1:]), (live, []), (whole_line, [*lines[-1:], whole_line]), (whole_line, [])):
+                        card = before = overlay.CardLayout(QRect(0, 0, width, height), source, "Discord",
+                                                           [*lines[-1:], newest], False, before=before, unread=unread)
+                        said = said_by(card)
+                        assert said and card.card.height() <= height
+                        for subtitle, name in said:
+                            wanted = subtitle.speaker.name if subtitle.speaker else "Unknown speaker" if len(said) > 1 else ""
+                            if len(said) > 1 and any(line.speaker for line, _ in said) or font <= 22:
+                                assert name.startswith(wanted), (font, height, [line.original for line, _ in said], name)
+                    lines.append(whole_line)
+
+
+def test_one_name_is_enough_for_the_same_person_in_a_small_box(box):
+    box.resize(358, 134)
+    for number, name in enumerate(("Alex", "Alex", "Sam")):
+        box.add(caption(box, "はい。", "Yes.", speaker=Speaker(name, name), line=number + 1))
+        if number == 1:
+            assert headers(box) == ["Alex · Discord"] and shown(box).count("はい。") == 2
+    assert headers(box) == ["Alex · Discord", "Sam · Discord"] and shown(box) == ["はい。"] * 2
+    box.clear()
+    for number in (4, 5):
+        box.add(caption(box, "はい。", "Yes.", speaker=UNKNOWN, line=number))
+    assert len(headers(box)) == shown(box).count("はい。")  # nobody knows whether it was the same one
+
+
 def test_layout_cache_and_overflow(box, qt):
     box.resize(280, 116)
     for label in ("First", "Second", "Latest"):
@@ -685,7 +745,8 @@ def drawn(card, subtitle):
 
 @pytest.mark.parametrize("language", TALK)
 @pytest.mark.parametrize("size", [(260, 116), (372, 116), (464, 146), (653, 208)])
-def test_a_preview_never_cuts_a_translation_nobody_could_read(qt, size, language):
+@pytest.mark.parametrize("speaker, other", [(None, None), (Speaker("1", "Alex"), Speaker("2", "Sam"))])
+def test_a_preview_never_cuts_a_translation_nobody_could_read(qt, size, language, speaker, other):
     """Next to a preview as much of it is drawn as when it has the box for itself."""
     text, area = TALK[language], QRect(0, 0, *size)
     source = Source("App", listen="de" if language == "en" else "en", learn=language)
@@ -693,13 +754,13 @@ def test_a_preview_never_cuts_a_translation_nobody_could_read(qt, size, language
         for lines in (1, 2, 3, 4) if font % 8 == 0 else (2,):
             for reading in (False, True) if language in ("ja", "zh") else (False,):
                 source.look.font_size, source.look.lines, source.look.show_reading = font, lines, reading
-                final = Subtitle("x", "Let’s go now.", text, 0, line=1,
+                final = Subtitle("x", "Let’s go now.", text, 0, line=1, speaker=speaker,
                                  readings=tuple((letter, "よみ") for letter in text) if reading else ())
                 alone = drawn(overlay.CardLayout(area, source, "App", [final], False, unread=[final]), final)
                 before = None
                 for original, translated in (("Why?", ""), ("Why should we do that now", text[:6]),
                                              ("Why should we do that now, nobody is waiting", text * 2)):
-                    preview = Subtitle("x", original, translated, 0, line=2, final=False)
+                    preview = Subtitle("x", original, translated, 0, line=2, final=False, speaker=other)
                     before = overlay.CardLayout(area, source, "App", [final, preview], False, before=before, unread=[final])
                     assert drawn(before, final) >= alone, (font, lines, reading, original)
                     assert before.text

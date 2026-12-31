@@ -9,7 +9,8 @@ These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypte
 - **Settings**: your sources with their app paths, languages, looks, layouts, and your own Discord application ID if you typed one.
 - **Discord sign-in**: encrypted for your Windows user.
 - **Discord pictures**: small profile pictures of people who spoke.
-- **Icons** of your apps and of video websites, downloaded models and dictionaries, and the time of the last update check.
+- **Icons** of your apps and of video websites, downloaded models and dictionaries.
+- **Updates**: the setup file of a new version until it is installed, with its version, size and SHA-256.
 - **Logs** for finding errors. They can name your apps, but hold no subtitles.
 
 Sound is turned into text on your PC, also when each sentence is heard again. Neither is saved. Subtitles stay in memory for
@@ -24,7 +25,8 @@ Lingua reads browser window titles to recognize a video website, and does not sa
 ## What goes over the internet
 
 - **Hugging Face and GitHub**, when you download a model, a voice or a dictionary.
-- **GitHub**, at most once a day, to look for a new version, and when you press **Update**.
+- **GitHub**, when Lingua starts, every six hours while it runs and when you press **Check for updates**, to look for a new
+  version. Also to download it, when you press **Update** or allowed automatic updates. Nothing about you is sent.
 - **A video website** such as YouTube, for its icon, when a source plays it and the icon is not on your PC yet.
 - **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak
   while Lingua listens to Discord.

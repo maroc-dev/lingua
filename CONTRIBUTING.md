@@ -98,11 +98,21 @@ Contributions are licensed under the [GNU General Public License v3.0](LICENSE),
 
 ## Make a release
 
-For maintainers:
+For maintainers. Merging into `main` is the release:
 
-1. Change the version in `lingua/__init__.py` and `pyproject.toml` through a pull request.
-2. Tag the merged commit on `main` with `v` and that version, and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
-3. The three checks run again. When they are green, a draft with `Lingua-Setup.exe` appears under
-   [Releases](https://github.com/maroc-dev/lingua/releases). Only maintainers see it.
-4. Install that file and try it. Shorten the notes: Lingua shows the first 2,000 characters before an update, as plain text.
-5. Publish the draft. From then on Lingua offers it to everybody.
+1. The three checks run again on `main`. When they are green, the job **Release** publishes `Lingua-Setup.exe` under
+   [Releases](https://github.com/maroc-dev/lingua/releases). From then on Lingua offers it to everybody, and installs it by itself
+   for people who allowed that. So try the installer of the pull request before you merge.
+2. The version is `VERSION` in `lingua/__init__.py` and the number of the run, such as `0.1.0.61`. The checks add that number.
+3. There is no release when only documents, tests, `tools/`, `.github/`, `pyproject.toml` or `.gitignore` changed.
+4. The notes are the titles of the merged pull requests. Lingua shows their first 2,000 characters before an update, as plain text.
+
+Raise `VERSION` in `lingua/__init__.py` and `pyproject.toml` through a pull request when people should notice the change:
+the second number for something new, the first for a big step. It must only go up, and always has three numbers.
+
+### After a bad release
+
+1. On its page, choose **Edit** and **Set as a pre-release**. Lingua then offers it to nobody else, and the link in the README
+   leads to the release before. Do not delete it: the next release is compared with it.
+2. Take the change back with a pull request and merge it. That makes a new release with a higher number, which also reaches the
+   people who have the bad one. Lingua never goes back to an older number.

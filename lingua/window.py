@@ -1,8 +1,8 @@
 """The main window: a sidebar and its pages."""
 from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QGuiApplication, QIcon
-from PyQt5.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-                             QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+                             QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from lingua import theme
 from lingua.pages.dashboard import Dashboard
@@ -61,6 +61,7 @@ class ControlCenter(QWidget):
             rows.addWidget(row)
         self._paint_nav()
         app.updates.found.connect(self._update_found)
+        app.updates.prepared.connect(lambda: self._update_found(*self._new))
         app.updates.progress.connect(lambda percent: self.update_button.setText(f"Downloading {percent}%"))
         app.updates.failed.connect(self._update_failed)
         self.dashboard = self.pages[Dashboard]
@@ -97,15 +98,26 @@ class ControlCenter(QWidget):
 
     def _update_found(self, version, notes):
         self._new = version, notes
-        self.update_button.setText(f"Update to {version}")
+        if self.update_button.isEnabled():  # or it shows how far the download is
+            self.update_button.setText(
+                "Restart to update" if self.app.updates.ready == version else f"Update to {version}")
         self.update_button.show()
 
     def _update(self):
         version, notes = self._new
+        if self.app.updates.ready == version:
+            self.update_button.setEnabled(False)
+            self.app.updates.install()
+            return
         box = QMessageBox(QMessageBox.Question, "Lingua", f"Install Lingua {version}?", QMessageBox.Yes | QMessageBox.No, self)
         box.setInformativeText("Lingua closes for a moment and then opens again.")
         box.setDetailedText(notes)  # always shown as plain text
+        automatic = QCheckBox("Update automatically from now on", checked=self.app.settings.auto_update)
+        box.setCheckBox(automatic)
         if box.exec_() == QMessageBox.Yes:
+            if automatic.isChecked() != self.app.settings.auto_update:
+                self.app.use_auto_update(automatic.isChecked())
+                self.pages[SettingsPage].opened()
             self.update_button.setEnabled(False)
             self.update_button.setText("Downloading 0%")
             self.app.updates.install()
