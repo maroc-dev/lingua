@@ -6,6 +6,8 @@ Lingua is the real app with the real models. Only the recording is replaced, by 
 (CC BY 4.0). While the game plays alone, Lingua is stopped in its tracks, so both are measured in turns within seconds.
 """
 import argparse
+import ctypes
+import faulthandler
 import hashlib
 import itertools
 import os
@@ -78,6 +80,10 @@ def play(threads):
 
 def listen(speech, translation):
     """Lingua. Each line it reads says how many sources to start and whether they talk."""
+    faulthandler.enable()
+    if sys.platform == "win32":  # Qt brings these from 2020, and the speech engine crashes on them. The installer does the same.
+        for name in ("msvcp140.dll", "msvcp140_1.dll"):
+            ctypes.WinDLL(str(Path(os.environ["SystemRoot"]) / "System32" / name))
     import soxr
     from loguru import logger
     from PyQt5.QtCore import QObject, Qt, pyqtSignal
@@ -175,8 +181,9 @@ def child(*arguments):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])}
     process = subprocess.Popen([sys.executable, __file__, *map(str, arguments)], cwd=ROOT, env=env, text=True,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    if process.stdout.readline().strip() != "ready":
-        sys.exit(f"{arguments[1]} did not start.")
+    first = process.stdout.readline().strip()
+    if first != "ready":
+        sys.exit(f"{arguments[1]} did not start: {first or process.wait()}")
     return process
 
 

@@ -15,6 +15,7 @@ a = Analysis(
     [str(root / "lingua" / "__main__.py")],
     pathex=[str(root)],
     datas=[(str(root / "lingua" / "assets"), "lingua/assets"), (str(root / "LICENSE"), "."), (str(root / "NOTICE.md"), "."), *licences],
+    hiddenimports=["lingua.second"],  # the second process loads it by name
     # This Python package is only for faster-whisper's own silence filter, which Lingua never turns on. The live speech
     # model has an onnxruntime.dll of its own, and Windows would give it whichever one of that name is loaded first.
     excludes=["onnxruntime", "hf_xet", "tkinter", "PIL", "pytest", "setuptools"],

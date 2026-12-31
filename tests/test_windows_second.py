@@ -110,7 +110,7 @@ def test_the_installed_program_starts_the_other_process(monkeypatch):
     """This test takes the place of a running Lingua.exe. Its second process must answer, not open the app."""
     inside = Path(EXE).parent / "_internal"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "path", [str(inside)])
+    monkeypatch.setattr(sys, "path", [str(inside / "base_library.zip"), str(inside)])
     monkeypatch.setattr(multiprocessing.spawn, "WINEXE", True)
     monkeypatch.setattr(sys.modules["__main__"], "__spec__", None)
     monkeypatch.setattr(second, "LIBRARY", inside / "whisper" / "whisper.dll")
