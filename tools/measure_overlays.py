@@ -109,6 +109,9 @@ def main():
             share, memory, repaints, each = map(float, result.stdout.split()[-4:])
             print(f"| {name} | {max(0, share):.1f}% | {memory:.0f} MB | {repaints:.0f} | "
                   f"{f'{each:.2f} ms' if repaints else '–'} |", flush=True)
+    print("\nMemory: of the whole process at the end, so compare each case with the one without an overlay. Repaints: how often the\n"
+          "overlays drew themselves, all together. Time per repaint: the average. Nothing listens or translates here, and no\n"
+          "game runs, so this does not belong to the numbers of measure_game.py.")
 
 
 if __name__ == "__main__":

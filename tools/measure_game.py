@@ -13,6 +13,7 @@ import atexit
 import faulthandler
 import hashlib
 import itertools
+import math
 import os
 import platform
 import random
@@ -25,6 +26,7 @@ import threading
 import time
 import traceback
 import urllib.request
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
@@ -40,9 +42,30 @@ START, STOP = 2, 0.6  # seconds that do not count, while Lingua begins and ends
 # The same three when sentences are heard again: some must end in a turn, and none may wait while Lingua stands still, or
 # it is given up afterwards and the next 20 seconds are not heard again.
 CHECKING = 4, 12, 6
-KINDS = "cores", "memory", "words", "translation", "window", "again", "lines"
+SPOKEN = "played", "heard", "words", "translation", "kept"  # each with the time span of the speech it is about
+KINDS = "cores", "memory", *SPOKEN, "spans", "window", "again"
 TURNS, LATEST = 4, 120  # of the game alone at least, and seconds after which it is over even when the numbers still jump
 BUDGET = 3, 5  # percent of the average frames and of the slowest one percent
+FRAMES = """
+Average frames, Slowest 1%: frames per second, and in brackets the change against the game alone right before and after.
+Processor: processor time of Lingua divided by the time that passed. Memory: the most at the end of a turn.
+Words / translation after: median time from the end of the speech to the moment the subtitle box took them. Only what
+  came during a turn counts. Words that take longer than a turn are missing, so with a full game trust the minute below.
+Heard again / given up: sentences heard a second time, and those that kept their live words because of the time."""
+SPEECH = """
+Seconds of speech count once, also when several updates cover them, and only the part inside the minute.
+Played: speech in the recording. The short breaths in it are included.
+Found by the model: from the first to the last word of each sentence, also of those heard too late for the screen. The
+  gaps between sentences are missing, so it is less than what was played even when no word is lost.
+In the subtitle box: the box took the words while the minute ran. Whether somebody could read them in time is not measured.
+With a translation: the box took a translation of the sentence. While somebody talks it can be some words behind.
+In the history: the history took the finished sentence while the minute ran. The one still going on at the end is missing.
+Only in the history: the part of it that the box never took.
+Words / translation after: median time from the end of the speech to the box. Sentences set aside for the history and the
+  words of a second hearing do not count. Latest words: the longest of these times.
+Window timer late by: the most by which a timer of the window, due every 100 ms, came too late. A shorter stall between two
+  of them does not show, so this is no upper limit.
+Compare each row with the one without a game."""
 
 
 def play(threads):
@@ -85,6 +108,56 @@ def play(threads):
         print(time.perf_counter(), flush=True)
 
 
+def watch(paths):
+    """Notes from now on what the model finds, what the subtitle box takes and what the history takes. Returns where the
+    notes go and what adds one. Times of speech are time.monotonic(), a note has those of the game: time.perf_counter()."""
+    from lingua import engine, history, overlay
+    told, lines, shown = deque(), {}, {}  # line number: {text: when it was said}, line number: what the box has of it
+
+    def tell(kind, delay, path, began, ended):
+        now = time.perf_counter()
+        shift = now - time.monotonic()
+        told.append((kind, now, delay, paths.index(path), began + shift, ended + shift))
+
+    def note(name):
+        hear = getattr(engine.Engine, name)
+
+        def heard(self, session, line):
+            lines.setdefault(line.number, {})[line.text] = line.began, line.ended
+            tell("heard", math.nan, session.source.path, line.began, line.ended)
+            hear(self, session, line)
+        setattr(engine.Engine, name, heard)
+    note("hear")
+    note("hear_late")
+
+    def span(said):
+        spans = lines[said.line]
+        return spans.get(said.original) or list(spans.values())[-1]  # words that were heard again have no time of their own
+    show, keep = overlay.Overlay.add, history.History.add
+
+    def add(self, said):
+        show(self, said)
+        if not any(taken is said for _, taken in self._lines):
+            return
+        original, translated = shown.get(said.line, ("", ""))
+        shown[said.line] = said.original, said.translated
+        # Words that were heard again keep the delay of the live ones.
+        live = said.original in lines[said.line] and not getattr(said, "late", False)
+        # Each update counts for the seconds, but only new words and new translations have a delay.
+        tell("words", said.delay if live and said.original != original else math.nan, self.source.path, *span(said))
+        if said.translated and (said.translated != translated or said.final):
+            tell("translation", said.delay if live and said.translated != translated else math.nan, self.source.path, *span(said))
+
+    def add_line(self, name, source, said):
+        keep(self, name, source, said)
+        if any(line.number == said.line for line in self.lines):
+            tell("kept", math.nan, source.path, *span(said))
+        lines.pop(said.line)  # nothing comes after a finished sentence
+        shown.pop(said.line, None)
+    overlay.Overlay.add, history.History.add = add, add_line
+    return told, tell
+
+
 def listen(speech, translation, check):
     """Lingua. Each line it reads says how many sources to start, how they talk, and whether the game goes first."""
     faulthandler.enable()
@@ -121,8 +194,10 @@ def listen(speech, translation, check):
                 due = max(due + 0.1, time.monotonic() - 0.5)  # what would have come while Lingua stood still is gone
                 time.sleep(max(0, due - time.monotonic()))
                 at = at % (len(said) - 4410)
-                self._enqueue_audio_block(said[at:at + 4410].tobytes() if self.talks == "talk"
-                                          or self.talks == "pauses" and number % 100 < 50 else quiet)
+                talks = self.talks == "talk" or self.talks == "pauses" and number % 100 < 50
+                self._enqueue_audio_block(said[at:at + 4410].tobytes() if talks else quiet)
+                if talks:
+                    tell("played", math.nan, self.config.process_path, due - 0.1, due)
                 at += 4410
 
         def health_error(self):
@@ -142,17 +217,8 @@ def listen(speech, translation, check):
         priority._set_thread = lambda number, idle: os.sched_setscheduler(
             number, os.SCHED_IDLE if idle else os.SCHED_OTHER, os.sched_param(0))
     second.LIBRARY = Path(os.environ.get("LINGUA_WHISPER", second.LIBRARY))
-    lingua, shown = app.App(qt), {}
-
-    def heard(subtitle):
-        *before, delay, ended = shown.get(subtitle.line, ("", "", None, 0))
-        if subtitle.delay != delay:  # words that were heard again keep the delay of the live ones
-            ended = time.time() - subtitle.delay
-        shown[subtitle.line] = subtitle.original, subtitle.translated, subtitle.delay, ended
-        if before != [subtitle.original, subtitle.translated]:
-            kind = "words" if subtitle.original != before[0] else "translation"
-            print("shown", kind, time.perf_counter(), subtitle.delay, subtitle.line, subtitle.at, ended, flush=True)
-    lingua.engine.subtitle.connect(heard)
+    told, tell = watch([source.path for source in sources])
+    lingua = app.App(qt)
     lingua.engine.status.connect(lambda _, state, message: state == engine.FAILED and print("failed", message, flush=True))
     lingua.engine.check_failed.connect(lambda message: print("failed", message, flush=True))
 
@@ -185,10 +251,12 @@ def listen(speech, translation, check):
             began.append(print("ready", flush=True))
             reader.start()  # not before: on Windows the second model's process gets this pipe too, and waits for the reader
         elif began:
-            print("late", "window", now, max(0, now - last[0] - 0.1), 0, 0, 0, flush=True)
+            told.append(("window", now, max(0, now - last[0] - 0.1)))
         while second_ears.took:
             took = second_ears.took.popleft()
-            print("late", "again", now, "nan" if took is None else took, 0, 0, 0, flush=True)
+            told.append(("again", now, math.nan if took is None else took))
+        while began and told:  # only here, since lines of several threads would get mixed up
+            print(*told.popleft(), flush=True)
         last[0] = now
     timer = QTimer(interval=100, timerType=Qt.PreciseTimer, timeout=tick)
     timer.start()
@@ -253,7 +321,7 @@ def spread(alone, turns):
 
 class Lingua:
     def __init__(self, speech, translation, check):
-        self.process, self.shown = child("--role", "listen", "--speech", speech, "--translation", translation, "--check", check), []
+        self.process, self.told = child("--role", "listen", "--speech", speech, "--translation", translation, "--check", check), []
         self.checks = check != "off"
         self.start, self.seconds, self.stop = CHECKING if self.checks else (START, SECONDS, STOP)
         self.usage, self.ended = psutil.Process(self.process.pid), False
@@ -285,12 +353,12 @@ class Lingua:
 
     def _read(self):
         for line in self.process.stdout:
-            what, *rest = line.split()
-            if what not in ("shown", "late"):
+            kind, *numbers = line.split()
+            if kind not in KINDS:
                 print(line, file=sys.stderr, flush=True)
                 self.close()
                 os._exit(1)
-            self.shown.append((rest[0], *map(float, rest[1:])))
+            self.told.append((kind, *map(float, numbers)))
         if not self.ended:
             print(f"Lingua ended by itself: {self.process.wait() & 0xFFFFFFFF:#x}", file=sys.stderr, flush=True)
             os._exit(1)
@@ -312,12 +380,8 @@ class Lingua:
         self.order(0, "silent")
         time.sleep(self.stop)
         self.rest()
-        for kind, at, delay, *line in self.shown:
-            if began <= at < ended:
-                result[kind].append(delay)
-                if line[0]:
-                    result["lines"].append((kind, delay, *line))
-        self.shown.clear()
+        collect(self.told, began, ended, result)
+        self.told.clear()
         return began, ended
 
 
@@ -368,19 +432,32 @@ def name(count, talks, first):
     return who if first else f"{who}, game first turned off"
 
 
-def covered(result, kind, late=False):
-    """Seconds of speech of which words or a translation came in time for the screen, or only for the history."""
-    ends = {}
-    for what, delay, line, began, ended in result["lines"]:
-        if (delay > 10) == late and what == kind:
-            ends[line] = max(ends.get(line, 0), ended - began)
-    return sum(ends.values())
+def collect(told, began, ended, result):
+    """What Lingua told in this turn. Of the speech only the part in it counts, whenever the sentence began."""
+    for kind, at, delay, *speech in told:
+        if began <= at < ended:
+            if kind == "again" or not math.isnan(delay):
+                result[kind].append(delay)
+            if speech:
+                source, first, last = speech
+                result["spans"].append((kind, source, max(first, began), min(last, ended)))
+
+
+def covered(result, *kinds):
+    """Seconds of speech with at least one of these kinds, each second of a source once."""
+    seconds, end = 0, {}
+    for source, first, last in sorted(span for kind, *span in result["spans"] if kind in kinds):
+        first = max(first, end.get(source, first))
+        seconds += max(0, last - first)
+        end[source] = max(first, last)
+    return seconds
 
 
 def minutes(game_threads, lingua):
-    """What somebody sees who plays while another person talks for a minute, compared with no game."""
-    print(f"\nOne source for {MINUTE} s:\n\n| | Speech with words on the screen | with a translation | only in the history | Words / translation after | "
-          "Latest words | Processor | Window held up for | Heard again / given up |\n|---|---|---|---|---|---|---|---|---|", flush=True)
+    """What the subtitle box and the history get while somebody plays and another person talks for a minute."""
+    print(f"\nOne source for {MINUTE} s:\n\n| | Played | Found by the model | In the subtitle box | With a translation | In the history | "
+          "Only in the history | Words / translation after | Latest words | Processor | Window timer late by | Heard again / given up |\n"
+          "|---|---|---|---|---|---|---|---|---|---|---|---|", flush=True)
     for talks, threads, first in (("talk", 0, True), ("talk", game_threads, True), ("talk", game_threads, False),
                                   ("pauses", 0, True), ("pauses", game_threads, True)):
         game = threads and child("--role", "play", "--threads", threads)
@@ -392,9 +469,11 @@ def minutes(game_threads, lingua):
             game.kill()
             game.wait()
         print(f"| {'without a pause' if talks == 'talk' else 'every other 5 s'}, {f'game with {threads} threads' if threads else 'no game'}{'' if first else ', subtitles first'} | "
-              f"{covered(result, 'words'):.0f} s | {covered(result, 'translation'):.0f} s | {covered(result, 'words', True):.0f} s | {after(result)} | "
-              f"{max((delay for delay in result['words'] if delay <= 10), default=0):.1f} s | {statistics.mean(result['cores']):.2f} cores | "
+              f"{' | '.join(f'{covered(result, kind):.0f} s' for kind in SPOKEN)} | "
+              f"{covered(result, 'words', 'kept') - covered(result, 'words'):.0f} s | {after(result)} | "
+              f"{f'{max(result["words"]):.1f} s' if result['words'] else 'none'} | {statistics.mean(result['cores']):.2f} cores | "
               f"{max(result['window'], default=0) * 1000:.0f} ms | {again(result)} |", flush=True)
+    print(SPEECH, flush=True)
 
 
 def after(result):
@@ -437,6 +516,7 @@ def main(options):
                          for new, loss, most, budget in zip(now, result["lost"], noise, BUDGET)]
                 print(f"| {name(*case)} | {' | '.join(parts)} | {now[2]:.0f} ms | {statistics.mean(result['cores']):.2f} cores | "
                       f"{max(result['memory']):.0f} MB | {after(result)} | {again(result)} |", flush=True)
+        print(FRAMES)
         print("\nWithout a game:\n\n| Lingua | Processor | Words / translation after |\n|---|---|---|")
         for case in talking:
             result = {kind: [] for kind in KINDS}
