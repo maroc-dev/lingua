@@ -37,39 +37,36 @@ BUDGET = 3, 5  # percent of the average frames and of the slowest one percent
 
 def play(threads):
     """The game. Prints when each frame was finished, until its input closes."""
-    table = np.arange(2 << 20, dtype=np.float32)  # bigger than the cache of one core, like the world of a game
-    places = np.random.default_rng(1).integers(0, len(table), 30000)
+    world = np.random.default_rng(1).random((8, 1 << 18), np.float32)  # 8 MB, more than the cache of one core
 
-    def piece(out=np.empty(len(places), np.float32)):  # both parts let the other threads run
-        hashlib.pbkdf2_hmac("sha256", b"game", b"frame", 1500)
-        table.take(places, out=out, mode="clip")
-    took = []
-    for _ in range(300):
+    def piece(number, out, rounds=2000):  # both parts let the other threads run, and pieces this long keep Python out of it
+        hashlib.pbkdf2_hmac("sha256", b"game", b"frame", rounds)
+        np.multiply(world[number % 8], world[0], out=out)
+    took, own = [], np.empty(1 << 18, np.float32)
+    for number in range(200):
         began = time.perf_counter()
-        piece()
+        piece(number, own)
         took.append(time.perf_counter() - began)
-    each = statistics.median(took)
-    alone, together = max(1, round(0.001 / each)), max(threads, round(0.009 * threads / each))
+    together = max(threads, round(0.008 * threads / statistics.median(took)))
     begin, done, todo = threading.Semaphore(0), threading.Semaphore(0), iter(())
 
     def work(out):
-        while next(todo, together) < together:
-            piece(out)
+        while (number := next(todo, together)) < together:
+            piece(number, out)
 
     def helper():
-        out = np.empty(len(places), np.float32)
+        out = np.empty(1 << 18, np.float32)
         while True:
             begin.acquire()
             work(out)
             done.release()
     for _ in range(threads - 1):
         threading.Thread(target=helper, daemon=True).start()
-    over, own = threading.Event(), np.empty(len(places), np.float32)
+    over = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.read(), over.set()), daemon=True).start()
     print("ready", flush=True)
     while not over.is_set():
-        for _ in range(alone):  # what a game does on one thread only
-            piece(own)
+        piece(0, own, 1500)  # what a game does on one thread only
         todo = itertools.count()
         begin.release(threads - 1)
         work(own)
@@ -197,13 +194,19 @@ def lost(alone, other):
     return [100 * (1 - after / before) for before, after in zip(speed(alone)[:2], speed(other)[:2])]
 
 
-def spread(alone):
-    """What two runs of the game alone differ by: 95 of 100 ways to halve its turns stay below this."""
-    halves = []
+def fair(turns, before, after):
+    """Each turn measured by the game alone right before and after it, since the PC gets faster and slower with time."""
+    return [turn / np.concatenate(around).mean() for turn, *around in zip(turns, before, after)]
+
+
+def spread(alone, turns):
+    """What the game alone seems to lose against itself, when as many of its own turns as a case has are taken for one
+    with Lingua: 95 of 100 such choices stay below this."""
+    turns, found = min(turns, len(alone) // 2), []
     for _ in range(200):
         mixed = random.sample(alone, len(alone))
-        halves.append(np.abs(lost(mixed[::2], mixed[1::2])))
-    return np.percentile(halves, 95, axis=0)
+        found.append(np.abs(lost(mixed[turns:], mixed[:turns])))
+    return np.percentile(found, 95, axis=0)
 
 
 class Lingua:
@@ -246,31 +249,45 @@ class Lingua:
 
 
 def measure(game_threads, cases, lingua):
+    """The turns of the game alone, how many threads it kept busy, the result of each case, and what is only noise."""
     game = child("--role", "play", "--threads", game_threads)
-    ended, alone, results = [], [], {case: {"at": [], "cores": [], "memory": [], "words": [], "translation": []} for case in cases}
+    ended, alone, busy = [], [], []  # when each frame was finished, when each turn alone began and ended
+    results = {case: {"at": [], "after": [], "cores": [], "memory": [], "words": [], "translation": []} for case in cases}
     reader = threading.Thread(target=lambda: ended.extend(map(float, game.stdout)))
     reader.start()
     until = time.monotonic() + LATEST
+
+    def rest():
+        usage = psutil.Process(game.pid)
+        before, began = usage.cpu_times(), time.perf_counter()
+        time.sleep(SECONDS)
+        after = usage.cpu_times()
+        alone.append((began, time.perf_counter()))
+        busy.append((after.user + after.system - before.user - before.system) / (alone[-1][1] - began))
 
     def cut(turns):
         times = np.array(ended)
         return [np.diff(times[(times >= began) & (times < end)]) for began, end in turns]
 
-    def settled():
-        return (spread(cut(alone)) < np.array(BUDGET) / 2).all()
+    def noise():
+        turns = cut(alone)
+        return spread(fair(turns[1:-1], turns, turns[2:]), len(alone) // len(cases))
     time.sleep(2)  # the processor gets warm and slower
-    while len(alone) < TURNS or time.monotonic() < until and not settled():
+    while len(alone) < max(TURNS, 2 * len(cases)) or time.monotonic() < until and (noise() > np.array(BUDGET) / 2).any():
         for case in cases if len(alone) // len(cases) % 2 else cases[::-1]:
-            began = time.perf_counter()
-            time.sleep(SECONDS)
-            alone.append((began, time.perf_counter()))
+            rest()
+            results[case]["after"].append(len(alone))
             results[case]["at"].append(lingua.turn(case, results[case]))
+    rest()
     game.stdin.close()
     reader.join()
     game.wait()
+    turns = cut(alone)
+    calm = fair(turns[1:-1], turns, turns[2:])
     for result in results.values():
         result["frames"] = cut(result["at"])
-    return cut(alone), results
+        result["lost"] = lost(calm, fair(result["frames"], *([turns[n - side] for n in result["after"]] for side in (1, 0))))
+    return turns, statistics.mean(busy), results, noise()
 
 
 def name(count, talks):
@@ -285,7 +302,7 @@ def main(options):
     processors = len(psutil.Process().cpu_affinity())  # fewer than the PC has, when started with less
     talking = [(count, True) for count in range(1, options.sources + 1)]
     games = {f"needs all {processors} threads": (processors, [(1, False), *talking]),
-             f"needs {processors // 2} of {processors} threads": (max(1, processors // 2), talking[:2][-1:])}
+             f"needs {processors // 2} of {processors} threads": (max(1, processors // 2), [(2, True)])}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         folder = Path(options.folder or temporary).resolve()
         folder.mkdir(parents=True, exist_ok=True)
@@ -297,23 +314,22 @@ def main(options):
         print(f"{platform.system()}, Python {platform.python_version()}, {processors} logical processors. "
               f"Threads of Lingua: {threads}. Turns of {SECONDS} s.", flush=True)
         for title, (threads, cases) in games.items():
-            alone, results = measure(threads, cases, lingua)
-            noise, own = spread(alone), speed(alone)
+            alone, busy, results, noise = measure(threads, cases, lingua)
+            own = speed(alone)
             print(f"\nA game that {title}. Alone: {own[0]:.1f} frames per second, slowest 1%: {own[1]:.1f}, longest frame "
-                  f"{own[2]:.0f} ms. Two halves of its {len(alone)} runs alone differ by up to {noise[0]:.1f}% and {noise[1]:.1f}%.\n\n"
+                  f"{own[2]:.0f} ms. It keeps {busy:.1f} threads busy. Against itself it seems to lose up to {noise[0]:.1f}% and {noise[1]:.1f}%, less is noise.\n\n"
                   "| Lingua | Average frames | Slowest 1% | Longest frame | Processor | Memory | Words / translation after |\n"
                   "|---|---|---|---|---|---|---|")
             for case, result in results.items():
                 now = speed(result["frames"])
                 parts = [f"{new:.1f} ({-loss:+.1f}%{', noise' if abs(loss) <= most else ', over budget' if loss > budget else ''})"
-                         for new, loss, most, budget in zip(now, lost(alone, result["frames"]), noise, BUDGET)]
+                         for new, loss, most, budget in zip(now, result["lost"], noise, BUDGET)]
                 print(f"| {name(*case)} | {' | '.join(parts)} | {now[2]:.0f} ms | {statistics.mean(result['cores']):.2f} cores | "
                       f"{max(result['memory']):.0f} MB | {after(result)} |", flush=True)
         print("\nWithout a game:\n\n| Lingua | Processor | Words / translation after |\n|---|---|---|")
-        for case in games.popitem()[1][1] + talking[:1]:
+        for case in talking:
             result = {"cores": [], "memory": [], "words": [], "translation": []}
-            for _ in range(2):
-                lingua.turn(case, result)
+            lingua.turn(case, result)
             print(f"| {name(*case)} | {statistics.mean(result['cores']):.2f} cores | {after(result)} |", flush=True)
         lingua.usage.resume()
         lingua.process.kill()

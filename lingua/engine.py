@@ -99,8 +99,9 @@ class Session:
         self._thread = threading.Thread(target=self._run, name=f"capture-{source.name}", daemon=True)
 
     def _prepare(self):
+        # A game that needs every thread can hold the model up, so the sound waits as long as a finished sentence may.
         self.audio = AudioConfig(source_mode="process" if self.source.path else "system", process_path=self.source.path,
-                                 sample_rate=44100, chunk_duration_ms=100, audio_queue_max_blocks=50)
+                                 sample_rate=44100, chunk_duration_ms=100, audio_queue_max_blocks=FORGET_SECONDS * 10)
         self._listener = Listener(self._speech, self.source.listen, self._engine.numbers,
                                   lambda line: self._engine.hear(self, line))
 

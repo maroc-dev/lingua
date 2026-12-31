@@ -574,3 +574,29 @@ def test_only_the_newest_words_are_translated_and_sources_take_turns(qt, monkeyp
     go.set()
     wait(qt, lambda: sum(item.final for item in shown) == 3)
     assert asked == ["a1 a2 a3", "a1 a2 a3 a4 a5 a6 a7 a8 a9", "b1", "next one here"]
+
+
+def test_sources_calculate_at_once_but_never_more_than_the_threads():
+    speech, now, most, lock = live.LiveSpeech(2), [], [], threading.Lock()
+
+    class Model:
+        def is_ready(self, stream):
+            return stream.left
+
+        def decode_stream(self, stream):
+            with lock:
+                now.append(1)
+                most.append(len(now))
+            time.sleep(0.02)
+            stream.left -= 1
+            with lock:
+                now.pop()
+
+        def get_result_all(self, stream):
+            return SimpleNamespace(tokens=["a"], timestamps=[0.0])
+    speech._model = Model()
+    sources = [threading.Thread(target=speech.hear, args=(
+        SimpleNamespace(left=5, accept_waveform=lambda rate, sound: None), None)) for _ in range(4)]
+    [source.start() for source in sources]
+    [source.join() for source in sources]
+    assert max(most) == 2

@@ -278,7 +278,7 @@ class SystemAudioCapture:
         self._capture_fault = None
         self._audio_queue_max_blocks = max(
             1,
-            min(50, int(getattr(self.config, "audio_queue_max_blocks", DEFAULT_AUDIO_QUEUE_MAX_BLOCKS) or DEFAULT_AUDIO_QUEUE_MAX_BLOCKS)),
+            min(600, int(getattr(self.config, "audio_queue_max_blocks", DEFAULT_AUDIO_QUEUE_MAX_BLOCKS) or DEFAULT_AUDIO_QUEUE_MAX_BLOCKS)),
         )
         self._discard_before = 0.0
         self._audio_queue = queue.Queue(maxsize=self._audio_queue_max_blocks)
