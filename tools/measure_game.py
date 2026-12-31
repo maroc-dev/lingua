@@ -173,7 +173,7 @@ def listen(speech, translation, check):
     orders.came.connect(change, Qt.QueuedConnection)
     lingua.engine.recognizer.load()
     lingua.engine.translator.translate("Hello.", "en", "ja")
-    threading.Thread(target=lambda: ([orders.came.emit(line) for line in sys.stdin], os._exit(0)), daemon=True).start()
+    reader = threading.Thread(target=lambda: ([orders.came.emit(line) for line in sys.stdin], os._exit(0)), daemon=True)
     if check != "off":
         lingua.use_check(check)
         lingua.start_source(sources[0])
@@ -183,6 +183,7 @@ def listen(speech, translation, check):
         now, second_ears = time.perf_counter(), lingua.engine.check
         if not began and (check == "off" or second_ears._ready):
             began.append(print("ready", flush=True))
+            reader.start()  # not before: on Windows the second model's process gets this pipe too, and waits for the reader
         elif began:
             print("late", "window", now, max(0, now - last[0] - 0.1), 0, 0, 0, flush=True)
         while second_ears.took:
