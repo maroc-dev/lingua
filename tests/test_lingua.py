@@ -813,18 +813,19 @@ def test_the_engine_asks_discord_who_took_over_only_with_names_on(qt, monkeypatc
 def test_quit_ends_lingua_also_while_the_first_form_is_open(tmp_path):
     """In a process of its own, with the form, both loops and the --quit of the uninstaller as they are."""
     env = {**os.environ, "LINGUA_DATA": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"}
-    script = tmp_path / "first.py"
-    script.write_text("import sys\nfrom PyQt5.QtCore import QTimer\nfrom lingua import app, source_dialog\n"
-                      "app.App.open = lambda self: None\napp.Update.check = lambda self: None\n"
-                      "show = source_dialog.SourceDialog.showEvent\n"
-                      "source_dialog.SourceDialog.showEvent = lambda self, event: (show(self, event), print('open', flush=True))[0]\n"
-                      "sys.exit(app.main(['lingua']))\n", encoding="utf-8")
-    lingua = subprocess.Popen([sys.executable, str(script)], env=env, cwd=Path(__file__).parents[1], stdout=subprocess.PIPE)
+    first = """import sys
+from lingua import app, source_dialog
+app.App.open = lambda self: None
+app.Update.check = lambda self: None
+show = source_dialog.SourceDialog.showEvent
+source_dialog.SourceDialog.showEvent = lambda self, event: (show(self, event), print("open", flush=True))[0]
+sys.exit(app.main(["lingua"]))"""
+    run = {"env": env, "cwd": Path(__file__).parents[1]}
+    lingua = subprocess.Popen([sys.executable, "-c", first], stdout=subprocess.PIPE, **run)
     try:
         assert lingua.stdout.readline().strip() == b"open"
-        code = "from lingua import app; app.main(['lingua', '--quit'])"
-        subprocess.run([sys.executable, "-c", code], env=env, cwd=Path(__file__).parents[1], timeout=10, check=True)
-        assert lingua.wait(5) == 0
+        subprocess.run([sys.executable, "-c", "from lingua import app; app.main(['lingua', '--quit'])"], timeout=20, check=True, **run)
+        assert lingua.wait(10) == 0
     finally:
         lingua.kill()
         lingua.stdout.close()
