@@ -74,11 +74,11 @@ jobs:
   measure:
     if: contains(github.event.head_commit.message, '[measure]')
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        run: [measure_overlays.py, measure_game.py models --sources 4, measure_tries.py models]
+        run: [measure_overlays.py, measure_game.py models --sources 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

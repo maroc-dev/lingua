@@ -347,6 +347,9 @@ def test_advanced_opens_with_the_keyboard_and_threads_change_once_when_the_slide
     languages.advanced.head.setFocus()
     QTest.keyClick(languages.advanced.head, Qt.Key_Space)
     assert speech.isVisible() and (speech.minimum(), speech.maximum()) == (1, 16)
+    for number in (1, 0):
+        languages.first.group.button(number).click()
+        assert settings.load().game_first is (number == 0)
     assert languages._sum.name.text().startswith("Lingua uses up to 4 of 16 threads.")
     speech.setSliderDown(True)
     for number in (3, 4, 5):

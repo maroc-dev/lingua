@@ -81,7 +81,7 @@ def test_hears_cancels_and_ends(tiny, speech):
     assert len(names) == 1 and "llvmpipe" in names[0]
     tiny.load()
     process = psutil.Process(tiny._helper._process.pid)
-    assert process.nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS
+    assert process.nice() == psutil.IDLE_PRIORITY_CLASS
     assert SAID in tiny.hear(speech, "en").lower(), tiny.problem
     heard = []
     waiting = threading.Thread(target=lambda: heard.append(tiny.hear(speech, "en")))

@@ -818,3 +818,25 @@ def test_the_bigger_model_is_only_loaded_for_a_language_it_knows(running, monkey
     assert not Ears.made
     running.engine.use_check("graphics", "")
     wait(running.qt, lambda: Ears.made)
+
+
+def test_what_is_said_now_comes_before_sound_the_model_was_too_slow_for(running, monkeypatch):
+    monkeypatch.setattr(engine, "BEHIND_SECONDS", 0.5)
+    monkeypatch.setattr(engine, "STALE_SECONDS", 1.5)
+    speech, go, busy = running.engine.recognizer, threading.Event(), threading.Event()
+    hear = speech.hear
+    speech.hear = lambda *sound: (busy.set(), go.wait(10), hear(*sound))[-1]
+    Capture.made.play(1, 4)
+    assert busy.wait(5)
+    for number in (2, 3, 4):  # what comes while a game holds the model up
+        for _ in range(4):
+            time.sleep(0.1)
+            Capture.made.play(number, 1)
+    go.set()
+    wait(running.qt, lambda: any("four" in item.original for item in running.shown))
+    Capture.made.play(0, 10)
+    wait(running.qt, lambda: any("two" in item.original and item.final for item in running.shown))
+    now = next(at for at, item in enumerate(running.shown) if "four" in item.original)
+    then = next(at for at, item in enumerate(running.shown) if "two" in item.original)
+    assert now < then and running.shown[then].delay > 1 and running.shown[then].translated
+    assert all(item.final for item in running.shown[then:])

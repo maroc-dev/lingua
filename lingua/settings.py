@@ -82,7 +82,8 @@ class Settings:
     check: str = "off"  # what hears each sentence again: off, processor or graphics
     graphics_card: str = ""  # its name, empty for the first one
     speech_threads: int = min(2, THREADS)
-    translation_threads: int = min(2, THREADS)
+    translation_threads: int = 1
+    game_first: bool = True  # speech and translation only get the processor time that everything else leaves free
     theme: str = "dark"
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"

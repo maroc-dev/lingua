@@ -25,8 +25,10 @@ from voxgo.audio.capture import AudioConfig, apply_audio_latency_preset, apply_e
 from voxgo.audio.process_loopback import OwnVoice, ProcessAudioCapture, ProcessUnavailable
 from voxgo.config.schema import AppConfig
 from voxgo.runtime.events import EventBus, TranscriptReady
+from voxgo.runtime.priority import let_game_first, model_threads
 from voxgo.translation.base import TranslationConfig
 
+BEHIND_SECONDS = 6  # of sound that waits for the model, after which it goes on with what is said now
 STALE_SECONDS = 10  # a subtitle later than this no longer matches what is on screen, only the history still gets it
 FORGET_SECONDS = 60  # a finished sentence waits no longer for a busy translator, since nothing said is kept for long
 RETRY_SECONDS = 2
@@ -65,11 +67,11 @@ class SharedRecognizer(SpeechRecognizer):
         self._model_path = str(models.folder(key))
 
     def load(self):
-        with self._turn:
+        with self._turn, model_threads():
             self.initialize()
 
     def transcribe_audio_bytes_with_language(self, *args, **kwargs):
-        with self._turn:
+        with self._turn, model_threads():
             return super().transcribe_audio_bytes_with_language(*args, **kwargs)
 
 
@@ -108,6 +110,8 @@ class Session:
                                  sample_rate=44100, chunk_duration_ms=100, audio_queue_max_blocks=FORGET_SECONDS * 10)
         self._listener = Listener(self._speech, self.source.listen, self._engine.numbers,
                                   lambda line: self._engine.hear(self, line))
+        self._late_listener = Listener(self._speech, self.source.listen, self._engine.numbers,
+                                       lambda line: self._engine.hear_late(self, line))
 
     def start(self):
         self._thread.start()
@@ -116,7 +120,8 @@ class Session:
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=6)
-        self._speech = self._listener = self.sentence = None  # or this session would keep a model nobody uses any more
+        # or this session would keep a model nobody uses any more
+        self._speech = self._listener = self._late_listener = self.sentence = None
 
     def pause(self, paused):
         if paused:
@@ -158,27 +163,48 @@ class Session:
             self._stop.wait(RETRY_SECONDS)
 
     def _listen(self, capture):
+        """What is said now comes first. Sound the model did not get to in time waits for a quiet moment."""
         capture.start()
         self._status(LISTENING)
-        listener, last = self._listener, 0
+        listener, last, due = self._listener, 0, False
+        waiting, late = deque(), deque()  # (sound, arrival)
         listener.forget()
+        self._late_listener.forget()
         to_model = soxr.ResampleStream(self.audio.sample_rate, RATE, 1, dtype="float32")
-        while not self._stop.wait(0.05):
+        while not self._stop.wait(0 if waiting or due else 0.05):
             blocks = capture.waiting_blocks()
             fault = capture.health_error()  # after the blocks, because it throws away what is waiting
-            for pcm, arrived in blocks:
-                if self._stop.is_set():
-                    return
-                listener.hear(to_model.resample_chunk(np.frombuffer(pcm, "<i2").astype(np.float32) / 32768), arrived)
+            waiting.extend((to_model.resample_chunk(np.frombuffer(pcm, "<i2").astype(np.float32) / 32768), arrived)
+                           for pcm, arrived in blocks)
             now = time.monotonic()
             if blocks:
                 last, self.level = now, capture.last_level_dbfs
-            if last and (fault or now - last > 0.7):  # some apps send nothing at all instead of silence
+            if waiting and waiting[-1][1] - waiting[0][1] > BEHIND_SECONDS:
+                listener.pause()
+                while len(waiting) > 10:  # from a second ago, so the first new word is whole
+                    late.append(waiting.popleft())
+            while late and now - late[0][1] > FORGET_SECONDS:
+                late.popleft()
+            while waiting and not self._stop.is_set():
+                listener.hear(*waiting.popleft())
+                if not fault:
+                    break
+            due = bool(late) and now - late[0][1] > STALE_SECONDS  # until then it could still get on the screen, below newer words
+            if due and not waiting and not blocks:
+                self._hear_late(late)
+            if last and not waiting and (fault or now - last > 0.7):  # some apps send nothing at all instead of silence
                 listener.pause(to_model.resample_chunk(np.zeros(0, np.float32), last=True))
                 to_model.clear()
                 last, self.level = 0, -120.0
             if fault:
                 raise fault
+
+    def _hear_late(self, late):
+        """One piece, so what is said in the meantime waits for one step of the model at most."""
+        sound, arrived = late.popleft()
+        self._late_listener.hear(sound, arrived)
+        if not late or late[0][1] - arrived > 0.5:
+            self._late_listener.pause()
 
 
 class WhisperSession(Session):
@@ -197,7 +223,7 @@ class WhisperSession(Session):
             lambda: not self._stop.is_set(), lambda: False,
             lambda: str(next(self._ids)), self._traces,
             lambda title, message, level: self._status(FAILED, message))
-        self._listener = None
+        self._listener = self._late_listener = None
 
     def start(self):
         self.pipeline.start()
@@ -382,7 +408,7 @@ class Engine(QObject):
     _ready = pyqtSignal(object, object)  # session, subtitle, from them as well
 
     def __init__(self, speech_model="base", who=lambda source, start, end: None, read=lambda source, original, translated: {},
-                 threads=(2, 2), check="off", card=""):
+                 threads=(2, 1), check="off", card=""):
         super().__init__()
         self._ready.connect(self._deliver)
         self.state.connect(self._deliver_state)
@@ -415,6 +441,10 @@ class Engine(QObject):
         self.check.close()
         self._chosen, self.check = (kind, card), Check(self, kind, card, self._speech_threads)
         self.check.look()
+
+    def use_game_first(self, on):
+        """Whether speech and translation only get the processor time that a game leaves free. Applies at once."""
+        let_game_first(on)
 
     def start(self, source):
         self.stop(source.id)
@@ -507,6 +537,11 @@ class Engine(QObject):
                 if same_words(text, sentence.done):
                     sentence.done = text
         self._wait(session, line.number, sentence)
+
+    def hear_late(self, session, line):
+        """A sentence that is too old for the screen, but not for the history."""
+        if line.final and not self._gone(session):
+            self._wait(session, line.number, Sentence(line, self.who(session.source, line.began, line.ended)))
 
     def _wait(self, session, number, sentence):
         """At most once per sentence, so the translator always works on its newest words."""

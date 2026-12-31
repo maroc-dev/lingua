@@ -312,8 +312,8 @@ def _step_back():
     if sys.platform != "win32":
         os.nice(10)
         return
-    from voxgo.runtime.priority import apply_game_friendly_process_priority
-    apply_game_friendly_process_priority()
+    # IDLE_PRIORITY_CLASS: only what a game leaves free. Without it a sentence just keeps its live words.
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x40)
     ctypes.windll.kernel32.SetErrorMode(0x8003)  # a crash shows no window and sends no report, which could hold sound
     try:
         ctypes.windll.gdi32.D3DKMTSetProcessSchedulingPriorityClass(ctypes.c_void_p(-1), 1)  # below normal on the card

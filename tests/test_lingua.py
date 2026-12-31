@@ -431,6 +431,10 @@ def test_the_number_of_threads_reaches_every_model_and_never_exceeds_the_pc(qt, 
     assert (lingua.engine.recognizer._threads, lingua.engine.translator._threads) == (1, 2) and began == ["Chat"]
     lingua.use_speech_model("base")
     assert lingua.engine.recognizer.config.cpu_threads == 1
+    first = []
+    monkeypatch.setattr(app.Engine, "use_game_first", lambda self, on: first.append(on))
+    lingua.use_game_first(False)
+    assert first == [False] and not settings.load().game_first and app.App(qt) and first == [False, False]
     assert (settings.load().speech_threads, settings.load().translation_threads) == (1, 2)
 
 

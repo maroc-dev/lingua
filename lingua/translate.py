@@ -8,6 +8,7 @@ import ctranslate2
 import sentencepiece
 
 from lingua import models
+from voxgo.runtime.priority import model_threads
 
 # Marian models pick their output language from a word in front of the text. Portuguese is Brazilian.
 # For Chinese the unknown word is right: with >>cmn_Hans<< "Run." came out as broken characters, and other short
@@ -88,9 +89,12 @@ class Translator:
 
             shared = (folder / "sentencepiece.bpe.model").exists()
             source = pieces("sentencepiece.bpe.model" if shared else "source.spm")
+            with model_threads():
+                engine = ctranslate2.Translator(str(folder), device="cpu", compute_type="int8",
+                                                inter_threads=1, intra_threads=self._threads)
+                engine.translate_batch([["</s>"]], max_decoding_length=1)  # the other threads only start with some work
             self._loaded[key] = (
-                ctranslate2.Translator(str(folder), device="cpu", compute_type="int8",
-                                       inter_threads=1, intra_threads=self._threads),
+                engine,
                 source, source if shared else pieces("target.spm"), shared,
                 _simplified_only(folder) if key == "opus-en-zh" else {})
             while len(self._loaded) > 4:  # one per source at most

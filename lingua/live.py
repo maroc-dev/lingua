@@ -11,6 +11,7 @@ import webrtcvad
 
 from lingua import models
 from lingua.translate import SAID, sentences
+from voxgo.runtime.priority import when_free
 
 RATE = 16000
 BLOCK = RATE // 10
@@ -67,7 +68,7 @@ class LiveSpeech:
         stream.accept_waveform(RATE, sound)
         news = False
         while self._model.is_ready(stream):
-            with self._turn:
+            with self._turn, when_free():
                 self._model.decode_stream(stream)
             news = True
         if news:

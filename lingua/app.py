@@ -45,6 +45,7 @@ class App(QObject):
             lambda source, start, end: self.discord.speaker(source.path, start, end) if source.speakers else None,
             self._read, (self.settings.speech_threads, self.settings.translation_threads), self.settings.check,
             self.settings.graphics_card)
+        self.engine.use_game_first(self.settings.game_first)
         self.editing = False
         self.popup, self.overlays = WordPopup(self), {}
         for source in self.settings.sources:
@@ -239,6 +240,11 @@ class App(QObject):
         self.engine.use_threads(speech, translation)
         for source in self.settings.sources:
             self.engine.restart(source)
+
+    def use_game_first(self, on):
+        self.settings.game_first = on
+        self.save()
+        self.engine.use_game_first(on)
 
     def use_theme(self, name):
         self.settings.theme = name

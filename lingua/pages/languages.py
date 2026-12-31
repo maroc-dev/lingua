@@ -9,7 +9,7 @@ from lingua import models
 from lingua.models import LANGUAGES
 from lingua.second import Unavailable, cards
 from lingua.settings import THREADS, Settings
-from lingua.widgets import Download, Fold, ModelChoice, Panel, Row, button, clear, heading, label, section, slider
+from lingua.widgets import Download, Fold, ModelChoice, Panel, Row, Segments, button, clear, heading, label, section, slider
 
 
 class Languages(QWidget):
@@ -92,7 +92,11 @@ class Languages(QWidget):
 
     def _threads(self):
         """The numbers count when the slider is let go, because the models load again for each one."""
-        settings, self._bars, rows = self.app.settings, {}, []
+        settings, self._bars = self.app.settings, {}
+        self.first = Segments("Game first", "Subtitles first", chosen=0 if settings.game_first else 1)
+        self.first.setAccessibleName("When your PC is fully busy")
+        self.first.picked.connect(lambda number: self.app.use_game_first(number == 0))
+        rows = [Row("When your PC is fully busy", self.first, detail="Game first keeps your fps, but subtitles come later")]
         for title, field in (("Speech recognition", "speech_threads"), ("Translation", "translation_threads")):
             both, self._bars[field], _ = slider(f"Threads for {title.lower()}", 1, THREADS, getattr(settings, field),
                                                 f"{{}} of {THREADS}".format, self._count, width=64)
