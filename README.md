@@ -23,7 +23,7 @@ Lingua looks for a new version once a day and shows an **Update** button when th
 - **Dictionaries**: download one per language. They work offline.
 - **Pronunciation**: reads words aloud with the voices installed in Windows.
 - **Layouts**: Gaming, Cinema, Communication and your own, with a shortcut or an app that switches to them.
-- **History**: earlier subtitles. They are forgotten when you quit, unless you turn on **Keep history on this PC**.
+- **History**: the last subtitles. Each one is forgotten after five minutes, and none is saved.
 - **Performance**: what Lingua costs. [Measurements of the overlays](docs/PERFORMANCE.md).
 - **Settings**: text size, background, theme, shortcuts and Discord names. Press **Connect** and approve in Discord to see who is speaking. [More about Discord names](docs/DISCORD.md).
 
@@ -32,7 +32,7 @@ Games must run in windowed or borderless mode. Lingua brings the subtitles above
 Uninstalling removes the language models and keeps your settings.
 
 ## What goes over the internet
-Your audio, subtitles and history never leave your PC. Lingua only connects to:
+Your audio and subtitles never leave your PC. Lingua only connects to:
 - Hugging Face and GitHub, when you download a model or a dictionary.
 - GitHub, once a day, to look for a new version, and when you press **Update**.
 - A video website such as YouTube, once, for its icon when a source plays it.

@@ -15,9 +15,9 @@ import pytest
 from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QLabel
+from PyQt5.QtWidgets import QAbstractButton, QApplication, QLabel
 
-from lingua import dictionary as dictionary_module, models, theme
+from lingua import dictionary as dictionary_module, history as history_module, models, theme
 from lingua.dictionary import Dictionary, Entry, Word
 from lingua.engine import Subtitle
 from lingua.history import History
@@ -700,9 +700,10 @@ def test_words_of_languages_with_spaces(serve):
         ("fazê", "to make"), ("lo", "him, it")]
 
 
-def window_app(dictionary, spoken, speaks=lambda _: True):
+def window_app(dictionary, spoken, speaks=lambda _: True, sources=()):
     qt = window_app.qt = QApplication.instance() or QApplication(["test"])  # kept, or the screens go with it
-    app = SimpleNamespace(dictionary=dictionary, colors=theme.apply(qt, "dark"), history=History(Settings()),
+    app = SimpleNamespace(dictionary=dictionary, colors=theme.apply(qt, "dark"), history=History(),
+                          settings=Settings(sources=list(sources)),
                           voices=SimpleNamespace(available=speaks, say=lambda *said: spoken.append(said)))
     app.popup = WordPopup(app)
     return qt, app
@@ -738,18 +739,18 @@ def test_sentence_window_with_the_keyboard(serve):
     key(popup, Qt.Key_Right)
     assert popup.word.text() == "東京都"
     popup.window.close()
-    app.history.close()
 
 
 def test_sentence_window_shows_the_earlier_subtitles(serve):
     models.download(serve("ja", japanese_words(*JAPANESE)))
     spoken, opened = [], []
-    qt, app = window_app(Dictionary(), spoken)
-    game, other, popup = Source("Game"), Source("Other"), app.popup
+    game, other = Source("Game"), Source("Other")
+    qt, app = window_app(Dictionary(), spoken, sources=(game, other))
+    popup = app.popup
     add = lambda source, original, text: app.history.add(  # noqa: E731
         source.name, source, Subtitle(source.id, original, text, 1.0))
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
-    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles yet."
+    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles in the last five minutes."
     for number in range(20):
         add(game, f"I live in Tokyo {number}", "東京都に住む。" * (number % 3 + 1))
         add(other, "Other", "雨が降る")
@@ -760,7 +761,8 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
     assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
     assert len(earlier.rows) < 20 and not popup.translation.isHidden()
-    popup.window.show()  # Windows closes such a window when another program is in front, and a hidden one has no new size
+    if not popup.window.isVisible():  # Windows closes it when another program is in front
+        popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
     for _ in range(9):
         bar.setValue(bar.maximum())
     assert len(earlier.rows) == 20, (popup.window.isVisible(), bar.value(), bar.maximum())  # the rest came while scrolling
@@ -789,7 +791,88 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     app.open = lambda: opened.append("window")
     popup.all_history.click()
     assert opened == [1, "window"] and not popup.window.isVisible()
-    app.history.close()
+
+
+def test_expired_subtitles_leave_the_sentence_window(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(history_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    game = Source("Game")
+    app = window_app(Dictionary(), [], sources=[game])[1]
+    popup, earlier = app.popup, app.popup.earlier
+
+    def pass_time(seconds):
+        now[0] += seconds
+        app.history._timer.timeout.emit()
+    for number in range(20):
+        app.history.add("Game", game, Subtitle(game.id, f"Secret {number}", f"秘密 {number}", 1.0))
+        now[0] += 1
+    popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    popup.window.show()
+    assert popup.sentence == "秘密 19" and 0 < len(earlier.rows) < 20
+    waiting = len(earlier.older)
+    pass_time(285)
+    assert len(earlier.older) == waiting - 6 and earlier.older[0].original == "Secret 6"
+    while earlier.older:
+        earlier.verticalScrollBar().setValue(earlier.verticalScrollBar().maximum())
+    earlier.verticalScrollBar().setValue(earlier.verticalScrollBar().maximum())
+    row = next(row for row in earlier.rows if row.line.original == "Secret 9")
+    before = row.mapTo(popup.window, QPoint(0, 0))
+    pass_time(2)
+    assert earlier.rows[-1].line.original == "Secret 8" and row.mapTo(popup.window, QPoint(0, 0)) == before
+    pass_time(60)
+    assert not earlier.rows and earlier.isHidden() and popup.title.isHidden()
+    assert popup.sentence == "秘密 19" and popup.window.isVisible()  # somebody is reading it
+    popup.original.click()
+    assert popup.sentence == "Secret 19"
+    popup.window.close()
+    said = [widget.text() + widget.accessibleName() for widget in popup.window.findChildren((QLabel, QAbstractButton))]
+    assert not any("秘密" in text or "Secret" in text for text in said)
+    assert (popup.line, popup.sentence, popup.buttons, popup.matches, popup.meanings.toPlainText()) == (None, "", [], [], "")
+
+
+def test_clear_empties_the_sentence_window():
+    game = Source("Game")
+    app = window_app(Dictionary(), [], sources=[game])[1]
+    app.history.clear()  # also before the window was ever open
+    app.history.add("Game", game, Subtitle(game.id, "Secret", "秘密", 1.0))
+    app.popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    app.history.clear()
+    popup = app.popup
+    assert not popup.window.isVisible() and (popup.line, popup.sentence, popup.earlier.rows) == (None, "", [])
+    popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
+    assert not popup.sentence and popup.hear_sentence.isHidden()
+    popup.window.close()
+
+
+def test_the_window_shows_the_original_of_the_clicked_line():
+    game, film = Source("Game"), Source("Film")
+    app = window_app(Dictionary(), [], sources=[game, film])[1]
+    for source, original in ((game, "Yes"), (film, "Sure")):
+        app.history.add(source.name, source, Subtitle(source.id, original, "はい", 1.0))
+    popup = app.popup
+    popup.show_word("はい", 0, "ja", QPoint(5, 5), line=app.history.lines[0])
+    popup.original.click()
+    assert popup.sentence == "Yes"
+    popup.show_word("はい", 0, "ja", QPoint(5, 5), game.id)  # no line, so no guess
+    assert popup.line is None and popup.original.isHidden()
+    popup.window.close()
+
+
+def test_earlier_subtitles_are_only_those_of_the_present_app():
+    source = Source("Discord", path="C:/Discord.exe")
+    app = window_app(Dictionary(), [], sources=[source])[1]
+    popup = app.popup
+    app.history.add("Discord", source, Subtitle(source.id, "Secret", "秘密", 1.0))
+    source.path = ""
+    popup.show_word("", -1, "ja", QPoint(5, 5), source.id)
+    assert not popup.sentence and not popup.earlier.rows
+    app.history.add("All PC audio", source, Subtitle(source.id, "Hello", "", 1.0))
+    app.history.add("All PC audio", source, Subtitle(source.id, "It rains", "", 1.0))
+    popup.window.close()
+    popup.show_word("", -1, "ja", QPoint(5, 5), source.id)
+    assert (popup.sentence, popup.language) == ("It rains", "en")
+    assert [row.line.original for row in popup.earlier.rows] == ["It rains", "Hello"]
+    popup.window.close()
 
 
 def test_dictionary_page_and_popup(serve):
@@ -809,6 +892,7 @@ def test_dictionary_page_and_popup(serve):
     popup.download.click()
     assert "Downloading" in popup.status.text()
     for _ in range(200):
+        popup.window.show()  # Windows closes it while another program is in front, and then nothing in it is renewed
         qt.processEvents()
         if not popup.downloads.active:
             break

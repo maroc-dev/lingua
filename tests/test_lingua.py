@@ -516,9 +516,9 @@ def test_saved_source_opens_again_and_its_controls_follow_it(qt, monkeypatch):
     actions()["Click without edit mode"].trigger()
     assert not source.look.show_words and not source.click_through and actions()["Click without edit mode"].isChecked()
     opened = []
-    monkeypatch.setattr(lingua.popup, "show_word", lambda *args: opened.append(args))
+    monkeypatch.setattr(lingua.popup, "show_word", lambda *args, **more: opened.append((args, more)))
     actions()["Earlier subtitles"].trigger()
-    assert opened[0][:2] == ("", -1) and opened[0][-1] == source.id
+    assert opened[0][0][:2] == ("", -1) and opened[0][1] == {"source_id": source.id, "line": None}
     actions()["Unlock"].trigger()
     source.learn = "de"
     assert not source.locked and "Mark words" not in actions()

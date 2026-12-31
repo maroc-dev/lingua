@@ -347,10 +347,12 @@ class Layouts(QObject):
         user = ctypes.windll.user32
 
         def came_to_front(hook, event, window, *_):
-            pid = wintypes.DWORD()
-            user.GetWindowThreadProcessId(window, ctypes.byref(pid))
-            identity = process_identity(pid.value)
-            path = identity["path"] if identity else ""
+            path = ""
+            if any(profile.apps for profile in self.profiles):  # or nobody needs to know which program it is
+                pid = wintypes.DWORD()
+                user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+                identity = process_identity(pid.value)
+                path = identity["path"] if identity else ""
             QTimer.singleShot(0, lambda: self._came_to_front(path))  # later, so Qt is not entered from inside the hook
         kind = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG,
                                   wintypes.DWORD, wintypes.DWORD)

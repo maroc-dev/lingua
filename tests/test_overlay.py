@@ -1,4 +1,5 @@
 import time
+from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtCore import QPoint, QPointF, Qt
@@ -6,7 +7,7 @@ from PyQt5.QtGui import QColor, QMouseEvent, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QSpinBox
 
-from lingua import models, theme
+from lingua import models, overlay, theme
 from lingua.discord import Speaker
 from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING, Subtitle
 from lingua.identity import Identities
@@ -23,13 +24,21 @@ def qt():
 def box(qt, monkeypatch, tmp_path):
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
     theme.apply(qt, "dark")
-    overlay = Overlay(Source("Discord", "Discord.exe", look=Look(lines=4)), Identities())
-    overlay.resize(280, 320)
-    yield overlay
-    overlay.set_editing(False)
-    overlay.close()
-    overlay.deleteLater()
+    result = Overlay(Source("Discord", "Discord.exe", look=Look(lines=4)), Identities())
+    result.resize(280, 320)
+    yield result
+    result.set_editing(False)
+    result.close()
+    result.deleteLater()
     qt.processEvents()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The time the box goes by, as a list with one number."""
+    now = [1000.0]
+    monkeypatch.setattr(overlay, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
 
 
 def caption(box, translated="今日も冒険だ。", original="Another day for an adventure.", **kwargs):
@@ -184,7 +193,9 @@ def test_word_click_uses_visible_character_in_wrapped_text(box, alignment):
     for block, index in ((translated, 15), (original, subtitle.original.index("bridge"))):
         point = point_at(card, block, index)
         QTest.mouseClick(box, Qt.LeftButton, pos=point)
-        assert hits.pop() == (block.sentence, index, block.language, box.mapToGlobal(point))
+        *hit, line = hits.pop()
+        assert hit == [block.sentence, index, block.language, box.mapToGlobal(point)]
+        assert (line.original, line.translated) == (subtitle.original, subtitle.translated)
     drag(box, point, QPoint(QApplication.startDragDistance() + 1, 0))
     assert not hits
 
@@ -210,12 +221,12 @@ def test_speaker_attribution_and_unbroken_reading_hits(box, tmp_path):
     assert not layout.avatars[path].isNull()
     reading, word = layout.text[:2]
     assert reading.layout.text() == "ぼうけん" and reading.pos.y() < word.pos.y()
-    assert layout.hit(point_at(layout, word, 1)) == (subtitle.translated, 1, box.source.learn)
+    assert layout.hit(point_at(layout, word, 1)) == (subtitle.translated, 1, box.source.learn, subtitle)
     second_reading, second_word = layout.text[4:6]
     assert second_reading.layout.text() == "せかい"
     assert second_reading.pos.y() > word.pos.y() and second_reading.pos.y() < second_word.pos.y()
     assert layout.hit(point_at(layout, second_word, 1)) == (
-        subtitle.translated, subtitle.translated.index("界"), box.source.learn)
+        subtitle.translated, subtitle.translated.index("界"), box.source.learn, subtitle)
     assert all(block.layout.text() != "ignored" for block in layout.text)
     mixed = box._card()
     box.source.speakers = False
@@ -226,8 +237,7 @@ def test_layout_cache_and_overflow(box, qt):
     box.resize(280, 116)
     for label in ("First", "Second", "Latest"):
         box.add(caption(box, "This is a caption", label))
-    layout = box._card()
-    assert [block.sentence for block in layout.text] == ["This is a caption", "Latest"]
+    assert shown(box) == ["This is a caption"] * 2 + ["Latest"]  # the oldest and the other original words had to go
     box.source.look.font_size = 48
     box.add(caption(box, "A caption that wraps", "An original subtitle with enough words to fill several lines."))
     assert all(block.language == box.source.learn for block in box._card().text)
@@ -260,6 +270,10 @@ def painted(box, monkeypatch, qt):
     regions, paint = [], Overlay.paintEvent
     monkeypatch.setattr(Overlay, "paintEvent", lambda self, event: (regions.append(event.region()), paint(self, event))[1])
     return regions
+
+
+def shown(box):
+    return [block.sentence for block in box._card().text]
 
 
 def headers(box):
@@ -298,7 +312,7 @@ def test_the_small_card_says_what_the_source_does_and_costs_nothing(box, monkeyp
     assert not box.isVisible()
 
 
-def test_a_growing_sentence_stays_in_place_and_draws_only_what_changed(box, monkeypatch, qt):
+def test_a_growing_sentence_stays_in_place_and_draws_only_what_changed(box, monkeypatch, qt, clock):
     box.resize(420, 300)
     box.set_state(LISTENING)
     original = "We have to cross the old stone bridge before the sun goes down and it gets dark"
@@ -309,6 +323,7 @@ def test_a_growing_sentence_stays_in_place_and_draws_only_what_changed(box, monk
     monkeypatch.setattr(box, "hideEvent", hidden.append)
     first = box._lines[0][0]
     for count in range(2, len(words) + 1):
+        clock[0] += 0.1
         box.add(caption(box, "日が沈む前に" * (count // 6), " ".join(words[:count]), line=3, final=count == len(words)))
         qt.processEvents()
         card = box._card()
@@ -327,7 +342,10 @@ def test_a_growing_sentence_stays_in_place_and_draws_only_what_changed(box, monk
     box.source.look.lines = 1
     box.refresh()
     box.add(caption(box, "とても遅い。", "Late.", line=3))
-    assert [line.translated for _, line in box._lines] == ["次。"]
+    assert shown(box)[0] == "とても遅い。"  # one at a time, and nobody has seen this one
+    clock[0] += 2
+    box.refresh()
+    assert shown(box)[0] == "次。" and len(box._lines) == 1
 
 
 @pytest.mark.parametrize("reading", [False, True])
@@ -408,13 +426,167 @@ def test_clicks_without_edit_mode(box, qt):
     QTest.mouseClick(box, Qt.RightButton, pos=point)
     assert clicked == [(subtitle.translated, 2, "ja"), (subtitle.translated, -1, "ja")]
     assert box.geometry() == place and not menus
-    box._lines[:] = []
-    box.refresh()
-    QTest.mouseClick(box, Qt.LeftButton, pos=box._card().card.center())
-    assert clicked[-1] == (subtitle.translated, -1, "ja") and len(clicked) == 3
     box.clear()
     QTest.mouseClick(box, Qt.LeftButton, pos=box._card().card.center())
-    assert clicked[-1] == ("", -1, "ja")
+    assert clicked[-1] == ("", -1, "") and len(clicked) == 3  # the word window looks for the last one
+
+
+def test_a_click_hands_over_the_subtitle_it_hit_and_not_its_twin(box):
+    box.source.click_through, clicked = False, []
+    box.word_clicked.connect(lambda *args: clicked.append(args))
+    box.set_state(LISTENING)
+    box.resize(470, 285)
+    sam = Speaker("cd", "Sam")
+    for number, (original, speaker) in enumerate((("Yes", None), ("Sure", sam), ("Of course", None)), 1):
+        box.add(caption(box, "はい", original, line=number, speaker=speaker, final=number < 3))
+    card = box._card()
+    for block in card.text:
+        QTest.mouseClick(box, Qt.LeftButton, pos=point_at(card, block, 0))
+    lines = [args[-1] for args in clicked]
+    assert [line.original for line in lines] == ["Yes", "Yes", "Sure", "Sure", "Of course", "Of course"]
+    line = lines[2]
+    assert (line.translated, line.listen, line.learn, line.speaker) == ("はい", "en", "ja", "Sam")
+    assert (line.source_id, line.name, line.path) == (box.source.id, "Discord", "Discord.exe")
+    box.open_sentence(QPoint(1, 1))
+    assert clicked[-1][:3] == ("はい", -1, "ja") and clicked[-1][-1].original == "Of course"
+
+
+def test_the_box_keeps_no_subtitle_after_it_left_the_screen(box, clock):
+    def kept():
+        return [value for value in vars(box).values() if "secret" in repr(value)] + (
+            [block for block in box._layout.text if "secret" in block.sentence] if box._layout else [])
+    box.source.look.seconds = 6
+    for leave in ("time", "stop", "clear", "hide", "hide while editing"):
+        box.source.visible = True
+        box.set_state(LISTENING)
+        box.add(caption(box, "secret translation", "secret words"))
+        assert kept()
+        if leave == "stop":
+            box.set_state(STOPPED)
+        elif leave == "clear":
+            box.clear()
+        else:
+            box.set_editing(leave == "hide while editing")
+            if leave != "time":
+                hide(box)
+            assert box._expiry.isActive()  # also when nobody shows the box again
+            clock[0] += 7
+            box._expiry.timeout.emit()
+        assert not kept(), leave
+        box.set_editing(False)
+
+
+def test_editing_holds_a_subtitle_for_five_minutes_at_most(box, clock):
+    box.set_state(LISTENING)
+    box.set_editing(True)
+    box.add(caption(box))
+    clock[0] += 290
+    box._expiry.timeout.emit()
+    assert caption(box).translated in shown(box)
+    box.set_editing(False)  # its time on the screen starts again, the five minutes do not
+    box.set_editing(True)
+    clock[0] += 11
+    assert box._expiry.isActive()
+    box._expiry.timeout.emit()
+    assert not box._lines and shown(box) == ["Drag to move"]
+    assert box.isVisible() and box._toolbar.app_name.accessibleName() == "Discord" and not box._expiry.isActive()
+
+
+def test_words_of_one_website_never_stand_under_another(box, monkeypatch):
+    answer = [None]
+    monkeypatch.setattr(box.identities, "name", lambda source: answer[0] or "Chrome")
+    box.set_state(LISTENING)
+    box.resize(520, 290)
+
+    def confirm(site):
+        answer[0] = site
+        box.identities._sites[box.source.id] = ("chrome.exe", site, 0)  # a new answer, also when it says the same
+        if box._name != site:
+            box.identify()
+
+    def say(line, text, final=False):
+        box.add(caption(box, text if final else "", text, line=line, final=final))
+    say(1, "old")
+    confirm("YouTube")
+    say(2, "new")
+    confirm("Netflix")
+    assert headers(box) == ["Netflix"] and shown(box) == ["new"]
+    say(1, "old", final=True)  # its translation comes late
+    say(2, "new", final=True)
+    for editing in (True, False):
+        box.set_editing(editing)
+        assert shown(box) == ["new", "new"]
+    say(3, "a long sentence")
+    confirm("Netflix")
+    say(3, "a long sentence that goes on")
+    confirm("Twitch")  # it was there when Netflix was confirmed, so it is not from Twitch
+    assert headers(box) == ["Twitch · Listening"] and not shown(box) and box.isVisible()
+    box.clear()
+    say(3, "a long sentence that goes on", final=True)
+    assert not shown(box)
+    say(4, "next")
+    assert shown(box) == ["next"]
+
+
+def whole(box, text):
+    """Whether every letter of a translation is inside the card."""
+    card = box._card()
+    blocks = [block for block in card.text if block.sentence == text and block.language == "ja"]
+    return sum(len(block.layout.text()) for block in blocks) == len(text) and all(
+        block.first == 0 and card.clip.contains(line.rect().translated(block.pos + card.origin).center())
+        and card.origin.y() + block.pos.y() + line.y() + line.height() <= card.clip.bottom() + 1
+        for block in blocks for line in block.lines())
+
+
+@pytest.mark.parametrize("size, font", [((653, 208), 22), ((464, 146), 22), ((372, 116), 22), ((260, 116), 22),
+                                        ((653, 208), 48), ((372, 116), 48)])
+def test_every_finished_translation_is_on_the_screen_until_it_was_read(box, clock, size, font):
+    box.set_state(LISTENING)
+    box.resize(*size)
+    box.source.look.font_size = font
+    alex, sam = Speaker("ab", "Alex"), Speaker("cd", "Sam")
+    talk = ("Yes.", "はい。"), ("No.", "いいえ。"), ("We have to cross the old bridge", "古い石の橋を渡らなければなりません。"), (
+        "Ready?", "準備はいい？")
+    for lines in (2, 1):
+        for speakers in ((None, None), (alex, sam)):
+            for reading in (False, True):
+                box.source.look.lines, box.source.look.show_reading = lines, reading
+                box.clear()
+
+                def say(number, count, translated, final=False):
+                    original = " ".join(talk[number][0].split()[:count])
+                    box.add(caption(box, translated, original, line=number + 1, final=final, speaker=speakers[number % 2],
+                                    readings=((translated, "よみ"),) if reading and translated else ()))
+                    assert shown(box) or headers(box)
+                for number, (original, translated) in enumerate(talk):
+                    count = len(original.split())
+                    for words in range(1, count + 1):
+                        say(number, words, translated[:4 * (words // 3)])
+                        clock[0] += 0.3
+                    if number + 1 < len(talk):
+                        say(number + 1, 1, "")  # the next one begins before this translation is finished
+                    say(number, count, translated, final=True)
+                    assert whole(box, translated), (translated, lines, reading)
+                    clock[0] += 0.9 + len(translated) / 15
+                    if number + 1 < len(talk):
+                        say(number + 1, 1, "")
+                    box.refresh()
+                    assert whole(box, translated), (translated, lines, reading)
+                    clock[0] += 0.2
+                    box._expiry.timeout.emit()
+                    if number + 1 < len(talk):
+                        assert talk[number + 1][0].split()[0] in shown(box)  # and then the live words again
+
+
+def test_the_first_words_show_in_large_text(box):
+    box.set_state(LISTENING)
+    box.resize(300, 116)
+    box.source.look.font_size = 48
+    box.add(caption(box, "", "Have you seen", line=1, final=False, speaker=Speaker("ab", "Alex")))
+    assert shown(box) == ["Have you seen"]
+    box.source.look.show_original = False
+    box.add(caption(box, "", "Have you seen it", line=1, final=False, speaker=Speaker("ab", "Alex")))
+    assert headers(box) == ["Alex · Discord"]  # no word may show, but never an empty box
 
 
 def test_a_hidden_box_says_so_in_edit_mode(box):

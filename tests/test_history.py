@@ -1,5 +1,5 @@
-import os
-import sqlite3
+import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +19,9 @@ from lingua.pages.history import HistoryPage
 from lingua.pages.performance import Performance
 
 
+MANY = 600  # four sources that talk without a pause for five minutes
+
+
 @pytest.fixture(autouse=True)
 def data(tmp_path, monkeypatch):
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
@@ -34,233 +37,111 @@ def said(store, source, number, delay=1.0, name=None, **kwargs):
     store.add(name or source.name, source, Subtitle(source.id, f"Line {number}", f"行 {number}", delay, **kwargs))
 
 
-def saved_rows(data):
-    db = sqlite3.connect(data / "history.db")
-    try:
-        return [row[0] for row in db.execute("SELECT original FROM lines ORDER BY rowid")]
-    finally:
-        db.close()
+@pytest.fixture
+def clock(monkeypatch):
+    """Moves the clock of the history by hand."""
+    now = [1000.0]
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
 
 
-def until(test, qt=None, seconds=5):
+def until(test, seconds=5):
     deadline = time.monotonic() + seconds
     while not test() and time.monotonic() < deadline:
-        if qt:
-            qt.processEvents()
-        time.sleep(0.005)
+        QTest.qWait(5)
     return test()
 
 
-def retried(store, qt):
-    """Asks for the deletion again and waits for its answer."""
-    answers = []
-    store.changed.connect(lambda: answers.append(store.problem))
-    store.retry()
-    assert until(lambda: answers, qt)
-
-
-def saved_file(data, *numbers):
-    chosen, source = settings.Settings(save_history=True), settings.Source("Game")
-    store = history.History(chosen)
-    for number in numbers:
-        said(store, source, number)
-    store.close()
-    return chosen
-
-
-def test_session_history_stays_in_memory_and_keeps_the_newest(data):
-    store, source = history.History(settings.Settings()), settings.Source("Game")
-    for number in range(history.MOST + 5):
-        said(store, source, number)
-    store.close()
-    assert len(store.lines) == history.MOST and store.lines[0].original == "Line 5"
-    assert not (data / "history.db").exists()
-    assert not history.History(settings.Settings()).lines  # quitting forgets them
-
-
-def test_saved_history_survives_a_full_disk_and_a_restart(qt, data, monkeypatch):
-    chosen, source = settings.Settings(save_history=True), settings.Source("Discord", learn="ja")
-    store, real, failures = history.History(chosen), history.History._save, []
-
-    def full_once(db, rows):
-        if not failures:
-            failures.append(rows)
-            raise sqlite3.OperationalError("database or disk is full")
-        real(db, rows)
-    monkeypatch.setattr(history.History, "_save", staticmethod(full_once))
-    said(store, source, 1, speaker=Speaker("7", "Alex"))
-    until(lambda: failures)
-    said(store, source, 2)
-    store.close()
-    assert failures and saved_rows(data) == ["Line 1", "Line 2"]
-    again = history.History(chosen)
-    assert until(lambda: again.lines, qt)
-    assert [(line.original, line.speaker, line.learn, line.delay) for line in again.lines] == [
-        ("Line 1", "Alex", "ja", None), ("Line 2", "", "ja", None)]
-    again.keep(False)
-    again.close()
-    assert not (data / "history.db").exists() and not again.lines  # only this session's lines stay, none here
-
-
-@pytest.mark.parametrize("column", ["original", "speaker"])
-def test_a_damaged_row_never_puts_its_words_in_the_log(data, column):
-    saved_file(data, 1)
-    db = sqlite3.connect(data / "history.db")
-    db.execute(f"UPDATE lines SET {column} = CAST(? AS TEXT)", (b"private words \xff",))
-    db.commit()
-    db.close()
-    messages = []
-    sink = logger.add(messages.append, format="{message}")
-    try:
-        history.History(settings.Settings(save_history=True)).close()
-    finally:
-        logger.remove(sink)
-    assert messages == ["history could not be read: OperationalError\n"]
-
-
-def test_a_failed_first_table_is_made_again(data, monkeypatch):
-    """Finding 4: a full disk while the file is new must not stop every later save."""
-    failed, connect = [], sqlite3.connect
-
-    class FullOnce(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql.startswith("CREATE") and not failed:
-                failed.append(sql)
-                raise sqlite3.OperationalError("database or disk is full")
-            return super().execute(sql, *args)
-    monkeypatch.setattr(history.sqlite3, "connect", lambda *args, **kwargs: connect(*args, factory=FullOnce, **kwargs))
-    store, source = history.History(settings.Settings(save_history=True)), settings.Source("Game")
+def test_a_line_leaves_after_five_minutes_and_not_before(qt, clock):
+    store, source, removed = history.History(), settings.Source("Game"), []
+    store.removed.connect(lambda: removed.append(len(store.lines)))
+    assert not store._timer.isActive()
     said(store, source, 1)
-    until(lambda: failed)
+    assert store._timer.isActive() and store._timer.isSingleShot() and store._timer.interval() == 300_000
+    clock[0] += 60
     said(store, source, 2)
-    store.close()
-    assert failed and saved_rows(data) == ["Line 1", "Line 2"]
-
-
-def test_turning_saving_on_keeps_this_session(data):
-    chosen, source = settings.Settings(), settings.Source("Game")
-    store = history.History(chosen)
-    said(store, source, 1)
-    store.keep(True)
-    said(store, source, 2)
-    store.close()
-    assert chosen.save_history and saved_rows(data) == ["Line 1", "Line 2"]
-
-
-def test_saving_off_then_on_saves_only_this_session(qt, data):
-    """Finding 3: the lines read from the file are deleted with it and never saved again."""
-    chosen = saved_file(data, 1)
-    store, source = history.History(chosen), settings.Source("Game")
-    assert until(lambda: store.lines, qt)
-    said(store, source, 2)
-    store.keep(False)
-    assert [line.original for line in store.lines] == ["Line 2"]
-    store.keep(True)
-    store.close()
-    assert saved_rows(data) == ["Line 2"]
-
-
-def test_saved_lines_come_behind_new_ones_and_the_reader_is_closed(qt, data):
-    """Findings 1 and 5: the first read runs on the writer and leaves no open file behind."""
-    chosen = saved_file(data, 1)
-    reader = history.History(chosen)
-    assert until(lambda: reader.lines, qt)
-    if Path("/proc/self/fd").exists():
-        assert not [fd for fd in os.listdir("/proc/self/fd")
-                    if os.path.realpath(f"/proc/self/fd/{fd}").startswith(str(data / "history.db"))]
-    reader.close()
-    store = history.History(chosen)
-    said(store, settings.Source("Game"), 2)
-    assert until(lambda: len(store.lines) == 2, qt)
-    assert [line.original for line in store.lines] == ["Line 1", "Line 2"]
-    store.close()
-
-
-def test_a_locked_file_holds_up_neither_start_nor_quit(data):
-    """Finding 5."""
-    chosen = saved_file(data, 1)
-    lock = sqlite3.connect(data / "history.db", isolation_level=None)
-    lock.execute("BEGIN EXCLUSIVE")
-    try:
-        started = time.perf_counter()
-        store = history.History(chosen)
-        assert time.perf_counter() - started < 0.1
-        said(store, settings.Source("Game"), 2)
-        started = time.perf_counter()
-        store.close()
-        assert time.perf_counter() - started < history.QUIT and not store._writer.is_alive()
-    finally:
-        lock.close()
-
-
-def test_deletion_takes_the_side_files_and_nothing_is_written_until_it_worked(qt, data, monkeypatch):
-    """Findings 1 and 2."""
-    chosen, source = saved_file(data, 1), settings.Source("Game")
-    unlink, locked = Path.unlink, [True]
-
-    def unlink_unless_locked(path, missing_ok=False):
-        if locked[0] and path.name == "history.db":
-            raise PermissionError(13, "in use")
-        unlink(path, missing_ok=missing_ok)
-    monkeypatch.setattr(Path, "unlink", unlink_unless_locked)
-    store = history.History(chosen)
-    assert until(lambda: store.lines, qt)
+    assert store._timer.interval() == 240_000  # for the oldest line
+    clock[0] = 1299.9
+    store._timer.timeout.emit()
+    assert len(store.lines) == 2 and not removed and store._timer.isActive()
+    clock[0] = 1300
+    store._timer.timeout.emit()
+    assert [line.original for line in store.lines] == ["Line 2"] and removed == [1]
+    clock[0] = 1360
+    store._timer.timeout.emit()
+    assert not store.lines and not store._timer.isActive()
+    said(store, source, 3)
     store.clear()
-    said(store, source, 2)
-    assert until(lambda: store.problem, qt) == history.NOT_DELETED
-    retried(store, qt)
-    assert saved_rows(data) == ["Line 1"]  # the old file got nothing new
-    locked[0] = False
-    store.retry()
-    assert until(lambda: not store.problem, qt)
-    store.close()
-    assert saved_rows(data) == ["Line 2"]
+    assert not store.lines and not store._timer.isActive()
 
 
-def test_deletion_takes_the_exact_side_files(qt, data):
-    """Finding 2: a journal can hold earlier subtitles."""
-    chosen = saved_file(data, 1)
+def test_lines_leave_by_themselves(qt, monkeypatch):
+    monkeypatch.setattr(history, "KEPT", 0.1)
+    store = history.History()
+    said(store, settings.Source("Game"), 1)
+    said(store, settings.Source("Game"), 2)
+    assert len(store.lines) == 2 and until(lambda: not store.lines)
+
+
+def test_a_line_knows_its_program_and_never_shows_its_words_in_a_log(qt):
+    store = history.History()
+    said(store, settings.Source("Discord", path="C:/Discord.exe"), 1, speaker=Speaker("7", "Alex"))
+    line = store.lines[0]
+    assert (line.name, line.path, line.speaker) == ("Discord", "C:/Discord.exe", "Alex")
+    assert "Line 1" not in repr(line) and "Alex" not in repr(line)
+
+
+def test_nothing_is_written_while_subtitles_come_in(qt, data):
+    chosen = settings.Settings(sources=[settings.Source("Game")])
     store = history.History(chosen)
-    assert until(lambda: store.lines, qt)
-    for end in ("-journal", "-wal", "-shm", "-other"):  # after the read, which would tidy them up itself
-        (data / f"history.db{end}").write_text("Line 1")
-    store.keep(False)
+    window, page = page_for(fake_app(store, chosen))
+    window.show()
+    for number in range(20):
+        said(store, chosen.sources[0], number)
+    page._update()
+    window.close()
     store.close()
-    assert [path.name for path in data.iterdir()] == ["history.db-other"] and not store.problem
+    assert not list(data.iterdir())
 
 
-def test_saved_history_stays_when_the_settings_were_lost(qt, data):
-    saved_file(data, 1, 2)
-    for keep in (True, False):
-        chosen = settings.Settings()  # what a damaged settings file starts with
-        store = history.History(chosen)
-        time.sleep(0.05)
-        assert (data / "history.db").exists() and store.problem == history.LEFT and not store.lines
-        store.keep(True) if keep else store.retry()
-        assert until(lambda: len(store.lines) == 2 if keep else not store.problem, qt)
-        store.close()
-        assert (data / "history.db").exists() == keep and not store.problem
+def test_the_file_of_an_earlier_version_goes_and_nothing_else(qt, data):
+    kept = {"settings.json", "history.db-other", "history.db.bak", "myhistory.db"}
+    for name in kept | {"history.db", "history.db-journal", "history.db-wal", "history.db-shm"}:
+        (data / name).write_text("Line 1")
+    history.History()
+    assert until(lambda: {path.name for path in data.iterdir()} == kept)
 
 
-def test_damaged_rows_are_skipped_and_no_subtitle_reaches_a_log(qt, data):
-    """Finding 6."""
-    chosen = saved_file(data, 1)
-    db = sqlite3.connect(data / "history.db")
-    with db:
-        db.execute(f"INSERT INTO lines ({history.COLUMNS}) VALUES ('soon', 'x', 'Game', 'en', 'ja', 'Secret', 'a', '')")
-        db.execute(f"INSERT INTO lines ({history.COLUMNS}) VALUES (1.0, 'x', 'Game', 'en', 'ja', 7, 'Secret', '')")
-    db.close()
-    logged = []
-    sink = logger.add(logged.append)
+def test_a_held_file_does_not_stop_the_start(qt, data, monkeypatch):
+    (data / "history.db").write_text("private words")
+    unlink, held, logged = Path.unlink, threading.Event(), []
+
+    def in_use(path, missing_ok=False):
+        held.wait(5)  # Windows can take its time
+        raise PermissionError(13, "in use", str(path))
+    monkeypatch.setattr(Path, "unlink", in_use)
+    sink = logger.add(logged.append, format="{message}")
     try:
-        store = history.History(chosen)
-        assert until(lambda: store.lines, qt)
-        store.close()
+        store = history.History()
+        said(store, settings.Source("Game"), 1)
+        assert len(store.lines) == 1 and not logged  # the start did not wait
+        held.set()
+        assert until(lambda: logged)
     finally:
         logger.remove(sink)
-    assert [line.original for line in store.lines] == ["Line 1"]
-    assert logged and not [message for message in logged if "Secret" in message or "Line 1" in message]
-    assert "Line 1" not in repr(store.lines[0])
+    assert logged == ["the old history could not be deleted, trying again at the next start: in use\n"]
+    monkeypatch.setattr(Path, "unlink", unlink)
+    history.History()
+    assert until(lambda: not (data / "history.db").exists())
+
+
+def test_settings_of_an_earlier_version_still_load(data):
+    settings.save(settings.Settings(theme="light", sources=[settings.Source("Game")]))
+    file = data / "settings.json"
+    file.write_text(json.dumps(json.loads(file.read_text("utf-8")) | {"save_history": True}), "utf-8")
+    loaded = settings.load()
+    assert loaded.theme == "light" and [source.name for source in loaded.sources] == ["Game"]
+    assert [path.name for path in data.iterdir()] == ["settings.json"] and settings.unreadable is None
 
 
 def fake_app(store, chosen, colors="dark", **extra):
@@ -269,7 +150,7 @@ def fake_app(store, chosen, colors="dark", **extra):
                                                                  say=lambda *said: spoken.append(said)),
                            settings=chosen, history=store, colors=theme.THEMES[colors], identities=Identities(),
                            engine=SimpleNamespace(sessions={}), save=lambda: None, shown=shown,
-                           popup=SimpleNamespace(show_word=lambda *args: shown.append(args)), **extra)
+                           popup=SimpleNamespace(show_word=lambda *args, line: shown.append((*args, line))), **extra)
 
 
 def page_for(app):
@@ -283,22 +164,22 @@ def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):
     chosen = settings.Settings(sources=[settings.Source("Discord", learn="ja"), settings.Source("Game", learn="ko")])
     discord, game = chosen.sources
     store = history.History(chosen)
-    for number in range(history.MOST):
-        said(store, discord if number % 500 < 250 else game, number, speaker=Speaker("1", "Alex") if number else None)
+    for number in range(MANY):
+        said(store, discord if number % 150 < 75 else game, number, speaker=Speaker("1", "Alex") if number else None)
     app = fake_app(store, chosen)
     window, page = page_for(app)
     window.show()
     blocks = page.lines.document().blockCount()
-    assert page.drawn[page._order[0]].original == "Line 1999" and blocks == 1 + 2 * history.MOST + 7  # 8 groups
-    said(store, game, 2000)
+    assert page.drawn[page._order[0]].original == "Line 599" and blocks == 1 + 2 * MANY + 7  # 8 groups
+    said(store, game, 600)
     assert page._soon.isActive()  # while visible, new lines show without opening again
     window.hide()
 
-    page.search.setText("line 1999")
+    page.search.setText("line 599")
     page.render()
-    assert [page.drawn[serial].original for serial in page._order] == ["Line 1999"]
+    assert [page.drawn[serial].original for serial in page._order] == ["Line 599"]
     page.copy(page._order[0])
-    assert QApplication.clipboard().text() == "行 1999\nLine 1999"
+    assert QApplication.clipboard().text() == "行 599\nLine 599"
 
     window.show()
     qt.processEvents()
@@ -307,15 +188,15 @@ def test_history_page_groups_searches_copies_and_opens_words(qt, monkeypatch):
     line = block.layout().lineAt(0)
     x = rect.x() + line.cursorToX(len("Alex: 行 "))[0] + 2
     QTest.mouseClick(page.lines.viewport(), Qt.LeftButton, pos=QPoint(round(x), round(rect.y() + line.height() / 2)))
-    assert app.shown and app.shown[0][:3] == ("行 1999", 2, "ko")
+    assert app.shown and app.shown[0][:3] == ("行 599", 2, "ko") and app.shown[0][-1] is store.lines[-2]
     page.lines.setTextCursor(page.lines.cursorForPosition(QPoint(1, round(rect.y() + rect.height() + 3))))
     QTest.keyClick(page.lines, Qt.Key_Return)
-    assert app.shown[-1][:3] == ("Line 1999", 0, "en")
+    assert app.shown[-1][:3] == ("Line 599", 0, "en")
 
-    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
-    page.keep.setChecked(True)
-    page.keep.setChecked(False)
-    assert page.keep.isChecked() and chosen.save_history
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    page.clear.click()
+    assert not store.lines and not page.drawn and not page.clear.isEnabled()
+    assert page.lines.document().isEmpty() and not page.empty.isHidden()
     window.close()
     store.close()
 
@@ -335,7 +216,7 @@ def test_each_line_can_be_read_aloud(qt):
     assert app.spoken == [("行 1", "ja")]
     app.voices.available = lambda _: True  # a voice was added in Windows
     page.opened()
-    assert page.spoken == {"ja", "zh"}
+    assert page.spoken == {"ja": True, "zh": True}
     window.close()
     store.close()
 
@@ -377,10 +258,10 @@ def long_history(store, sources, count):
 
 
 def test_new_lines_are_small_edits_that_keep_the_selection(qt):
-    """Finding 8: adding one line to 2000 long ones stays under 20 ms and matches a full drawing."""
+    """Finding 8: adding one line to 600 long ones stays under 20 ms and matches a full drawing."""
     chosen = settings.Settings(sources=[settings.Source(f"App {code}", learn=code) for code in ("ja", "ko", "zh", "es")])
     store = history.History(chosen)
-    long_history(store, chosen.sources, history.MOST)
+    long_history(store, chosen.sources, MANY)
     window, page = page_for(fake_app(store, chosen))
     started = time.perf_counter()
     window.show()
@@ -391,7 +272,8 @@ def test_new_lines_are_small_edits_that_keep_the_selection(qt):
     page.lines.setTextCursor(cursor)
     chosen_text = page.lines.textCursor().selectedText()
     took = []
-    for number in range(history.MOST, history.MOST + 20):  # new groups and the same group, and old lines leave
+    for number in range(MANY, MANY + 20):  # new groups and the same group, and old lines leave
+        store._expire(store.lines[0].until)
         long_history(store, chosen.sources[number // 7 % 4:][:1], 1)
         started = time.perf_counter()
         page._update()
@@ -401,7 +283,7 @@ def test_new_lines_are_small_edits_that_keep_the_selection(qt):
     assert sorted(took)[len(took) // 2] < 0.02 and page.lines.textCursor().selectedText() == chosen_text
     edited = page.lines.document().toPlainText()
     page.render()
-    assert edited == page.lines.document().toPlainText() and len(page._order) == history.MOST
+    assert edited == page.lines.document().toPlainText() and len(page._order) == MANY
     window.close()
     store.close()
 
@@ -463,21 +345,62 @@ def test_hidden_or_minimized_history_waits_and_catches_up(qt):
     store.close()
 
 
-def test_a_failed_deletion_shows_and_can_be_tried_again(qt):
-    """Finding 1, on the page."""
-    chosen = settings.Settings(sources=[settings.Source("Game")])
-    store = history.History(chosen)
+def test_expired_lines_leave_the_page_and_the_reader_stays(qt, clock):
+    chosen = settings.Settings(sources=[settings.Source("Game", learn="ja")])
+    store, source = history.History(chosen), chosen.sources[0]
     window, page = page_for(fake_app(store, chosen))
     window.show()
-    assert until(lambda: store._jobs.empty(), qt) and page.retry.isHidden() and not page.clear.isEnabled()
-    time.sleep(0.05)
-    qt.processEvents()  # the start's own tidy-up has answered
-    store._took(False)
-    assert not page.retry.isHidden() and page.problem.text() == history.NOT_DELETED and page.clear.isEnabled()
-    page.retry.click()
-    assert until(lambda: page.retry.isHidden(), qt)  # nothing was left to delete
+    for number in range(60):
+        said(store, source, number)
+        clock[0] += 1
+    page._update()
+    qt.processEvents()
+    assert page.lines.verticalScrollBar().value() == 0  # the newest line, also the first time
+    bar, document = page.lines.verticalScrollBar(), page.lines.document()
+    bar.setValue(bar.maximum() // 3)
+    cursor = QTextCursor(document.findBlockByNumber(21))
+    cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+    page.lines.setTextCursor(cursor)
+    place, chosen_text = bar.value(), page.lines.textCursor().selectedText()
+    assert place and chosen_text
+    clock[0] = 1000 + history.KEPT + 9.5
+    store._timer.timeout.emit()
+    assert (bar.value(), page.lines.textCursor().selectedText()) == (place, chosen_text)
+    text = document.toPlainText()
+    assert "Line 10" in text and "Line 9\n" not in text and not text.endswith("Line 9") and len(page.drawn) == 50
+    page.render()
+    assert document.toPlainText() == text
+
+    window.hide()  # nothing keeps a line while nobody looks
+    clock[0] += 20
+    store._timer.timeout.emit()
+    assert len(page.drawn) == 30 and "Line 29\n" not in document.toPlainText() + "\n"
+    said(store, source, 60)  # not drawn yet
+    clock[0] += 40
+    store._timer.timeout.emit()
+    assert not page.drawn and not page._newest and document.isEmpty() and len(store.lines) == 1
+    window.show()
+    assert "Line 60" in document.toPlainText()
+    clock[0] += history.KEPT
+    store._timer.timeout.emit()
+    assert not page.drawn and document.isEmpty() and not page.empty.isHidden() and not page.clear.isEnabled()
     window.close()
-    store.close()
+
+
+def test_a_new_language_gets_its_loudspeaker_at_once(qt):
+    chosen = settings.Settings(sources=[settings.Source("Game", learn="ja"), settings.Source("Film", learn="zh")])
+    store = history.History(chosen)
+    app, asked = fake_app(store, chosen), []
+    app.voices.available = lambda language: asked.append(language) or language == "ja"
+    window, page = page_for(app)
+    window.show()
+    for number in range(3):
+        for source in chosen.sources:
+            said(store, source, number)
+        page._update()
+    links = [fragment.charFormat().anchorHref() for block in blocks(page) for fragment in fragments(block)]
+    assert len([link for link in links if link.startswith("say:")]) == 3 and sorted(asked) == ["ja", "zh"]
+    window.close()
 
 
 def session(started):

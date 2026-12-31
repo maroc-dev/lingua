@@ -56,6 +56,7 @@ class EarlierLine(QWidget):
 
     def __init__(self, line, popup, width, icon):
         super().__init__()
+        self.line = line
         self.open = QPushButton(clicked=lambda: popup.show_line(line))
         self.open.setObjectName("slot")
         self.open.setAccessibleName(f"Open {line.translated or line.original}")
@@ -91,7 +92,7 @@ class Earlier(QScrollArea):
     def __init__(self, popup, title):
         super().__init__(frameShape=QFrame.NoFrame, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
         self.setAccessibleName("Earlier subtitles")
-        self.popup, self.title, self.rows, self.newest, self.unseen = popup, title, [], None, 0
+        self.popup, self.title, self.rows, self.unseen = popup, title, [], 0
         self.older = []  # oldest first, those that get a row once the user scrolls there
         self.speaker = QIcon(theme.line_icon("volume-2"))
         self.verticalScrollBar().valueChanged.connect(self._scrolled)
@@ -100,9 +101,7 @@ class Earlier(QScrollArea):
         area = QWidget()
         area.setObjectName("page")  # before setWidget, which else fills it with the colour of the window
         self.rows, self.wide = [], width - 10
-        lines = self.popup.app.history.lines
-        self.older = [line for line in lines if line.source_id == self.popup.source_id]
-        self.newest = lines[-1] if lines else None
+        self.older = self.popup.lines()
         self.setWidget(area)
         self._more()
         self.verticalScrollBar().setValue(0)
@@ -115,17 +114,27 @@ class Earlier(QScrollArea):
     def follow(self):
         """After new subtitles, while the window is open."""
         new = []
-        for line in reversed(self.popup.app.history.lines):
-            if line is self.newest:
+        for line in reversed(self.popup.lines()):
+            if line is self.rows[0].line:
                 break
-            if line.source_id == self.popup.source_id:
-                new.append(self._row(line))
-        self.newest = self.popup.app.history.lines[-1]
+            new.append(self._row(line))
         self.rows = new + self.rows
         self.unseen += len(new)
         place = self.verticalScrollBar().value() + sum(row.height() + self.GAP for row in new)
-        self._place()
+        self._place(place)
         self.verticalScrollBar().setValue(place)
+        self._scrolled(place)
+
+    def expire(self):
+        """After subtitles left the history, while the window is open."""
+        gone, place = self.popup.app.history.gone, self.verticalScrollBar().value()
+        self.older = [line for line in self.older if not gone(line)]
+        while self.rows and gone(self.rows[-1].line):
+            row = self.rows.pop()
+            row.hide()
+            row.deleteLater()
+        self.unseen = min(self.unseen, len(self.rows))
+        self._place(place)
         self._scrolled(place)
 
     def _row(self, line):
@@ -134,12 +143,13 @@ class Earlier(QScrollArea):
         row.show()
         return row
 
-    def _place(self):
+    def _place(self, value=0):
+        """value: of the scroll bar, which stays possible when rows at the end are gone, so nothing jumps."""
         top = 0
         for row in self.rows:
             row.move(0, top)
             top += row.height() + self.GAP
-        self.widget().resize(self.wide, top)
+        self.widget().resize(self.wide, max(top, value + self.viewport().height()) if value else top)
 
     def _scrolled(self, value):
         if value == 0:
@@ -147,6 +157,11 @@ class Earlier(QScrollArea):
         elif self.older and value >= self.verticalScrollBar().maximum() - 40:
             self._more()
         self.title.setText(f"Earlier subtitles, {self.unseen} new above" if self.unseen else "Earlier subtitles")
+
+
+def words_of(line):
+    """The translation and its language, or the original while there is no translation."""
+    return (line.translated, line.learn) if line.translated else (line.original, line.listen)
 
 
 class WordPopup:
@@ -218,17 +233,18 @@ class WordPopup:
             QShortcut(QKeySequence(key), self.window, activated=lambda step=step: self._move(step))
         self.language, self.source_id, self.buttons = "", "", []
         app.history.added.connect(self._added)
-        app.history.changed.connect(lambda: self.window.isVisible() and self._show_earlier())
+        app.history.removed.connect(self._removed)
+        app.history.cleared.connect(lambda: self.window.isVisible() and self.window.reject())
+        self.window.finished.connect(self._forget)
 
-    def show_word(self, sentence, index, language, where, source_id=""):
+    def show_word(self, sentence, index, language, where, source_id="", line=None):
         """Show a sentence and the word at a character of it near the given screen point. index -1: the sentence, but
-        no word of it. source_id: whose earlier subtitles to offer."""
+        no word of it. source_id: whose earlier subtitles to offer. line: the history line it comes from, if known."""
         self.where, self.source_id, self.spoken = where, source_id, {}
-        lines = [line for line in reversed(self.app.history.lines) if line.source_id == source_id or not source_id]
-        if not sentence and lines and source_id:  # nothing is on screen, so the last one said
-            sentence, language = lines[0].translated or lines[0].original, lines[0].learn
-        self.line = next((line for line in lines if (sentence, language) in (
-            (line.translated, line.learn), (line.original, line.listen))), None)
+        if not sentence and (lines := self.lines()):  # nothing is on screen, so the last one said
+            line = lines[-1]
+            sentence, language = words_of(line)
+        self.line = line
         bounds = self._bounds()
         self.width = min(WIDTH, bounds.width())
         self.window.setFixedWidth(self.width)
@@ -246,11 +262,17 @@ class WordPopup:
         self.window.show()
         self._focus()
 
+    def lines(self):
+        """The subtitles of the source, oldest first. Only from the program it listens to now: another one may follow
+        a private conversation."""
+        path = next((source.path for source in self.app.settings.sources if source.id == self.source_id), None)
+        return [line for line in self.app.history.lines if (line.source_id, line.path) == (self.source_id, path)]
+
     def show_line(self, line):
         """An earlier subtitle, at the top."""
         self.line = line
-        translated = bool(line.translated)
-        self._show(line.translated if translated else line.original, -1, line.learn if translated else line.listen)
+        sentence, language = words_of(line)
+        self._show(sentence, -1, language)
         self.scroll.verticalScrollBar().setValue(0)
         self._focus()
 
@@ -313,7 +335,7 @@ class WordPopup:
         self.words.setFixedHeight(min(y + line, line * 7 // 2))
         self.words.setVisible(bool(words))
         self.sentence_text.setVisible(not words)
-        self._set_wrapped(self.sentence_text, "" if words else self.sentence or "No subtitles yet.")
+        self._set_wrapped(self.sentence_text, "" if words else self.sentence or "No subtitles in the last five minutes.")
 
     def _choose(self, number):
         """Show the entry of one word."""
@@ -399,6 +421,22 @@ class WordPopup:
                 self.earlier.follow()
             else:
                 self._show_earlier()
+
+    def _removed(self):
+        """The sentence at the top stays until the window closes, because somebody is reading it."""
+        if self.window.isVisible() and self.earlier.rows:
+            self.earlier.expire()
+            if not self.earlier.rows:
+                self._show_earlier()
+
+    def _forget(self):
+        """A closed window keeps nothing that was said."""
+        self.line, self.sentence, self.source_id, self.matches = None, "", "", []
+        self._show_words(())
+        for part in (self.word, self.reading):
+            self._set_wrapped(part, "")
+        self.meanings.clear()
+        self.earlier.fill(self.inside)
 
     def _show_earlier(self):
         self.earlier.fill(self.inside)

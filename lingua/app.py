@@ -115,7 +115,8 @@ class App(QObject):
         overlay.changed.connect(self.save_soon)
         overlay.changed.connect(self._show_names)  # the toolbar turns names on and off
         overlay.asked.connect(lambda what: self._overlay_asked(source, what))
-        overlay.word_clicked.connect(lambda *clicked: self.popup.show_word(*clicked, source.id))
+        overlay.word_clicked.connect(lambda sentence, index, language, where, line: self.popup.show_word(
+            sentence, index, language, where, source_id=source.id, line=line))
         overlay.toggled.connect(lambda: self.layouts.watch_front())
         overlay.menu_wanted.connect(lambda where: source_menu.popup(self, source, overlay, where))
         overlay.set_editing(self.editing)

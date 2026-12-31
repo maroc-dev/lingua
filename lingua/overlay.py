@@ -13,6 +13,8 @@ from PyQt5.QtWidgets import QApplication, QWidget
 
 from lingua.edit_toolbar import TOOLBAR_HEIGHT, EditToolbar, QuickSettings
 from lingua.engine import FAILED, LISTENING, PAUSED, STARTING, STOPPED, WAITING
+from lingua.history import KEPT, Line
+from lingua.identity import app_name
 from lingua.settings import Place
 from lingua.theme import THEMES
 
@@ -28,6 +30,12 @@ for _mark in MARKS:
 GLYPHS = {"ja": "Yu Gothic UI", "zh": "Microsoft YaHei UI", "ko": "Malgun Gothic"}
 STATES = {STARTING: "Starting", WAITING: "Waiting", LISTENING: "Listening", PAUSED: "Paused", FAILED: "Problem"}
 ALIGN = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}
+
+
+def _reading(text):
+    """The seconds a new translation needs before anything may take its place.
+    shortcut: the same for every language, until somebody measures how fast learners read each of them."""
+    return 1 + len(text) / 15
 
 
 def waiting_for(source):
@@ -100,6 +108,7 @@ class Text:
     marks: tuple = ()  # (line, rectangle, colour) below each word
     first: int = 0  # lines before this one have rolled away
     top: float = 0  # of the row, which for a word with a reading is above the word
+    subtitle: object = None  # the one it is part of
 
     def lines(self):
         return [self.layout.lineAt(i) for i in range(self.first, self.layout.lineCount())]
@@ -198,7 +207,7 @@ class Hint:
     """Stands in for a subtitle, with something to say about the box."""
     translated: str
     original = ""
-    speaker, readings, words, original_words, line = None, (), (), (), 0
+    speaker, readings, words, original_words, line, final = None, (), (), (), 0, True
 
 
 @dataclass
@@ -209,23 +218,74 @@ class Header:
     x: int
 
 
-class CardLayout:
-    """Where everything on a card goes. before: the layout of the same sentence with fewer words."""
+def _drop(lines, unread):
+    """Without the line that matters least: an older one that was read, then the newest while its translation still
+    grows, then the one whose translation came first."""
+    gone = next((line for line in lines[:-1] if line not in unread), None)
+    if not gone:
+        gone = next(line for line in unread if line in lines) if lines[-1] in unread else lines[-1]
+    return [line for line in lines if line is not gone]
 
-    def __init__(self, area, source, name, lines, editing, state=LISTENING, before=None):
+
+@dataclass
+class Choice:
+    """One way to fill the card."""
+    lines: list
+    originals: int = 1  # how many of the newest lines show their original words
+    header: bool = False
+    reserve: bool = False  # keep an empty row for a translation that comes a moment later
+    scale: float = 1
+    roll: bool = False  # let the first rows of a long text go
+    whole: bool = False  # but none of the translation
+
+
+def _choices(lines, unread, size, header):
+    """Everything first, then with less and less: decoration, empty rows, the oldest original words, lines that were
+    read. A new translation goes last."""
+    newest, count = lines[-1], len(lines)
+    if header:
+        yield Choice(lines, count, True, True)
+    yield Choice(lines, count, False, True)
+    for originals in range(count, 0, -1):
+        yield Choice(lines, originals)
+    while len(lines) > 1:
+        if all(line in unread for line in lines[:-1]) and newest in lines:
+            if not newest.final:
+                yield Choice(lines, roll=True)
+            if newest.translated:
+                yield Choice(lines, 0, roll=not newest.final)
+        lines = _drop(lines, unread)
+        yield Choice(lines)
+    line, scales = lines[0], (1, 0.85, 0.7)
+    done = line.final and bool(line.translated)
+    for scale in scales:
+        yield Choice(lines, scale=scale, roll=bool(line.line) or not done, whole=done)
+    if done:  # smaller letters are better than half a translation
+        scales += tuple(scale for scale in (0.55, 0.4) if size * scale >= 14)
+        for scale in scales:
+            yield Choice(lines, 0, scale=scale)
+    if line.translated:
+        yield Choice(lines, 0, scale=scales[-1], roll=True)
+
+
+class CardLayout:
+    """Where everything on a card goes. unread: subtitles whose translation is too new to have been read, in the order
+    they came. before: the layout of the same sentence with fewer words."""
+
+    def __init__(self, area, source, name, lines, editing, state=LISTENING, before=None, unread=()):
         self.look, self.editing = source.look, editing
         self.width = max(1, area.width() - 2 * PAD)
         self.icon = max(16, min(28, round(self.look.font_size * 0.9)))
         self.header_font = _font(max(13, min(18, self.look.font_size * 0.65)), "en", self.look.font_family)
         top = PAD + (TOOLBAR_HEIGHT if editing else 0)
         self.headers, self.text, self.avatars = [], [], {}
-        self.count, self.rolled, self.card = len(lines), bool(before and before.rolled), QRect(area)
+        self.header, self.mix, self.step, self.card = True, None, 0, QRect(area)
         if editing and (not lines or not source.visible):
             hint = ("Hidden. Click the eye above to show it." if not source.visible else
                     "Overlay locked" if source.locked else "Drag to move")
-            self._fit(source, name, [Hint(hint)], top, area.height() - PAD)
+            self._fit(source, name, [Hint(hint)], top, area.height() - PAD, (), None)
         elif lines:
-            self._fit(source, name, lines[-before.count:] if before else lines, top, area.height() - PAD)
+            self._fit(source, name, lines, top, area.height() - PAD, unread, before)
         else:
             self._wait(source, name, state, area, top)
         if lines and not editing:
@@ -252,18 +312,26 @@ class CardLayout:
         self.card.moveLeft(area.left() + {"center": slack // 2, "right": slack}.get(self.look.align, 0))
         self.card.setWidth(width)
 
-    def _fit(self, source, name, lines, top, room):
-        live = lines[-1].line
-        while (height := self._content(source, name, lines, top)) > room and len(lines) > 1:
-            lines = lines[1:]
-        self.count = len(lines)
-        if height > room:
-            self.rolled = bool(live)
-            for scale, originals in (((1, True),) if live else ()) + ((0.85, True), (0.7, True), (0.7, False)):
-                height = self._content(source, name, lines, top, scale, originals, room if live else 0)
-                if height <= room:
-                    break
-        self.bottom = height
+    def _fit(self, source, name, lines, top, room, unread, before):
+        shown = [line for line in lines if line.translated or line.original and self.look.show_original]
+        if not shown:  # no word to show yet, so the card says whose it is
+            self.bottom = self._content(source, name, Choice(lines[-1:], header=True), top)
+            return
+        while len(shown) > max(1, self.look.lines):
+            shown = _drop(shown, unread)
+        newest = shown[-1]
+        # While a sentence grows nothing comes back that had to go, or the card would jump with every word.
+        self.header = not before or before.header
+        self.mix = shown[:-1], unread, newest.final, bool(newest.translated)
+        first = before.step if before and before.mix == self.mix else 0
+        for self.step, choice in enumerate(_choices(shown, unread, self.look.font_size, self.header)):
+            if self.step < first:
+                continue
+            self.bottom = self._content(source, name, choice, top, room if choice.roll else 0)
+            if self.bottom <= room and not (choice.whole and self.cut):
+                break
+        if self.header and not choice.header:
+            self.header, self.step = False, self.step - 1  # the next update has one choice less
 
     def _fonts(self, source, scale):
         look = self.look
@@ -278,16 +346,17 @@ class CardLayout:
         above = ruby + 2 if look.show_reading and source.learn in ("ja", "zh") else 0
         return self.start + 2 * (big + above) + 2 + (2 * small + 2) * look.show_original
 
-    def _content(self, source, name, lines, y, scale=1, originals=True, room=0):
-        look = self.look
-        big, small, ruby = self._fonts(source, scale)
+    def _content(self, source, name, choice, y, room=0):
+        """Lay it out and return its bottom. room: where the first rows start to roll away."""
+        look, lines = self.look, choice.lines
+        big, small, ruby = self._fonts(source, choice.scale)
         translated_color, muted = QColor(look.text_color), QColor(CARD["muted"])
         speakers = [line.speaker if source.speakers else None for line in lines]
         mixed = len({speaker.id if speaker else None for speaker in speakers}) > 1
-        self.headers, self.text = [], []
+        self.headers, self.text, self.cut = [], [], False
         for i, (line, speaker) in enumerate(zip(lines, speakers)):
             original, translated = line.original, line.translated
-            if mixed or (i == 0 and (speaker or not (self.editing or self.rolled))):
+            if choice.header and (mixed or (i == 0 and (speaker or not self.editing))):
                 title = f"{speaker.name} · Discord" if speaker else "Unknown speaker · Discord" if mixed else name
                 x = self.icon + 8 + (self.icon + 7 if speaker else 0)
                 title = QFontMetrics(self.header_font).elidedText(title, Qt.ElideRight, max(0, self.width - x))
@@ -304,21 +373,24 @@ class CardLayout:
                 language = "" if isinstance(line, Hint) else source.learn
                 above = [Text(layout, QPointF(0, y), translated_color, translated, language, top=y).mark(words[0])]
                 y += height + 2
-            elif line.line:  # the translation comes a moment later, and must not push the original down
+            elif line.line and choice.reserve:  # so the translation does not push the original down
                 y += _row(big, source.learn) + 2
             middle, below = y, []
-            if originals and look.show_original and original:
+            if i >= len(lines) - choice.originals and look.show_original and original:
                 layout, height = _shape(original, small, self.width, look.align)
                 below = [Text(layout, QPointF(0, y), muted, original, source.listen, top=y).mark(words[1])]
                 y += height + 2
             if room and below and y > room:
                 below, y = _roll(below, middle, y, room - middle)
             if room and above and y > room:
+                self.cut = True
                 height = y - middle
                 above, bottom = _roll(above, self.start, middle, room - height - self.start)
                 for block in below:
                     block.pos -= QPointF(0, middle - bottom)
                 y = bottom + height
+            for block in above + below:
+                block.subtitle = line
             self.text += above + below
             if i < len(lines) - 1:
                 y += 5
@@ -329,7 +401,7 @@ class CardLayout:
             for block in self.text:
                 match = block.hit(QPointF(point) - self.origin)
                 if match:
-                    return match
+                    return *match, block.subtitle
         return None
 
     def parts(self):
@@ -420,8 +492,8 @@ def draw_card(painter, area, source, name, picture, lines):
 class Overlay(QWidget):
     changed = pyqtSignal()  # place, look or name: save it
     asked = pyqtSignal(str)  # "pause" and "hide" toggle, "restart" after another language, "change" opens the form
-    # sentence, character in it or -1 for no word, language, point on the screen
-    word_clicked = pyqtSignal(str, int, str, QPoint)
+    # sentence, character in it or -1 for no word, language, point on the screen, the whole subtitle as a history.Line
+    word_clicked = pyqtSignal(str, int, str, QPoint, object)
     toggled = pyqtSignal()  # came to the screen or left it
     menu_wanted = pyqtSignal(QPoint)
 
@@ -435,8 +507,12 @@ class Overlay(QWidget):
         self._toolbar, self._settings, self.state = None, None, STOPPED
         self._layout_key, self._layout = None, None
         self._lines = []  # (time it expires, subtitle), oldest first
-        self._newest = None  # stays after its time on screen, for a click on the small card
+        self._kept = {}  # subtitle: the time it goes even while editing holds it, like in the history
+        self._unread = []  # (time it can have been read, subtitle), in the order their translations were finished
         self._site = None  # the website last confirmed for these lines, "" for none we know, None before any answer
+        self._answer = None  # the last answer about the website, to notice a new one
+        # Numbers of lines: the newest so far, the newest that was there at that answer, the oldest that may show.
+        self._last = self._sure = self._first = 0
         self._grab = None
         self._expiry = QTimer(self, singleShot=True)
         self._expiry.timeout.connect(self._expire)
@@ -445,13 +521,15 @@ class Overlay(QWidget):
 
     def identify(self, picture=True):
         """Take over a new name or picture. Lines from before another website was confirmed go, or its name would
-        stand above them. The newest line stays, since its arrival is what made Lingua look."""
+        stand above them. The newest line stays if it came after the last answer, since it is what made Lingua look."""
         site = self.identities.confirmed(self.source)
         if site:
-            if self._site not in (None, site) and len(self._lines) > 1:
-                del self._lines[:-1]
+            if self._site not in (None, site):
+                self._first = self._last + (self._last <= self._sure)
+                self._lines = [line for line in self._lines[-1:] if not line[1].line or line[1].line >= self._first]
                 self.refresh()
             self._site = site
+        self._answered()
         self._name = self.identities.name(self.source)
         self.setWindowTitle(f"Lingua subtitles: {self._name}")
         if picture:
@@ -460,6 +538,12 @@ class Overlay(QWidget):
         if self._toolbar:
             self._toolbar.identify()
         self.update()
+
+    def _answered(self):
+        """Every line there was at a new answer belongs to the website it named."""
+        answer = self.identities._sites.get(self.source.id)
+        if answer is not self._answer:
+            self._answer, self._sure = answer, self._last
 
     def place(self):
         app = QGuiApplication
@@ -502,6 +586,10 @@ class Overlay(QWidget):
             self._settings.position_beside()
 
     def add(self, subtitle):
+        self._answered()
+        if 0 < subtitle.line < self._first:
+            return  # the last words from the website before, which only the history can still name
+        self._last = max(self._last, subtitle.line)
         site = self.identities.confirmed(self.source)
         if site is not None or not self._lines:
             self._site = site
@@ -512,7 +600,9 @@ class Overlay(QWidget):
             at = next((i for i, (_, old) in enumerate(self._lines) if old.line >= number), at)
             same = at < len(self._lines) and self._lines[at][1].line == number
         self._lines[at:at + same] = [(time.monotonic() + self.source.look.seconds, subtitle)]
-        self._newest = self._lines[-1][1]
+        self._kept[subtitle] = time.monotonic() + KEPT
+        if subtitle.final and subtitle.translated:
+            self._unread.append((time.monotonic() + _reading(subtitle.translated), subtitle))
         self.refresh()
         if not same:
             self.bring_up()
@@ -523,15 +613,26 @@ class Overlay(QWidget):
         if self.isVisible() and not QApplication.activePopupWidget() and not QApplication.activeWindow():
             self.raise_()  # for a window that stays on top Qt asks Windows for the top of those, without activating it
 
+    def _said(self, subtitle):
+        """What the word window needs to know, as it is on the screen now."""
+        source = self.source
+        return Line(at=subtitle.at, source_id=source.id, name=source.custom_name or app_name(source.path),
+                    listen=source.listen, learn=source.learn, original=subtitle.original,
+                    translated=subtitle.translated, speaker=getattr(subtitle.speaker, "name", ""), path=source.path,
+                    delay=subtitle.delay, until=time.monotonic() + KEPT)
+
     def open_sentence(self, where):
-        """The newest sentence without a chosen word, which also leads to the earlier ones."""
-        newest = self._newest
-        text = newest.translated or newest.original if newest else ""
-        language = self.source.learn if not newest or newest.translated else self.source.listen
-        self.word_clicked.emit(text, -1, language, where)
+        """The newest sentence on the screen without a chosen word. Without one the word window finds the last."""
+        said = [block.subtitle for block in self._card().text if block.language] if self.isVisible() else []
+        if said:
+            line = self._said(said[-1])
+            self.word_clicked.emit(line.translated or line.original, -1, line.learn if line.translated else line.listen,
+                                   where, line)
+        else:
+            self.word_clicked.emit("", -1, "", where, None)
 
     def clear(self):
-        self._newest = None
+        """The numbers stay: words still on their way must not come back under another website."""
         self._lines.clear()
         self.refresh()
 
@@ -596,10 +697,16 @@ class Overlay(QWidget):
     def refresh(self):
         """Bring the window in line with the source. Without subtitles a small card waits, which costs a game nothing:
         nothing is drawn and no timer runs until something changes. A hidden or stopped source has no window at all."""
-        if not self.editing:
-            now = time.monotonic()
-            self._lines = [line for line in self._lines if line[0] > now]
-        self._lines = self._lines[-max(1, self.source.look.lines):]
+        now, frozen = time.monotonic(), self.editing and self.source.visible
+
+        def ends(line):
+            return self._kept[line[1]] if frozen else min(line[0], self._kept[line[1]])
+        self._lines = [line for line in self._lines if ends(line) > now]
+        there = [subtitle for _, subtitle in self._lines]
+        self._unread = [(until, subtitle) for until, subtitle in self._unread if until > now and subtitle in there]
+        unread, older = [subtitle for _, subtitle in self._unread], len(there) - max(1, self.source.look.lines)
+        self._lines = [line for i, line in enumerate(self._lines) if i >= older or line[1] in unread]
+        self._kept = {subtitle: self._kept[subtitle] for _, subtitle in self._lines}
         clicks = self.editing or not self.source.click_through
         if clicks == bool(self.windowFlags() & Qt.WindowTransparentForInput):
             self.setWindowFlag(Qt.WindowTransparentForInput, not clicks)  # this hides the window
@@ -612,9 +719,11 @@ class Overlay(QWidget):
             self._toolbar.sync()
         if shown:
             self._redraw()
-        if self._lines and self.source.visible and not self.editing:
-            deadline = min(until for until, _ in self._lines)
-            self._expiry.start(max(0, ceil((deadline - time.monotonic()) * 1000)))
+        else:
+            self._layout = self._layout_key = None  # nothing that was said stays behind
+        waiting = [until for until, _ in self._unread] + [ends(line) for line in self._lines]
+        if waiting:
+            self._expiry.start(max(0, ceil((min(waiting) - time.monotonic()) * 1000)))
         else:
             self._expiry.stop()
 
@@ -641,16 +750,18 @@ class Overlay(QWidget):
 
     def _card(self):
         source, lines = self.source, [subtitle for _, subtitle in self._lines]
+        unread = [subtitle for _, subtitle in self._unread]
         # The state shows only on the small card, so a change of it draws nothing below a subtitle.
         frame = (self.size(), self.devicePixelRatioF(), self.editing, source.visible, source.locked, source.learn,
                  source.listen, source.speakers, source.click_through, tuple(vars(source.look).values()))
-        key = frame, None if lines else (self.state, source.custom_name, source.name), tuple(lines)
+        key = frame, None if lines else (self.state, source.custom_name, source.name), lines, unread
         if key != self._layout_key:
             before = None
             if lines and lines[-1].line and self._layout_key and self._layout_key[0] == frame:
                 old = self._layout_key[2]
                 before = self._layout if old and old[-1].line == lines[-1].line else None
-            self._layout = CardLayout(self.rect(), source, self._name, lines, self.editing, self.state, before)
+            self._layout = CardLayout(self.rect(), source, self._name, lines, self.editing, self.state, before,
+                                      unread)
             self._layout_key = key
         return self._layout
 
@@ -696,7 +807,7 @@ class Overlay(QWidget):
             elif not moving:
                 match = self._card().hit(event.pos())
                 if match:
-                    self.word_clicked.emit(*match, event.globalPos())
+                    self.word_clicked.emit(*match[:3], event.globalPos(), self._said(match[3]))
                 elif not self.editing:
                     self.open_sentence(event.globalPos())
 

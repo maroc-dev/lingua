@@ -4,6 +4,7 @@ import json
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
@@ -13,6 +14,7 @@ from PyQt5.QtWidgets import QApplication, QWidget
 from lingua import app, engine, hotkeys, layouts, overlay, settings
 from lingua.pages.layouts import LayoutsPage
 from lingua.shortcut_rows import ShortcutRow, change_shortcut, key_text
+from voxgo.audio import process_loopback
 
 
 @pytest.fixture(autouse=True)
@@ -236,6 +238,27 @@ def test_another_window_in_front_brings_the_shown_boxes_up_once(lingua, monkeypa
     lingua.layouts._came_to_front("")  # Windows does not name every program
     QTest.qWait(500)
     assert raised == [game] and not lingua.layouts._raise.isActive()
+
+
+def test_no_program_is_looked_up_while_no_layout_has_one(lingua, monkeypatch):
+    asked, user = [], Mock()
+    user.SetWinEventHook.return_value = 1
+    monkeypatch.setattr(layouts, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user), raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    monkeypatch.setattr(process_loopback, "process_identity", lambda pid: asked.append(pid) or {"path": "C:/game.exe"})
+    monkeypatch.setattr(lingua.layouts, "_hook", None)
+    lingua.overlays[lingua.settings.sources[0].id].set_state(engine.LISTENING)
+    front, lifted = lingua.layouts._callback, lingua.layouts._raise
+    lifted.stop()
+    front(1, 3, 77, 0, 0, 0, 0)
+    QCoreApplication.processEvents()
+    assert lifted.isActive() and not asked and not user.GetWindowThreadProcessId.called
+    lingua.layouts.add_app("Gaming", "C:/game.exe")
+    front(1, 3, 77, 0, 0, 0, 0)
+    QCoreApplication.processEvents()
+    assert asked and lingua.layouts.active == "Gaming"
+    lingua.layouts.close()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the foreground event is Windows only")

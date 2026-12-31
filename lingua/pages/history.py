@@ -1,4 +1,4 @@
-"""Earlier subtitles."""
+"""The subtitles of the last five minutes."""
 import time
 from collections import deque
 from itertools import count
@@ -6,19 +6,17 @@ from itertools import count
 from PyQt5.QtCore import QPoint, Qt, QTimer, QUrl
 from PyQt5.QtGui import (QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextImageFormat,
                          QTextLine)
-from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
-                             QTextBrowser, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QTextBrowser,
+                             QVBoxLayout, QWidget)
 
 from lingua import theme
-from lingua.history import MOST
 from lingua.widgets import label
 
-GROUP_GAP = 5 * 60  # seconds of silence that start a new group
 REDRAW = 100  # new lines at once above which drawing everything again is as quick
 
 
 class Lines(QTextBrowser):
-    """All lines as one document, so 2000 of them stay quick. A click on a word opens its meaning."""
+    """All lines as one document, so hundreds of them stay quick. A click on a word opens its meaning."""
 
     def __init__(self, page):
         super().__init__(frameShape=QFrame.NoFrame, openLinks=False, accessibleName="Subtitle history")
@@ -38,7 +36,7 @@ class Lines(QTextBrowser):
         sentence, language = (line.original, line.listen) if state % 2 else (line.translated, line.learn)
         index -= 0 if state % 2 else len(speaker(line))
         if 0 <= index < len(sentence):
-            self.page.app.popup.show_word(sentence, index, language, point)
+            self.page.app.popup.show_word(sentence, index, language, point, line=line)
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -65,13 +63,8 @@ def speaker(line):
     return f"{line.speaker}: " if line.speaker else ""
 
 
-def when(at):
-    moment, today = time.localtime(at), time.localtime()
-    return time.strftime("%H:%M" if moment[:3] == today[:3] else "%d %b, %H:%M", moment)
-
-
 def together(newer, older):
-    return newer.source_id == older.source_id and newer.name == older.name and newer.at - older.at <= GROUP_GAP
+    return newer.source_id == older.source_id and newer.name == older.name
 
 
 def one_block(text):
@@ -86,19 +79,12 @@ class HistoryPage(QWidget):
         self.app = app
         self.drawn, self._order, self._serials = {}, deque(), count()  # serial: line, and serials newest first
         self._newest, self._full, self._colors = None, True, None  # the newest history line looked at
-        self.spoken = set()  # languages with a voice
+        self.spoken = {}  # language: whether it has a voice, asked again with every full drawing
         self.search = QLineEdit(placeholderText="Search", accessibleName="Search history", clearButtonEnabled=True)
         self.clear = QPushButton("Clear", clicked=self._clear, accessibleName="Clear history")
         head = QHBoxLayout()
         head.addWidget(label(self.title, "title"), 1)
         head.addWidget(self.clear)
-        self.keep = QCheckBox("Keep history on this PC", checked=app.settings.save_history)
-        self.keep.toggled.connect(self._keep)
-        self.problem = label(kind="muted", wrap=True)
-        self.retry = QPushButton("Delete", clicked=app.history.retry, accessibleName="Delete the saved history")
-        trouble = QHBoxLayout()
-        trouble.addWidget(self.problem, 1)
-        trouble.addWidget(self.retry)
         self.empty = label(kind="muted", wrap=True)
         self.lines = Lines(self)
         self.lines.setMinimumHeight(240)
@@ -106,27 +92,26 @@ class HistoryPage(QWidget):
         self._soon.timeout.connect(self._update)
         self.search.textChanged.connect(self._searched)
         app.history.added.connect(self._added)
-        app.history.changed.connect(self._changed)
+        app.history.removed.connect(self._removed)
         page = QVBoxLayout(self)
         page.setSpacing(12)
         page.addLayout(head)
-        page.addWidget(self.keep)
-        page.addWidget(label("Saves your subtitles in a file, so they are still here after you quit Lingua.", "muted",
-                             wrap=True))
-        page.addLayout(trouble)
+        page.addWidget(label("Subtitles stay here for five minutes and are never saved.", "muted", wrap=True))
         page.addWidget(self.search)
         page.addWidget(self.empty)
         page.addWidget(self.lines, 1)
+        page.addStretch()  # for when the lines are hidden
         self._status()
 
     def opened(self):
-        if self.spoken != self._voices():
+        if any(self.app.voices.available(code) != speaks for code, speaks in self.spoken.items()):
             self._full = True
         self._update()
 
-    def _voices(self):
-        """The languages with a voice, among those of the lines."""
-        return {code for code in {line.learn for line in self.app.history.lines} if self.app.voices.available(code)}
+    def _speaks(self, language):
+        if language not in self.spoken:
+            self.spoken[language] = self.app.voices.available(language)
+        return self.spoken[language]
 
     def _showing(self):
         return self.isVisible() and not self.window().isMinimized()
@@ -141,10 +126,18 @@ class HistoryPage(QWidget):
         if self._showing() and not self._soon.isActive():  # a burst of lines waits once, not until it ends
             self._soon.start()
 
-    def _changed(self):
-        self._full = True
-        if self._showing():
-            self._update()
+    def _removed(self):
+        """Also while the page is hidden, so it never keeps a line longer than the history does."""
+        gone = self.app.history.gone
+        if self._order and gone(self.drawn[self._order[0]]):
+            self._full = True
+            self._forget()
+        cursor = QTextCursor(self.lines.document())
+        while self._order and gone(self.drawn[self._order[-1]]):
+            self._drop(cursor)
+        if self._newest and gone(self._newest):
+            self._newest = None
+        self._status()
 
     def _searched(self):
         self._full = True
@@ -159,9 +152,7 @@ class HistoryPage(QWidget):
                 if line is self._newest:
                     break
                 new.append(line)
-            else:
-                self._full = self._newest is not None  # what was drawn is gone
-        if self._full or len(new) > REDRAW or self._colors != self.app.colors:
+        if self._full or not self._order or len(new) > REDRAW or self._colors != self.app.colors:
             self.render()
         else:
             self._prepend(reversed(new))
@@ -195,7 +186,7 @@ class HistoryPage(QWidget):
     def _header(self, cursor, line):
         cursor.block().setUserState(-1)
         cursor.insertText(line.name, self._bold)
-        cursor.insertText(f"  {when(line.at)}", self._muted)
+        cursor.insertText(f"  {time.strftime('%H:%M', time.localtime(line.at))}", self._muted)
 
     def _line(self, cursor, line):
         """Adds the blocks of one line after the cursor's block. Returns its serial."""
@@ -208,7 +199,7 @@ class HistoryPage(QWidget):
         self._link.setAnchorHref(f"copy:{serial}")
         cursor.insertText("   ", self._plain)
         cursor.insertText("Copy", self._link)
-        if line.translated and line.learn in self.spoken:
+        if line.translated and self._speaks(line.learn):
             self._speaker.setAnchorHref(f"say:{serial}")
             cursor.insertText("   ", self._plain)
             cursor.insertImage(self._speaker)
@@ -219,15 +210,13 @@ class HistoryPage(QWidget):
         return serial
 
     def render(self):
-        """Draws everything again: on open, after a search, a theme change or Clear."""
+        """Draws everything again: on open, after a search or a theme change."""
         self._full = False
-        self.drawn.clear()
-        self._order.clear()
         spaced = QTextBlockFormat()
         spaced.setTopMargin(14)
         scrolled, document = self.lines.verticalScrollBar().value(), self.lines.document()
-        document.clear()  # also forgets the picture
-        self.spoken = self._voices()
+        self._forget()
+        self.spoken = {}
         self._formats()
         cursor = QTextCursor(document)
         cursor.beginEditBlock()
@@ -242,7 +231,13 @@ class HistoryPage(QWidget):
             before = line
             self._order.append(self._line(cursor, line))
         cursor.endEditBlock()
+        self.lines.moveCursor(QTextCursor.Start)  # Qt scrolls to it when the lines show for the first time
         self.lines.verticalScrollBar().setValue(scrolled)
+
+    def _forget(self):
+        self.drawn.clear()
+        self._order.clear()
+        self.lines.document().clear()  # also forgets the picture
 
     def _prepend(self, new):
         """Adds new lines on top with small edits, so a selection and the place the user reads stay."""
@@ -274,8 +269,6 @@ class HistoryPage(QWidget):
             self._header(cursor, line)
             self._order.appendleft(self._line(cursor, line))
         cursor.endEditBlock()
-        while len(self._order) > MOST:  # apart from the top, or Qt lays out everything in between again
-            self._drop(cursor)
         if scrolled:
             bar.setValue(scrolled + round(document.size().height() - height))
 
@@ -298,13 +291,10 @@ class HistoryPage(QWidget):
     def _status(self):
         history = self.app.history
         self.empty.setText("Nothing found." if history.lines else
-                           "No subtitles yet. They appear here while a source is running.")
+                           "No subtitles now. They appear here while a source is running.")
         self.empty.setVisible(not self._order)
         self.lines.setVisible(bool(self._order))
-        self.clear.setEnabled(bool(history.lines or history.problem or self.app.settings.save_history))
-        self.problem.setText(history.problem)
-        self.problem.setVisible(bool(history.problem))
-        self.retry.setVisible(bool(history.problem))
+        self.clear.setEnabled(bool(history.lines))
 
     def copy(self, serial):
         line = self.drawn[serial]
@@ -317,13 +307,3 @@ class HistoryPage(QWidget):
     def _clear(self):
         if QMessageBox.question(self, "Lingua", "Clear the whole history?") == QMessageBox.Yes:
             self.app.history.clear()
-
-    def _keep(self, on):
-        if not on and QMessageBox.question(
-                self, "Lingua", "Delete the saved history from this PC? This session stays until you quit.") != QMessageBox.Yes:
-            self.keep.blockSignals(True)
-            self.keep.setChecked(True)
-            self.keep.blockSignals(False)
-            return
-        self.app.history.keep(on)
-        self.app.save()

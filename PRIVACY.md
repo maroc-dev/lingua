@@ -7,15 +7,17 @@ Lingua works on your PC. There is no Lingua server, no Lingua account and no tra
 These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypted.
 
 - **Settings**: your sources with their app paths, languages, looks, layouts, and your own Discord application ID if you typed one.
-- **History**: subtitles are forgotten when you quit. Saving is off by default. If you turn on **Keep history on this PC**,
-  the last 2,000 subtitles are saved in a plain file, with the time, the app and the names of Discord speakers.
 - **Discord sign-in**: encrypted for your Windows user.
 - **Discord pictures**: small profile pictures of people who spoke.
 - **Icons** of your apps and of video websites, downloaded models and dictionaries, and the time of the last update check.
 - **Logs** for finding errors. They can name your apps, but hold no subtitles.
 
-Sound is turned into text on your PC and is not saved. Lingua reads browser window titles to recognize a video website,
-and does not save them.
+Sound is turned into text on your PC. Neither is saved. Subtitles stay in memory for five minutes, with the names of Discord
+speakers, so you can look back at them. One that you are reading in the sentence window stays until you close that window.
+Text that you copy goes to the Windows clipboard, which Lingua does not clear. If an earlier version saved a history file,
+Lingua deletes it when it starts.
+
+Lingua reads browser window titles to recognize a video website, and does not save them.
 
 ## What goes over the internet
 
@@ -25,17 +27,17 @@ and does not save them.
 - **Discord**, only if you connect it: the application ID and sign-in codes, and requests for the pictures of people who speak
   while Lingua listens to Discord.
 
-Each of them sees your IP address, as with every connection. Your sound, subtitles and history are never sent.
+Each of them sees your IP address, as with every connection. Your sound and subtitles are never sent.
 
 ## What Lingua reads from Discord
 
 Only if you connect it, and only to show who is speaking. Connecting reads your user ID. While one of your sources listens to
 Discord with speaker names on, Lingua also reads the voice channel you are in, who is in it with their names and pictures, and
-when they speak. Lingua asks for no messages. Names stay in memory, except in saved history.
+when they speak. Lingua asks for no messages. Names stay in memory and are never saved.
 
 ## How to delete it
 
-- **History**: **Clear** on the History page. Turning off **Keep history on this PC** deletes the saved file.
+- **Subtitles**: they go by themselves after five minutes. **Clear** on the History page forgets them at once.
 - **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, open **User Settings**,
   **Authorized Apps** in Discord and remove Lingua, or your own application if you connected with its ID.
 - **Models and dictionaries**: **Remove** on the Languages and Dictionaries pages. Uninstalling removes them all.

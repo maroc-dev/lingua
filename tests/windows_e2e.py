@@ -185,6 +185,18 @@ def main(setup, shots):
         picture("4a-menu")
         keyboard.send_keys("{ESC}")
         wait("the menu closes", lambda: not menus(), 10)
+        with backdrop():
+            left, top, right, bottom = rect(handle)
+            for y in range(bottom - 16, top + 60, -8):  # upwards until a click hits the text and not the empty card
+                mouse.click(coords=(left + 40, y))
+                time.sleep(0.5)
+                if menus():
+                    break
+            time.sleep(2)
+            picture("4a-word-window")
+            assert menus(), "the word window did not open over another program, or closed by itself"
+            keyboard.send_keys("{ESC}")
+            wait("the word window closes", lambda: not menus(), 10)
         after = rect(handle)
         assert after[0] < before[0] and after[1] < before[1], f"dragging did nothing: {before} {after}"
         wait("the new place is saved", lambda: json.loads(
