@@ -48,8 +48,8 @@ BUILT_IN = asset("discord-app-id.txt")  # written by the build, because Discord 
 # Discord does not document how a cancelled approval differs from an account it does not let in, so this fits both.
 _NOT_INVITED = ("Discord did not give permission. Lingua's own ID works only for people who were invited as App Testers "
                 "and accepted. Without an invitation, use your own ID.")
-_NOT_TESTER = ("Discord does not let this account use the application. Add it under App Testers in the Developer Portal, "
-               "accept the invitation and connect again.")
+_NOT_TESTER = ("Discord does not let this account use the application. Sign in to the Discord app with the account that owns "
+               "it. If a team owns it, add yourself under App Testers.")
 
 
 @dataclass(frozen=True)

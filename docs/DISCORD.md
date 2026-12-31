@@ -13,8 +13,8 @@ speaker confidently, the subtitle appears without a name.
 With Lingua's own Discord application this works only for up to 50 people who were invited as App Testers and accepted.
 [Discord RPC restrictions](https://docs.discord.com/developers/topics/rpc#restrictions)
 Everybody else can use an application of their own. If Discord gives no permission, Lingua says so and opens that part.
-The words in brackets are Discord's own error code. `invalid_scope` means that this account is not an App Tester of the
-application, or has not accepted the invitation yet.
+The words in brackets are Discord's own error code. `invalid_scope` means that this account neither owns the application
+nor accepted an invitation to it.
 
 Lingua asks for permission to read voice activity and nothing else. If Discord refuses that on its own, Lingua asks once
 more together with Discord's general `rpc` permission, which would also allow controlling the Discord app. Lingua only
@@ -24,14 +24,12 @@ uses it to read who is in your voice channel and who speaks.
 
 A Lingua you build yourself has no built-in ID, so it always needs this.
 
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and choose **New Application**.
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) with the account you use in Discord and
+   choose **New Application**. Keep it under your own name: if a team owns it, you must also be invited in **App Testers**.
 2. In **OAuth2**, turn on **Public Client**, add `http://localhost` under **Redirects** and save. Discord wants an
    address there, but nothing is opened: the answer comes through the local connection.
-3. In **App Testers**, invite your own Discord account and accept the invitation. Discord sends it as a message or email,
-   and it is also on the portal's [Teams](https://discord.com/developers/teams) page. The owner of an application often
-   gets in without this, but not if the application belongs to a team.
-4. Copy the **Application ID** from **General Information**.
-5. In Lingua's **Settings**, choose **Use my own ID** if you see it, paste the ID, choose **Connect** and approve in Discord.
+3. Copy the **Application ID** from **General Information**.
+4. In Lingua's **Settings**, choose **Use my own ID** if you see it, paste the ID, choose **Connect** and approve in Discord.
 
 Use the Discord account that owns the application, or one on its tester list. Your own ID wins over the built-in one.
 **Disconnect** first to change between them. If Discord declines access, check the account, Application ID and Public Client
@@ -75,8 +73,9 @@ The build takes it from a repository secret and puts it into the installer.
 2. In **OAuth2**, turn on **Public Client**, add `http://localhost` under **Redirects** and save. Lingua never needs the
    client secret.
 3. In **General Information**, set the privacy policy link to `https://github.com/maroc-dev/lingua/blob/main/PRIVACY.md`.
-4. In **App Testers**, invite yourself and everybody who should use this ID. Discord allows 50 people, and each has to
-   accept. Do not count on more: Discord support told [another project](https://github.com/ver-1000000/discord-rpc-mcp/issues/1)
-   that it does not normally give out these permissions. Others use their own ID.
+4. In **App Testers**, invite everybody who should use this ID. As the owner you need no invitation, unless a team owns the
+   application. Discord allows 50 people, and each has to accept. Do not count on more: Discord support told
+   [another project](https://github.com/ver-1000000/discord-rpc-mcp/issues/1) that it does not normally give out these
+   permissions. Others use their own ID.
 5. On GitHub, open the repository's **Settings**, **Secrets and variables**, **Actions**, and save the Application ID as the
    secret `DISCORD_APP_ID`. The next build uses it. Without the secret the installer has no ID, and a wrong value stops the build.
