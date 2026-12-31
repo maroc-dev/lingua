@@ -25,9 +25,6 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           LINGUA_SOUND_TESTS: "1"
-      - name: Measure what overlays cost
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[measure]') }}
-        run: python tools/measure_overlays.py
       # Discord forbids application IDs in public code. Without the secret the installer has none.
       - name: Add Lingua's Discord application ID
         if: ${{ !cancelled() }}
@@ -73,6 +70,25 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+  # On a machine where nothing else runs.
+  measure:
+    if: contains(github.event.head_commit.message, '[measure]')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python tools/measure_overlays.py
+      - run: python tools/measure_game.py "$env:RUNNER_TEMP\game" --sources 4
+        if: ${{ !cancelled() }}
+      - run: python tools/measure_game.py "$env:RUNNER_TEMP\game" --sources 4 --speech 1 --translation 1
+        if: ${{ !cancelled() }}
   # A job of its own, so the files for the software graphics card never touch the machine that builds the installer.
   graphics:
     runs-on: windows-latest
