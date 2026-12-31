@@ -3,13 +3,14 @@ from dataclasses import replace
 
 from PyQt5.QtCore import QSize, Qt
 from PyQt5.QtGui import QGuiApplication, QIcon
-from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QProgressBar,
+from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QProgressBar,
                              QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from lingua import models, theme
 from lingua.identity import EVERYTHING, app_name, app_picture
+from lingua.layouts import new_look
 from lingua.settings import Source
-from lingua.widgets import Download, ModelChoice, Panel, Row, clear, heading, label, section
+from lingua.widgets import Choices, Download, ModelChoice, Panel, Row, clear, heading, label, section
 from voxgo.audio.process_loopback import list_applications, own_voice_problem
 
 
@@ -19,7 +20,7 @@ class SourceDialog(QDialog):
         self.settings, self.source, self._job = settings, source, None
         title = "Welcome to Lingua" if not settings.ready else f"Change {source.name}" if source else "Add a source"
         self.setWindowTitle(title)
-        shown = source or Source(EVERYTHING)
+        shown = source or Source(EVERYTHING, look=new_look(settings))
 
         self.app = QComboBox(accessibleName="Listen to", iconSize=QSize(20, 20), minimumWidth=280)
         self.app.addItem(QIcon(theme.line_icon("monitor-speaker")), EVERYTHING, "")
@@ -43,7 +44,7 @@ class SourceDialog(QDialog):
         self.original.setFixedSize(26, 26)
         for box in (self.listen, self.learn):
             box.setMinimumWidth(280)
-        self.translation, self._models, self._choices = QButtonGroup(self), QVBoxLayout(), []
+        self.translation, self._models, self._choices = Choices(self), QVBoxLayout(), []
         self.summary = label(kind="muted", wrap=True)
         self.bar = QProgressBar(textVisible=False, visible=False, maximumHeight=4)
         self.cancel, self.go = QPushButton("Cancel"), QPushButton(default=True)

@@ -1,6 +1,6 @@
 """One floating subtitle window per source."""
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil
 
 from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -224,7 +224,7 @@ class Choice:
     reserve: bool = False  # keep an empty row for a translation that comes a moment later
     scale: float = 1
     roll: bool = False  # let the first rows of a long text go
-    whole: bool = False  # but none of the translation
+    whole: bool = False  # but none of a finished translation
 
 
 def _title(speaker, metrics, width):
@@ -255,9 +255,9 @@ def _choices(lines, unread, size, header, named):
     while len(lines) > 1:
         if all(line in unread for line in lines[:-1]) and newest in lines:
             if not newest.final:
-                yield Choice(lines, roll=True)
+                yield Choice(lines, roll=True, whole=True)
             if newest.translated:
-                yield Choice(lines, 0, roll=not newest.final)
+                yield Choice(lines, 0, roll=not newest.final, whole=True)
         lines = _drop(lines, unread)
         yield Choice(lines)
     line, scales = lines[0], (1, 0.85, 0.7)
@@ -396,7 +396,7 @@ class CardLayout:
             if room and below and y > room:
                 below, y = _roll(below, middle, y, room - middle)
             if room and above and y > room:
-                self.cut = True
+                self.cut |= line.final
                 height = y - middle
                 above, bottom = _roll(above, self.start, middle, room - height - self.start)
                 for block in below:
@@ -582,7 +582,7 @@ class Overlay(QWidget):
         screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
         rect = to_rect(to_place(rect, screen), [screen], screen)
         if self.source.place.screen in {"", *(screen.name() for screen in QGuiApplication.screens())}:
-            self.source.place = to_place(rect, screen)
+            self.source.place = replace(to_place(rect, screen), automatic=self.source.place.automatic)
         self.setGeometry(rect)
         if self._settings:
             self._settings.position_beside()

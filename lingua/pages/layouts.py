@@ -4,7 +4,7 @@ from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox, QVBox
 from lingua import theme
 from lingua.identity import app_name
 from lingua.shortcut_rows import ShortcutButton
-from lingua.widgets import Panel, Row, button, clear, heading, label
+from lingua.widgets import Elided, Panel, Row, button, clear, heading, label
 
 ICONS = {"gaming": "gamepad-2", "cinema": "monitor-speaker", "communication": "headphones", "custom": "sliders-horizontal"}
 
@@ -28,6 +28,10 @@ class ProfileRow(Row):
         self.apps = "Comes on with " + ", ".join(app_name(path) for path in profile.apps) if profile.apps else ""
         super().__init__(profile.name, self.state, self.shortcut, gear, detail=self.apps, lead=picture)
         self.line.setSpacing(12)
+        name = Elided(profile.name, self.name.objectName())  # a long one must not push the buttons out of the window
+        self.texts.replaceWidget(self.name, name)
+        self.name.deleteLater()
+        self.name = name
         self.shortcut.said.connect(lambda text: self.say(text or self.apps, error=bool(text)))
 
     def _store_shortcut(self, text):

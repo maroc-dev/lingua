@@ -44,6 +44,7 @@ class Place:
     y: float = 0.78
     width: float = 0.34
     height: float = 0.2
+    automatic: bool = False  # Lingua picked it and may move it to make room. False in older files: the user chose it
 
 
 @dataclass
