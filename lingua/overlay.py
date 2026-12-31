@@ -17,6 +17,7 @@ from lingua.identity import app_name
 from lingua.settings import Place
 from lingua.theme import THEMES, TILE
 from lingua.theme import font as _font
+from voxgo.audio.process_loopback import MICROPHONE
 
 HANDLE = 22
 SMALLEST = QSize(260, 116)
@@ -36,6 +37,8 @@ def _reading(text):
 
 
 def waiting_for(source):
+    if source.path == MICROPHONE:
+        return "Waiting for a microphone"
     return f"Waiting for {source.custom_name or source.name}"
 
 

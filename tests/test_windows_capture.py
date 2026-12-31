@@ -56,8 +56,11 @@ def test_app_that_is_not_running():
         process_loopback.resolve_target(SimpleNamespace(process_path=r"C:\nowhere\missing.exe"))
 
 
-@pytest.mark.parametrize("model, download", [("live", "live"), ("tiny", "tiny-en-ru")])
-def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch, model, download):
+# The virtual sound card gives what is played to its microphone. Without one the message of Lingua is in the failure.
+@pytest.mark.parametrize("model, download, path", [
+    ("live", "live", shutil.which("powershell")), ("tiny", "tiny-en-ru", shutil.which("powershell")),
+    ("tiny", "tiny-en-ru", process_loopback.MICROPHONE)], ids=["live", "tiny", "microphone"])
+def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch, model, download, path):
     """The real live models, in a folder like that of a user called José."""
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path / "José 日本"))
     models.download(download)
@@ -66,14 +69,14 @@ def test_words_show_while_the_sound_still_plays(player, tmp_path, monkeypatch, m
     lingua.translator = SimpleNamespace(translate=lambda text, *_: text.upper())
     lingua.subtitle.connect(shown.append)
     lingua.status.connect(lambda *state: states.append(state[1:]))
-    source = settings.Source("PowerShell", shutil.which("powershell"))
+    source = settings.Source("Speech", path)
     lingua.start(source)
     until = time.monotonic() + 90
     while sum(item.final for item in shown) < 3 and time.monotonic() < until:
         qt.processEvents()
         time.sleep(0.01)
     lingua.close()
-    assert sum(item.final for item in shown) >= 3, states
+    assert sum(item.final for item in shown) >= 3, set(states)
     print(f"words after {[round(item.delay, 2) for item in shown if not item.final]} s: {[item.original for item in shown]}")
     assert any(not item.final for item in shown)
     assert "cabbage" in " ".join(item.original for item in shown).lower()

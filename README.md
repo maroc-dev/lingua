@@ -39,6 +39,7 @@ light enough to stay on while you play.
 |---|---|
 | **Live subtitles for any app** | Words and translation appear while people talk, or as whole sentences |
 | **Up to four apps at once** | Your game, your call and your browser each get their own subtitles |
+| **Your own voice** | Speak into your microphone and see your words with their translation |
 | **Click a word** | See its meaning and reading, and hear it spoken, without internet |
 | **Names in Discord calls** | See who said each line, also when people talk at once |
 | **Layouts** | Gaming, Cinema, Communication or your own, switched by a shortcut or by the app in front |
@@ -60,7 +61,7 @@ All of them are under [Releases](https://github.com/maroc-dev/lingua/releases).
 
 ## Quick start
 
-1. **Choose an app** to listen to, the language being spoken and the language you want to read.
+1. **Choose an app** to listen to, or your microphone, the language being spoken and the language you want to read.
 2. **Pick a translation model.** After the download, listening and translating work without internet.
 3. **Play, talk or watch.** The subtitles appear on top.
 
@@ -152,7 +153,7 @@ CTranslate2. [Contributing](CONTRIBUTING.md) shows where to find each part in th
 <details>
 <summary><b>Can I get banned for using it in a game?</b></summary>
 
-Lingua records the sound that Windows plays and draws its own window on top. It does not hook into a game, read its memory or
+Lingua records the sound that Windows plays, or your microphone if you choose it, and draws its own window on top. It does not hook into a game, read its memory or
 change its files. No anti-cheat maker has checked it, so follow the rules of your game.
 </details>
 

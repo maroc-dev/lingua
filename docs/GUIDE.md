@@ -3,6 +3,7 @@
 How to use every part of Lingua. New here? Start with the [quick start](../README.md#quick-start).
 
 - [Reading the subtitles](#reading-the-subtitles)
+- [Your own voice](#your-own-voice)
 - [Moving and changing them](#moving-and-changing-them)
 - [Looking up words](#looking-up-words)
 - [Languages: the speech and translation models](#languages)
@@ -22,6 +23,17 @@ open.
 
 Games must run in windowed or borderless mode. Lingua brings the subtitles above other windows that are always on top.
 Exclusive full screen still hides every overlay, and Lingua never hooks into a game.
+
+## Your own voice
+
+To see what you say yourself and its translation, add a source and choose **My microphone** under **Listen to**. **I speak** is the
+language you speak. It has its own subtitles, next to those of your game or call.
+
+- Use headphones, or the microphone also hears the game, the call and what Lingua reads aloud.
+- Lingua records the microphone that Windows uses by default, and follows when you change it in the settings of Windows.
+- It records only while this source runs. **Pause** and **Stop** close the microphone.
+- If Lingua says that Windows blocks the microphone, open the settings of Windows, **Privacy & security**, **Microphone**, and turn
+  on **Let desktop apps access your microphone**.
 
 ## Moving and changing them
 

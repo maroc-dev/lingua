@@ -827,13 +827,13 @@ def test_boxes_that_grow_with_the_text_move_apart(qt, monkeypatch):
     lingua.window.close()
 
 
-@pytest.mark.parametrize("running, chosen, listed", [("app-1.0.9101", "app-1.0.9101", 2), (None, "app-1.0.9100", 2)])
+@pytest.mark.parametrize("running, chosen, listed", [("app-1.0.9101", "app-1.0.9101", 3), (None, "app-1.0.9100", 3)])
 def test_the_form_lists_an_app_once_after_its_update(lingua, monkeypatch, running, chosen, listed):
     path = "C:/Discord/{}/Discord.exe".format
     monkeypatch.setattr(source_dialog, "list_applications", lambda: [{"path": path(running)}] if running else [])
     monkeypatch.setattr(source_dialog, "own_voice_problem", lambda path: "This app started Lingua" if path else "")
     form = source_dialog.SourceDialog(lingua.settings, settings.Source("Discord", path("app-1.0.9100")))
-    assert form.app.currentData() == path(chosen) and form.app.count() == listed  # the other one is the whole PC
+    assert form.app.currentData() == path(chosen) and form.app.count() == listed  # the others are the whole PC and the microphone
     assert form.go.isEnabled()  # a saved source keeps its app, also the one that started Lingua
     form.close()
 

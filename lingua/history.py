@@ -23,7 +23,7 @@ class Line:
     original: str
     translated: str
     speaker: str
-    path: str  # the program the source listened to at that moment, empty for all sound of this PC
+    path: str  # the program the source listened to at that moment, or what else Source.path can be
     delay: float  # seconds from speech to subtitle
     until: float  # time.monotonic(), so a changed clock keeps nothing longer
     number: int = 0  # Subtitle.line, which tells the dashboard what was said before the website changed

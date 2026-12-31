@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import QApplication, QFileIconProvider
 from lingua import now_playing, websites
 from lingua.paths import data_dir
 from lingua.theme import line_icon
+from voxgo.audio.process_loopback import MICROPHONE
 
 EVERYTHING = "All PC audio"
 KINDS = {
@@ -69,6 +70,8 @@ def product_name(path):
 def app_name(path):
     if not path:
         return EVERYTHING
+    if path == MICROPHONE:
+        return "My microphone"
     stem = _stem(path)
     return product_name(path) or stem[:1].upper() + stem[1:]
 
@@ -77,6 +80,8 @@ def kind(path):
     """The line icon that stands for this sort of app. Anything unknown is most likely a game."""
     if not path:
         return "monitor-speaker"
+    if path == MICROPHONE:
+        return "mic"
     return next((icon for icon, names in KINDS.items() if _stem(path).lower() in names), "gamepad-2")
 
 
@@ -142,6 +147,8 @@ def app_picture(path, size, keep=False):
     if not path:
         pixmap = QApplication.windowIcon().pixmap(size, size)
         return line_icon(kind(path), size=size) if pixmap.isNull() else pixmap
+    if path == MICROPHONE:
+        return line_icon(kind(path), size=size)
     try:
         path.encode()
     except UnicodeEncodeError:  # text from a damaged settings file, which names no file

@@ -51,7 +51,7 @@ class Place:
 @dataclass
 class Source:
     name: str
-    path: str = ""  # empty means everything playing on this PC
+    path: str = ""  # empty means everything playing on this PC, process_loopback.MICROPHONE the microphone
     listen: str = "en"
     learn: str = "ja"
     model: str = ""  # translation model, empty means the recommended one

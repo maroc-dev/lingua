@@ -11,7 +11,7 @@ from lingua.identity import EVERYTHING, app_name, app_picture
 from lingua.layouts import new_look
 from lingua.settings import Source
 from lingua.widgets import Choices, Download, ModelChoice, Panel, Row, clear, heading, label, section
-from voxgo.audio.process_loopback import app_key, list_applications, own_voice_problem
+from voxgo.audio.process_loopback import MICROPHONE, app_key, list_applications, own_voice_problem
 
 
 class SourceDialog(QDialog):
@@ -24,7 +24,8 @@ class SourceDialog(QDialog):
 
         self.app = QComboBox(accessibleName="Listen to", iconSize=QSize(20, 20), minimumWidth=280)
         self.app.addItem(QIcon(theme.line_icon("monitor-speaker")), EVERYTHING, "")
-        seen = {""}
+        self.app.addItem(QIcon(theme.line_icon("mic")), app_name(MICROPHONE), MICROPHONE)
+        seen = {"", MICROPHONE}
         for item in list_applications():
             if item["path"] not in seen:
                 seen.add(item["path"])
@@ -63,7 +64,8 @@ class SourceDialog(QDialog):
         parts = QVBoxLayout(body)
         parts.setContentsMargins(24, 0, 24, 0)
         parts.setSpacing(0)
-        parts.addWidget(Panel(Row("Listen to", self.app), Row("They speak", self.listen),
+        self.speaks = Row("They speak", self.listen)
+        parts.addWidget(Panel(Row("Listen to", self.app), self.speaks,
                               Row("I want to read", self.learn), Row("Show the original words underneath", self.original)))
         parts.addWidget(section("Translation model"))
         parts.addLayout(self._models)
@@ -128,6 +130,7 @@ class SourceDialog(QDialog):
     def _summarise(self):
         size = sum(models.size(key) for key in self._missing())
         path = self.app.currentData()
+        self.speaks.name.setText("I speak" if path == MICROPHONE else "They speak")
         problem = own_voice_problem(path)
         self.summary.setText(problem or (
             f"Downloads {models.size_text(size)} once, then works offline" if size else "Works offline"))

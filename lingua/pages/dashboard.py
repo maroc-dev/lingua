@@ -195,7 +195,7 @@ def add_card(app):
     title = label("Add a source")
     title.setFont(theme.font(15))
     texts.addWidget(title)
-    texts.addWidget(label("A program, a browser or everything you hear", "muted"))
+    texts.addWidget(label("A program, your microphone or everything you hear", "muted"))
     texts.addStretch()
     row.addWidget(plus)
     row.addLayout(texts, 1)

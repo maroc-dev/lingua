@@ -5,6 +5,7 @@ All COM/audio operations live on one worker; no system-audio fallback.
 Lingua change: "system" mode captures every process except this one, so our own
 speech output is never subtitled and no output device has to be chosen. An app that
 started this one cannot be captured, because its process tree includes this one.
+"microphone" mode records the default microphone instead. Windows itself moves that recording to a new default one.
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -19,6 +20,10 @@ import uuid
 import numpy as np
 
 from voxgo.audio.capture import SystemAudioCapture
+
+
+MICROPHONE = "microphone"  # stands where the path of an app would, and is the source_mode for it
+DEFAULT_MICROPHONE = "{2EEF81BE-33FA-4800-9670-1CD474972C3F}"  # DEVINTERFACE_AUDIO_CAPTURE
 
 
 def support_error():
@@ -85,11 +90,28 @@ def list_applications():
 
 
 class ProcessUnavailable(RuntimeError):
-    """A saved identity is gone or cannot be selected unambiguously."""
+    """A saved identity is gone or cannot be selected unambiguously, or there is no microphone."""
 
 
 class OwnVoice(RuntimeError):
     """The recording of this app would include what Lingua reads aloud."""
+
+
+class MicrophoneBlocked(RuntimeError):
+    """The privacy settings of Windows do not allow it."""
+
+
+def _microphone_problem(error):
+    """What the user can do about it, or the error itself if nobody knows."""
+    code = getattr(error, "code", 0)
+    if code == 0x80070005:  # E_ACCESSDENIED
+        return MicrophoneBlocked("Windows blocks the microphone. Turn on \"Let desktop apps access your microphone\" in the "
+                                 "Windows settings, under Privacy & security, Microphone.")
+    if code == 0x88890004:  # AUDCLNT_E_DEVICE_INVALIDATED
+        return ProcessUnavailable("The microphone is gone. Lingua goes on when one is back.")
+    if code in (0x80070490, 0x80070002):  # not found; Microsoft does not say which of the two it is
+        return ProcessUnavailable("Windows finds no microphone. Connect one and Lingua goes on.")
+    return error
 
 
 class _ProcessEntry(C.Structure):
@@ -135,7 +157,7 @@ def _started_us(rows):
 
 def own_voice_problem(path):
     """Why this app cannot be chosen, "" if it can."""
-    if path and not support_error():
+    if path and path != MICROPHONE and not support_error():
         try:
             resolve_target(SimpleNamespace(process_path=path))
         except OwnVoice as problem:
@@ -184,7 +206,9 @@ def _method(ptr, index, *args):
 
 def _check(hr):
     if hr < 0:
-        raise OSError(f"Windows audio error 0x{hr & 0xffffffff:08X}")
+        error = OSError(f"Windows audio error 0x{hr & 0xffffffff:08X}")
+        error.code = hr & 0xffffffff
+        raise error
 
 
 def _release(ptr):
@@ -271,7 +295,8 @@ def _activate(pid, cancel, exclude=False):
     api.argtypes = [W.LPCWSTR, C.POINTER(_Guid), C.POINTER(Variant), C.c_void_p, C.POINTER(C.c_void_p)]
     api.restype = C.c_long
     try:
-        _check(api("VAD\\Process_Loopback", C.byref(iid), C.byref(variant), instance, C.byref(operation)))
+        device = ("VAD\\Process_Loopback", C.byref(iid), C.byref(variant)) if pid else (DEFAULT_MICROPHONE, C.byref(iid), None)
+        _check(api(*device, instance, C.byref(operation)))
         # The native async operation has no cancellation API. Worker waits for its
         # completion; callers can stop immediately without releasing live callbacks.
         done.wait()
@@ -294,15 +319,17 @@ def _activate(pid, cancel, exclude=False):
 
 
 def stream_process(pid, cancel, on_ready, on_pcm, exclude=False):
-    """Read stereo 44.1 kHz PCM16 using the documented Windows sample format."""
+    """Read stereo 44.1 kHz PCM16 using the documented Windows sample format. pid 0 is the default microphone."""
     ole = C.OleDLL("ole32")
     _check(ole.CoInitializeEx(None, 0))
     client = capture = None
     try:
         client = _activate(pid, cancel, exclude)
         fmt = _WaveFormat(1, 2, 44100, 176400, 4, 16, 0)
+        # Converted to this format, an app also as loopback. A microphone gets room for a second, or a busy PC loses words.
+        flags, room = (0x80020000, 200_000) if pid else (0x80000000, 10_000_000)
         _check(_method(client, 3, C.c_int, W.DWORD, C.c_longlong, C.c_longlong,
-                       C.POINTER(_WaveFormat), C.c_void_p)(client, 0, 0x80020000, 200000, 0, C.byref(fmt), None))
+                       C.POINTER(_WaveFormat), C.c_void_p)(client, 0, flags, room, 0, C.byref(fmt), None))
         capture = C.c_void_p()
         iid = _guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317")
         _check(_method(client, 14, C.POINTER(_Guid), C.POINTER(C.c_void_p))(
@@ -346,7 +373,9 @@ class ProcessAudioCapture(SystemAudioCapture):
         if error:
             raise RuntimeError(error)
         self._everything = self.config.source_mode == "system"
-        self._target = process_identity(os.getpid()) if self._everything else resolve_target(self.config)
+        self._microphone = self.config.source_mode == MICROPHONE
+        self._target = (process_identity(os.getpid()) if self._everything or self._microphone
+                        else resolve_target(self.config))
         self.config.sample_rate = self._capture_sample_rate = 44100
         self.config.channels = 1
         self.selected_device = {"type": "应用 / App", "index": self._target["pid"],
@@ -364,11 +393,11 @@ class ProcessAudioCapture(SystemAudioCapture):
     def _run(self):
         try:
             self._verify_target()
-            stream_process(self._target["pid"], self._cancel, self._capture_started, self._receive,
-                           exclude=self._everything)
+            stream_process(0 if self._microphone else self._target["pid"], self._cancel, self._capture_started,
+                           self._receive, exclude=self._everything)
         except Exception as exc:
             if not self._cancel.is_set():
-                self._capture_fault = exc
+                self._capture_fault = _microphone_problem(exc) if self._microphone else exc
         finally:
             self._ready.set()
 

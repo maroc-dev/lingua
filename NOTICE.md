@@ -6,7 +6,7 @@ the installer contains are in the folder `_internal/licenses` of the installed a
 **Speech engine.** The `voxgo` folder and `tests/engine` come from [VoxGo](https://github.com/zxbb1190/VoxGo_game_voice_trans)
 0.7.3 (commit `29d0132eb6f2b559765b13b8b7f164e89a7035b3`), licensed under the GNU GPL v3.0. Changed for Lingua in
 December 2026: the interface, usage reporting, updater, phone server, graphics card downloads and microphone code were
-removed, and recording everything except Lingua itself was added.
+removed, and recording everything except Lingua itself or the default microphone was added.
 
 **Language models.** Not included. Lingua downloads the ones you choose from Hugging Face:
 

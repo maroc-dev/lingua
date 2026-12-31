@@ -13,6 +13,9 @@ These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypte
 - **Updates**: the setup file of a new version until it is installed, with its version, size and SHA-256.
 - **Logs** for finding errors. They can name your apps, but hold no subtitles.
 
+Your microphone is recorded only while a source with **My microphone** runs, not while it is paused or stopped. That sound is never
+saved and never leaves your PC.
+
 Sound is turned into text on your PC, also when each sentence is heard again. Neither is saved. Subtitles stay in memory for
 five minutes, with the names of Discord speakers, so you can look back at them. **Clear** on the History page forgets them all
 at once, also those in the boxes and in an open sentence window. Without **Clear**, a sentence that you opened there can stay

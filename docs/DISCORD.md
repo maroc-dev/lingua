@@ -68,7 +68,8 @@ The dashboard and the history name everybody. On the dashboard, point at names t
 **Unknown speaker** means that Lingua cannot tell: people took turns within one line, Discord told of nobody, somebody has no
 name yet, the line began before Lingua joined the voice channel, or it goes on over a change of the call. Whoever was already speaking at that moment stays unknown until they
 speak again. Less than 0.4 seconds at the edge of a line changes nothing about its name, and bursts under 0.2 seconds are
-ignored. Your own voice is left out, because your microphone is not part of the sound Lingua hears.
+ignored. Your own voice is left out, because your microphone is not part of the sound of Discord. To see
+your own words too, add a source with [My microphone](GUIDE.md#your-own-voice).
 
 New lines for new people need the live speech model. Whisper writes a whole piece of sound without the time of each word, so when
 people took turns within one piece, it says **Unknown speaker**.

@@ -25,7 +25,7 @@ from voxgo.asr.language_profiles import effective_speech_config
 from voxgo.asr.pipeline import SpeechPipeline
 from voxgo.asr.whisper_engine import SpeechRecognizer, WhisperConfig
 from voxgo.audio.capture import AudioConfig, apply_audio_latency_preset, apply_english_realtime_latency_bias
-from voxgo.audio.process_loopback import OwnVoice, ProcessAudioCapture, ProcessUnavailable
+from voxgo.audio.process_loopback import MICROPHONE, MicrophoneBlocked, OwnVoice, ProcessAudioCapture, ProcessUnavailable
 from voxgo.config.schema import AppConfig
 from voxgo.runtime.events import EventBus, TranscriptReady
 from voxgo.runtime.priority import let_game_first, model_threads
@@ -87,8 +87,12 @@ class SharedRecognizer(SpeechRecognizer):
             return super().transcribe_audio_bytes_with_language(*args, **kwargs)
 
 
+def source_mode(path):
+    return {"": "system", MICROPHONE: MICROPHONE}.get(path, "process")
+
+
 def speech_config(source, speech_model="base"):
-    audio = AudioConfig(source_mode="process" if source.path else "system", process_path=source.path,
+    audio = AudioConfig(source_mode=source_mode(source.path), process_path=source.path,
                         latency_mode="fast", sample_rate=44100)
     apply_audio_latency_preset(audio)
     if source.listen == "en":
@@ -127,7 +131,7 @@ class Session:
 
     def _prepare(self):
         # A game that needs every thread can hold the model up, so the sound waits as long as a finished sentence may.
-        self.audio = AudioConfig(source_mode="process" if self.source.path else "system", process_path=self.source.path,
+        self.audio = AudioConfig(source_mode=source_mode(self.source.path), process_path=self.source.path,
                                  sample_rate=44100, chunk_duration_ms=100, audio_queue_max_blocks=FORGET_SECONDS * 10)
         def turns(start, end):
             return self._engine.turns(self.source, start, end)
@@ -194,7 +198,7 @@ class Session:
                     self._listen(capture)
             except ProcessUnavailable as exc:
                 self._status(WAITING, str(exc))
-            except OwnVoice as exc:
+            except (OwnVoice, MicrophoneBlocked) as exc:
                 self._status(FAILED, str(exc))
             except Exception as exc:
                 logger.exception("capture failed for {}", self.source.name)
