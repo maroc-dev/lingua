@@ -228,6 +228,7 @@ class Dashboard(QWidget):
         super().__init__()
         self.app, self.cards, self.latency = app, {}, None
         self.edit, self.add, self._stale = MoveButton(app.toggle_editing), None, True
+        self._sites = {}  # source id: the website its card names, and the number of the first sentence from there
         self._rows, numbers = QVBoxLayout(), Figures("Processor", "Memory", "Delay after the voice")
         self._rows.setSpacing(8)
         self.values = numbers.values
@@ -251,11 +252,12 @@ class Dashboard(QWidget):
         clear(self._rows)
         self.cards, self.add, self._stale = {}, None, True
         for source in self.app.settings.sources:
+            self._notice_site(source)
             card, old = SourceCard(self.app, source), before.get(source.id)
             self.cards[source.id] = card
             if old:
                 card.show_state(old.state, old.message)
-                if old.line and old.line.path == source.path:  # another program must not stand beside these words
+                if old.line and self._fits(old.line, source):
                     card.show_line(old.line)
                 if old.live:
                     card.show_live(self.app.overlays[source.id].live())
@@ -263,6 +265,22 @@ class Dashboard(QWidget):
         if len(self.cards) < MAX_SOURCES:
             self.add = add_card(self.app)
             self._rows.addWidget(self.add)
+
+    def _notice_site(self, source):
+        """Words of one website never stand beside the name of another. Its box has just decided the same for its lines."""
+        site = self.app.identities.confirmed(source)
+        before, first = self._sites.get(source.id, (site, 0))
+        if site and site != before:
+            box = self.app.overlays[source.id]
+            known = [line.number for line in self.app.history.lines if line.source_id == source.id]  # the box skips late ones
+            first = min((said.line for _, said in box._lines), default=max([box._last, *known]) + 1)
+        if site is not None:  # else a browser was silent for long, and what it showed last still counts
+            self._sites[source.id] = site, first
+
+    def _fits(self, line, source):
+        """Whether the line is from the program and the website that the card of the source names."""
+        return (line.source_id, line.path) == (source.id, source.path) and not (
+            0 < line.number < self._sites.get(source.id, ("", 0))[1])
 
     def show_editing(self):
         self.edit.show_text("Done moving" if self.app.editing else "Move subtitles", self.app.settings.edit_hotkey)
@@ -288,7 +306,7 @@ class Dashboard(QWidget):
             self._stale = False
             for key, card in self.cards.items():
                 card.show_line(next((line for line in reversed(self.app.history.lines)
-                                     if (line.source_id, line.path) == (key, card.source.path)), None))
+                                     if self._fits(line, card.source)), None))
         for key, card in self.cards.items():
             card.show_live(self.app.overlays[key].live())
 

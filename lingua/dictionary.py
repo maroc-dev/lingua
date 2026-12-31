@@ -2,12 +2,13 @@
 import json
 import re
 import sqlite3
-import time
 import unicodedata
 import zipfile
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from itertools import islice
+
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
 from lingua import models
 
@@ -57,7 +58,7 @@ _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in t
     "ja": (
         *((form, "prt", form) for form in "は が を に で も の へ や か ね よ な わ ぞ".split()),
         ("と", "prt", "と", "with"), ("どう", "adv", "どう"), ("どの", "adj-pn", "どの"),
-        ("いる", "v1", "いる", "to be (of animate objects)"), ("しかない", "adj-i", "しかない"),
+        ("いる", "v1", "いる いない", "to be (of animate objects)"), ("しかない", "adj-i", "しかない"),
         ("降る", "v5r", "降りそう"), ("すごい", "adj-i", "すごい", "amazing"), ("あげる", "v1", "あげる", "to give"),
         ("いや", "int", "いや", "no"), ("ねえ", "int", "ねえ", "hey"), ("おかえり", "int", "おかえり", "welcome home"),
         ("どうして", "adv", "どうして", "why"), ("もの", "n", "もの"), ("こと", "n", "こと"),
@@ -82,13 +83,15 @@ _FIRST = {language: {form: (word, pos, *gloss) for word, pos, forms, *gloss in t
         ("없다", "adj", "없다 없어 없어요 없어서 없고 없으면 없는 없지 없을 없네 없습니다 없었어 없었어요 없었다"),
         ("말다", "v", "마 마요 마세요 마라 말아 말아요", "negate imperatives"), ("주다", "v", "줘 줘요"),
         ("위하다", "v", "위해 위해서", "for the sake of"), ("일", "n", "일이", "work"), ("같이", "adv", "같이"),
-        ("한", "num", "한"), ("때", "n", "때 때가 때는", "time"), ("그럼", "adv", "그럼"), ("안녕하세요", "phrase", "안녕하세요", "hello"),
+        ("한", "num", "한"), ("때", "n", "때 때가 때는", "time"), ("그럼", "adv", "그럼"), ("안녕하세요", "phrase", "안녕하세요", "Hello"),
+        ("안녕하십니까", "phrase", "안녕하십니까", "Hello"),
         ("그렇게", "adv", "그렇게", "in that way"),
     ),
     "ru": (
         ("я", "pron", "я"), ("у", "prep", "у"), ("в", "prep", "в во"), ("и", "conj", "и"), ("а", "conj", "а"),
         ("о", "prep", "о об обо"), ("с", "prep", "с со"), ("к", "prep", "к ко"), ("по", "prep", "по"),
-        ("есть", "v", "есть", "there is"), ("все", "pron", "все", "everyone"), ("год", "n", "лет"),
+        ("есть", "v", "есть", "there is"), ("есть", "v", "+есть ем ешь ест едим едите едят ел ела ело ели ешьте", "to eat"),
+        ("все", "pron", "все", "everyone"), ("год", "n", "лет"),
         ("мой", "pron", "мое моё"), ("что", "pron", "что чего", "what"), ("ничто", "pron", "ничего"),
         # Two forms of these are words of their own as well: было "nearly", пошёл "go away!", может "maybe".
         ("быть", "v", "был была было были буду будешь будет будем будете будут"), ("мочь", "v", "может"),
@@ -210,6 +213,10 @@ _OWN = {
     "de": {
         "ihr": ("ihr", ("you (several friends): ihr seid", "her, to her (dative of sie): mit ihr",
                         "her, its, their: ihr Haus")),
+        "+ihr": ("ihr", ("her, to her (dative of sie): mit ihr", "you (several friends): ihr seid",
+                         "her, its, their: ihr Haus")),
+        "?ihr": ("ihr", ("you or her: das wisst ihr, das gehört ihr", "you (several friends): ihr seid",
+                         "her, to her (dative of sie): mit ihr", "her, its, their: ihr Haus")),
         "ihr+": ("ihr", ("her, its, their: ihr Haus", "your (polite): Ihr Name")),
         "es": ("es", ("it: es ist gut",)),
         "sich": ("sich", ("himself, herself, itself, themselves, yourself: er freut sich",)),
@@ -720,20 +727,54 @@ def _pt_before_pronoun(word, pronoun):
         yield word + "s", "v"
 
 
+# German forms that only go with ihr as "you", what makes it "her", and what leaves both open: das wisst ihr, das gehört ihr.
+_DE_YOU = "(seid|habt|könnt|wollt|müsst|sollt|dürft|werdet|wisst|mögt|wart|hattet|konntet|könntet|wolltet|solltet|würdet)"
+_DE_BEFORE_YOU = re.compile(rf"\b{_DE_YOU}\s+$", re.I)
+_DE_AFTER_YOU = re.compile(rf"\s+{_DE_YOU}\b", re.I)
+_DE_JOINS = r"(?!(und|oder|als|wie|was|wer|wo|wann|warum|wenn|weil|ob|dass|bis)\b)"
+_DE_WITH_HER = re.compile(r"\b(aus|bei|mit|nach|von|zu|gegenüber|vor|hinter|neben|unter|über|auf|an|in)\s+$", re.I)
+_DE_BEFORE_HER = re.compile(  # somebody else acts already: ich gebe ihr, sie sagte ihr, kann ich ihr helfen
+    rf"\b(ich|du|er|sie|es|wir|man|(ich|du|er|wir|man)\s+{_DE_JOINS}\w+|(das|es|sie|wer)\s+{_DE_JOINS}\w+(?<!t))\s+$",
+    re.I)
+_DE_BEFORE_BOTH = re.compile(r"\b(das|es|sie|wer)\s+\w+t\s+$", re.I)
+# Russian есть is "to eat" beside these: хочу есть, есть будешь. Elsewhere it is "there is".
+_RU_TO_EAT = r"(хо(чу|чешь|чет|тим|тите|тят|тел[аи]?)|буд(у|ешь|ет|ем|ете|ут)|люб(лю|ишь|ит|им|ите|ят)|нужно|надо|пора|" \
+             r"нельзя|можно|давай(те)?)"
+_RU_EAT = re.compile(rf"\b{_RU_TO_EAT}\s+(не\s+)?есть\b|\bесть\s+(не\s+)?{_RU_TO_EAT}\b")
+# Portuguese pronouns before a verb: te amo, ele ama, eu a amo.
+_PT_SUBJECT = r"\b(?<!\bpara )(?<!\bcom )(?<!\bde )(?<!\bpor )(eu|tu|você|vocês|ele|ela|eles|elas|nós|a gente|quem)\s+(não\s+)?"
+_PT_SUBJECT_END = re.compile(_PT_SUBJECT + "$", re.I)
+_PT_BEFORE_VERB = re.compile(rf"(\b(me|te|(?<=\w\s)se|nos|lhes?|vos)\s+|{_PT_SUBJECT}([oa]s?\s+)?)$", re.I)
+
+
 def _in_context(db, sentence, start, end, language):
     """The key in _FIRST and _OWN of a word whose neighbour decides what it means, "" for all others."""
     word, after = _normalize(sentence[start:end], language), _WORD.match(sentence, end + 1)
-    if language == "ru" and word == "что" and sentence[:start].rstrip().endswith(","):
+    before = sentence[:start]
+    if language == "ru" and word == "что" and before.rstrip().endswith(","):
         return ",что"
+    if language == "ru" and word == "есть" and any(m.start() <= start < m.end() for m in _RU_EAT.finditer(sentence.lower())):
+        return "+есть"
+    noun = after and sentence[end].isspace() and after[0][0].isupper() and not after[0].isupper()
+    if language == "de" and word == "ihr":
+        if _DE_BEFORE_YOU.search(before):
+            return ""  # habt ihr Hunger
+        if not noun and _DE_WITH_HER.search(before):
+            return "+ihr"
+        if not noun and not _DE_AFTER_YOU.match(sentence, end):  # ich denke ihr seid müde
+            if _DE_BEFORE_HER.search(before):
+                return "+ihr"
+            if _DE_BEFORE_BOTH.search(before):
+                return "?ihr"
     if not after or not sentence[end].isspace():
         return ""
-    if language == "de" and word in ("ihr", "sein") and after[0][0].isupper() and not after[0].isupper():
+    if noun and language == "de" and word in ("ihr", "sein"):
         return word + "+"  # before a noun
     if language == "pt" and word in ("o", "a", "os", "as", "nos") and not (word == "a" and after[0].endswith("r")):
         forms = tuple(_forms(after[0], language))
         kinds = [row[4] for row in _ranked(_fetch(db, [forms], language), forms, language)]
         thing = not {"n", "adj"}.isdisjoint(kinds) and (word in ("o", "a") or after[0].endswith("s"))
-        if "v" in kinds and not thing:
+        if "v" in kinds and (not thing or word != "nos" and _PT_SUBJECT_END.search(before)):
             return "-" + word  # before a verb: ele nos viu, not nos Estados Unidos
     return ""
 
@@ -902,6 +943,9 @@ _APART = {"ja": re.compile("(?!気)[^ぁ-ゟ]+[はにで][^ぁ-ゟ].*|(?!あり|
                          "そう言.+|そう(だ|です)[かねよな]*|にな.+|.+を|.*(です|ます)[かねよ]"),
           "zh": re.compile("过得|再说|坏了|不想|到了")}
 _AGE = re.compile("[大小](?=[〇一二三四五六七八九十两]+(岁|歲|个月|個月))")  # 小三 is a mistress, but not in 小三岁
+_ZH_NOT = re.compile(r"(?=(\w)不\1)")  # 要不要 asks, so it is no 不要
+# What somebody gives back, or to whom, after a 还 that is no "still": 还钱, 还我的书, 还了, but not 还他妈.
+_ZH_GIVE_BACK = re.compile("[了钱錢款债債贷貸账賬帳书書车車我你您]|[他她它](?![妈媽])|东西|東西|钥匙|鑰匙")
 _COUNTED = _NUMBERS | set("两兩几幾这這那哪每")
 
 
@@ -925,7 +969,13 @@ def _cost(surface, rows, language):
 def _split(known, start, end, text, language):
     """The best words between start and end, as [(start, end, rows)]. known: {(start, end): rows}."""
     ends = {at: [] for at in range(start, end)}
+    asked = []
+    if language == "zh" and (asked := [m.start() + 1 for m in _ZH_NOT.finditer(text, start, end)]):
+        longer = {stop for (at, stop), rows in known.items() if rows and stop > at + 1}
+        asked = [no for no in asked if no not in longer]  # 只要 and 不要 in 只要不要
     for (at, stop), rows in known.items():
+        if stop > at + 1 and any(at <= no < stop and not at < no < stop - 1 for no in asked):
+            continue
         always = language == "zh" or text[stop - 1] == "を" or text[at:at + 2] == "にな"
         if rows and not (_APART[language].fullmatch(text, at, stop) and (always or "exp" in rows[0][4])) and not (
                 language == "zh" and stop > at + 1 and _AGE.match(text, at)):
@@ -1011,10 +1061,14 @@ class Word:
     meaning: str = ""  # the shortest useful one, "" if the dictionary has none
 
 
-class Dictionary:
+class Dictionary(QObject):
+    _began = pyqtSignal()  # the first piece was kept, on any thread. The timer runs on the one of the app.
+
     def __init__(self):
+        super().__init__()
         self._rows = {}  # (language, piece of a sentence): its entries, as subtitles grow and repeat words
-        self._since = 0  # when the first of them came
+        self._expiry = QTimer(self, singleShot=True, interval=1000 * _KEEP, timeout=self.forget)
+        self._began.connect(self._expiry.start)
 
     def forget(self):
         """Nothing that was said stays in memory. Safe on any thread: a running lookup keeps filling the old one."""
@@ -1067,9 +1121,10 @@ class Dictionary:
                  for stop in range(at + 1, min(end, at + _MAX_CJK) + 1)}
         for start, end in tokens:
             spans.update(_long_spans(db, text, range(start, end), end, language))
-        if time.monotonic() - self._since > _KEEP or len(self._rows) > 50_000:
-            self._rows, self._since = {}, time.monotonic()
+        if len(self._rows) > 50_000:
+            self.forget()
         cache = self._rows
+        began = not cache
         new = {surface: at for at, stop in spans if (language, surface := text[at:stop]) not in cache}
         reach = {at: _reach(db, _normalize(text[at:at + _MAX_CJK], language)) for at in set(new.values())}
         forms = {}
@@ -1085,6 +1140,8 @@ class Dictionary:
             surface = text[start:end]
             known[start, end] = rows[surface] if surface in rows else cache.get((language, surface), [])
         cache.update({(language, surface): entries for surface, entries in rows.items()})
+        if began and rows:
+            self._began.emit()
         result = []
         for start, end in tokens:
             inside = {span: entries for span, entries in known.items() if start <= span[0] < end}
@@ -1095,6 +1152,8 @@ class Dictionary:
                         entries = sorted(((*row[:3],
                                            tuple(sorted(row[3], key=lambda m: "classifier for" not in m)), row[4])
                                           for row in entries), key=lambda row: "classifier for" not in row[3][0])
+                    if surface in ("还", "還") and _ZH_GIVE_BACK.match(text, stop):
+                        entries = sorted(entries, key=lambda row: row[2] != "huán")
                     ruby = ((surface, entries[0][2]),) if entries else tuple(  # a name is read letter by letter
                         (text[i], inside[i, i + 1][0][2] if inside[i, i + 1] else "") for i in range(at, stop))
                 else:
@@ -1176,6 +1235,11 @@ class Dictionary:
                     (compound := _compound(db, sentence, *part.span())):
                 spans, candidates, found = [compound[0]], [compound[1]], compound[2]
         matched = {span: rows for span, forms in zip(spans, candidates) if (rows := _matches(found, forms, language))}
+        if language == "pt" and _PT_BEFORE_VERB.search(sentence[:spans[0][0]]):  # te amo is no master
+            rows = _ranked(found, candidates[0], language)
+            verbs = [row[1:4] for row in rows if row[4] == "v"]
+            if verbs and rows[0][4] == "n" and not re.search(r"\bnos\s+\w+s$", sentence[:spans[0][1]], re.I):
+                matched[spans[0]] = verbs + [row[1:4] for row in rows if row[4] != "v"]
         if chosen:  # the word of the best split first, as it has it, then the longest
             matched = {chosen: [row[1:4] for row in best]} | {
                 span: found for span, found in matched.items() if span != chosen}

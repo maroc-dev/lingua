@@ -58,8 +58,7 @@ class App(QObject):
         self.window = ControlCenter(self)
         self.engine.subtitle.connect(self._show_subtitle)
         self.engine.status.connect(self._show_status)
-        self.history.cleared.connect(lambda: [overlay.drop_live() for overlay in self.overlays.values()])
-        self.history.removed.connect(lambda: self.history.lines or self.dictionary.forget())
+        self.history.cleared.connect(self._forget_said)
 
         menu = QMenu()
         menu.addAction("Open Lingua", self.open)
@@ -151,6 +150,12 @@ class App(QObject):
                 # Not the website: it is only confirmed after the subtitle, and could be the previous one.
                 self.history.add(source.custom_name or app_name(source.path), source, subtitle)
             self.window.dashboard.latency = subtitle.delay
+
+    def _forget_said(self):
+        """Clear on the History page. The word window and the pages listen to the history themselves."""
+        for overlay in self.overlays.values():
+            overlay.clear()
+        self.dictionary.forget()
 
     def _show_names(self):
         sessions = self.engine.sessions

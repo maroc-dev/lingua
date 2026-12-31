@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -558,6 +559,15 @@ def test_editing_holds_a_subtitle_for_five_minutes_at_most(box, clock):
     box._expiry.timeout.emit()
     assert not box._lines and shown(box) == ["Drag to move"]
     assert box.isVisible() and box._toolbar.app_name.accessibleName() == "Discord" and not box._expiry.isActive()
+
+
+def test_the_five_minutes_of_a_late_subtitle_count_from_the_speech(box, clock):
+    box.set_state(LISTENING)
+    box.set_editing(True)
+    box.add(replace(caption(box), delay=10.0))
+    clock[0] += 291
+    box._expiry.timeout.emit()
+    assert not box._lines
 
 
 def test_words_of_one_website_never_stand_under_another(box, monkeypatch):

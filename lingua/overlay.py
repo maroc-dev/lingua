@@ -615,7 +615,7 @@ class Overlay(QWidget):
             at = next((i for i, (_, old) in enumerate(self._lines) if old.line >= number), at)
             same = at < len(self._lines) and self._lines[at][1].line == number
         self._lines[at:at + same] = [(time.monotonic() + self.source.look.seconds, subtitle)]
-        self._kept[subtitle] = time.monotonic() + KEPT
+        self._kept[subtitle] = time.monotonic() + KEPT - subtitle.delay  # from the speech, like the history
         if subtitle.final and subtitle.translated:
             self._unread.append((time.monotonic() + _reading(subtitle.translated), subtitle))
         self.refresh()

@@ -4,6 +4,7 @@ import io
 import json
 import re
 import sqlite3
+import threading
 import urllib.error
 import urllib.request
 import zipfile
@@ -746,7 +747,62 @@ def test_the_neighbour_decides_what_short_words_mean(serve):
     ], [])))
     check_first("de", ("ihr seid", "ihr", "you (several friends): ihr seid"),
                 ("ihr Haus", "ihr", "her, its, their: ihr Haus"),
-                ("sein Haus", "sein", "his"), ("gut sein", "sein", "to be"))
+                ("sein Haus", "sein", "his"), ("gut sein", "sein", "to be"),
+                ("Habt ihr Hunger", "ihr", "you (several friends): ihr seid"),
+                ("Ich denke ihr seid da", "ihr", "you (several friends): ihr seid"),
+                ("größer als ihr", "ihr", "you (several friends): ihr seid"),
+                *((sentence, "ihr", "her, to her (dative of sie): mit ihr") for sentence in (
+                    "Ich fahre mit ihr", "Mit ihr könnt ihr reden", "Ich gebe ihr ein Buch", "Kann ich ihr helfen")),
+                ("Das gehört ihr", "ihr", "you or her: das wisst ihr, das gehört ihr"))  # only the talk before can tell
+
+
+def test_the_negative_and_the_greeting_have_their_own_meaning(serve):
+    models.download(serve("ja", japanese_words(
+        ("いる", "いる", "v5r", "to enter", 9), ("いる", "いる", "v1", "to be (of animate objects)", 4),
+        ("以内", "いない", "n", "within", 1), ("いない", "いない", "n", "within", 1), ("に", "に", "prt", "at", 1),
+        ("は", "は", "prt", "topic", 1), ("待つ", "まつ", "v5t", "to wait", 1))))
+    check_first("ja", ("家にいない", "いない", "to be (of animate objects)"), ("以内に", "以内", "within"),
+                ("待っていない", "待", "to wait"))
+    target = models.download(serve("ko", rows([
+        ("안녕하다", "adj", "well, healthy"), *((form, "phrase", "How are you?", "Hello") for form in (
+            "안녕하세요", "안녕하십니까"))])))
+    add_aliases(target, ("안녕하세요", "안녕하다"), ("안녕하십니까", "안녕하다"))
+    check_first("ko", ("안녕하세요", "안", "Hello"), ("안녕하십니까", "안", "Hello"))
+
+
+def test_giving_back_and_a_question_with_not(serve):
+    models.download(serve("zh", (
+        "還 还 [hai2] /still/yet/also/\n還 还 [huan2] /to pay back/to return/\n錢 钱 [qian2] /money/\n我 我 [wo3] /I/\n"
+        "他 他 [ta1] /he/\n書 书 [shu1] /book/\n不要 不要 [bu4 yao4] /don't!/\n不 不 [bu4] /no/\n要 要 [yao4] /to want/\n"
+        "只要 只要 [zhi3 yao4] /provided/\n要不 要不 [yao4 bu4] /otherwise/\n可 可 [ke3] /can/\n可以 可以 [ke3 yi3] /may/\n"
+        "他媽的 他妈的 [ta1 ma1 de5] /damn it!/\n在 在 [zai4] /to exist/\n去 去 [qu4] /to go/\n").encode()))
+    check_first("zh", ("我还钱", "还", "to pay back"), ("还我的书", "还", "to pay back"), ("我要還錢", "還", "to pay back"),
+                ("我还在", "还", "still"), ("他还他妈的不去", "还", "still"))
+    assert Dictionary().readings("我还钱", "zh") == (("我", "wǒ"), ("还", "huán"), ("钱", "qián"))
+    for sentence in ("要|不|要|去", "可|不|可以|去", "只要|不要|去", "不要|去"):
+        text = sentence.replace("|", "")
+        assert "|".join(word.text for word in Dictionary().words(text, "zh")) == sentence
+
+
+def test_russian_to_eat_is_not_there_is(serve):
+    target = models.download(serve("ru", rows([
+        ("есть", "v", "to eat"), ("есть", "v", "there is", "am, is, are"), ("ель", "n", "fir")])))
+    add_aliases(target, ("ест", "есть"), ("ели", "ель"), ("ели", "есть"))
+    check_first("ru", ("Он ест хлеб", "ест", "to eat"), ("Мы ели рыбу", "ели", "to eat"), ("Я хочу есть", "есть", "to eat"),
+                ("Есть будешь?", "Есть", "to eat"), ("У меня есть время", "есть", "there is"))
+
+
+def test_a_portuguese_verb_after_a_pronoun_is_no_noun(serve):
+    models.download(serve("pt", wiktionary([
+        ("amo", "n", ["master"], 1), ("ama", "n", ["nurse"], 1), ("amar", "v", ["to love"], 1), ("nada", "pron", ["nothing"], 5),
+        ("nadar", "v", ["to swim"], 1), ("caso", "n", ["case"], 5), ("casar", "v", ["to marry"], 1),
+        ("o", "article", ["the"], 9), ("a", "pron", ["her, it"], 0), ("o", "pron", ["him, it"], 0),
+    ], [("amo", "amar", "first-person"), ("ama", "amar", "third-person"), ("nada", "nadar", "third-person"),
+        ("casos", "caso", "plural"), ("casos", "casar", "second-person"), ("a", "o", "feminine")])))
+    check_first("pt", ("Eu te amo", "amo", "to love"), ("Ele me ama", "ama", "to love"), ("Eu amo você", "amo", "to love"),
+                ("Eu a amo", "amo", "to love"), ("Eu a amo", "a", "her, it"), ("O amo da casa", "amo", "master"),
+                ("nos casos", "casos", "case"), ("Se nada der", "nada", "nothing"), ("Para ele a ama", "ama", "nurse"))
+    assert [entry.word for entry in Dictionary().lookup("Ele me ama", 7, "pt")] == ["amar", "ama"]  # still there
 
 
 def test_the_button_skips_the_grammar_before_the_meaning():
@@ -758,21 +814,26 @@ def test_the_button_skips_the_grammar_before_the_meaning():
         assert dictionary_module._short((meaning,)) == short
 
 
-def test_no_piece_of_a_sentence_is_kept_longer_than_five_minutes(serve, monkeypatch):
+def test_no_piece_of_a_sentence_is_kept_longer_than_five_minutes(serve):
+    qt = window_app.qt = QApplication.instance() or QApplication(["test"])
     models.download(serve("ja", japanese_words(*JAPANESE)))
-    now = [1000.0]
-    monkeypatch.setattr(dictionary_module.time, "monotonic", lambda: now[0])
     dictionary = Dictionary()
-    pieces = lambda: {piece for _, piece in dictionary._rows}  # noqa: E731
-    dictionary.words("東京都に住む", "ja")
-    now[0] += 299
+    timer = dictionary._expiry
+    assert timer.isSingleShot() and timer.interval() == 300_000 and not timer.isActive()
+    thread = threading.Thread(target=dictionary.words, args=("東京都に住む", "ja"))  # like the engine does
+    thread.start()
+    thread.join()
+    qt.processEvents()
+    assert dictionary._rows and timer.isActive()
+    timer.setInterval(200)  # starts it again
+    QTest.qWait(120)
+    dictionary.words("学校", "ja")  # later pieces do not make the first ones stay
+    qt.processEvents()
+    assert timer.remainingTime() <= 100
+    QTest.qWait(200)  # nobody looks anything up any more
+    assert not dictionary._rows and not timer.isActive()
     dictionary.words("学校", "ja")
-    assert {"東京都", "学校"} <= pieces()
-    now[0] += 2
-    dictionary.words("学校", "ja")
-    assert "学校" in pieces() and "東京都" not in pieces()
-    dictionary.forget()
-    assert not pieces()
+    assert timer.isActive()
 
 
 def test_a_growing_sentence_looks_up_only_what_is_new(serve, monkeypatch):
@@ -920,9 +981,15 @@ def test_expired_subtitles_leave_the_sentence_window(monkeypatch):
     pass_time(60)
     assert not earlier.rows and earlier.isHidden() and popup.title.isHidden()
     assert popup.sentence == "秘密 19" and popup.window.isVisible()  # somebody is reading it
-    popup.original.click()
+    timer = popup._expiry
+    assert timer.isSingleShot() and timer.interval() == 300_000
+    for used in (popup.original.click, popup.hear_sentence.click, lambda: popup._move(1)):
+        timer.stop()
+        used()
+        assert timer.isActive()
     assert popup.sentence == "Secret 19"
-    popup.window.close()
+    timer.timeout.emit()  # five minutes without a click
+    assert not popup.window.isVisible() and not timer.isActive()
     said = [widget.text() + widget.accessibleName() for widget in popup.window.findChildren((QLabel, QAbstractButton))]
     assert not any("秘密" in text or "Secret" in text for text in said)
     assert (popup.line, popup.sentence, popup.buttons, popup.matches, popup.meanings.toPlainText()) == (None, "", [], [], "")

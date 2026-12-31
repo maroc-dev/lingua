@@ -13,8 +13,9 @@ These files are in `%LOCALAPPDATA%\Lingua`. Only the Discord sign-in is encrypte
 - **Logs** for finding errors. They can name your apps, but hold no subtitles.
 
 Sound is turned into text on your PC, also when each sentence is heard again. Neither is saved. Subtitles stay in memory for
-five minutes, with the names of Discord speakers, so you can look back at them. One that you are reading in the sentence
-window stays until you close that window.
+five minutes, with the names of Discord speakers, so you can look back at them. **Clear** on the History page forgets them all
+at once, also those in the boxes and in an open sentence window. Without **Clear**, a sentence that you opened there can stay
+longer: until you close that window, or until five minutes after your last click in it. Then it closes by itself.
 Text that you copy goes to the Windows clipboard, which Lingua does not clear. If an earlier version saved a history file,
 Lingua deletes it when it starts.
 
@@ -38,7 +39,7 @@ when they speak. Lingua asks for no messages. Names stay in memory and are never
 
 ## How to delete it
 
-- **Subtitles**: they go by themselves after five minutes. **Clear** on the History page forgets them at once.
+- **Subtitles**: they go by themselves after five minutes. **Clear** on the History page forgets them all at once.
 - **Discord sign-in and pictures**: **Disconnect** in Settings. To take back the permission too, open **User Settings**,
   **Authorized Apps** in Discord and remove Lingua, or your own application if you connected with its ID.
 - **Models and dictionaries**: **Remove** on the Languages, Pronunciation and Dictionaries pages. Uninstalling removes them all.

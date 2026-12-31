@@ -5,7 +5,7 @@ import urllib.error
 from PyQt5.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPalette, QPen, QPixmap
 from PyQt5.QtWidgets import (QButtonGroup, QColorDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QRadioButton,
-                             QSizePolicy, QSlider, QVBoxLayout, QWidget)
+                             QSizePolicy, QSlider, QToolTip, QVBoxLayout, QWidget)
 
 from lingua import models, theme
 
@@ -66,7 +66,9 @@ class Elided(QLabel):
     def event(self, event):
         if event.type() == QEvent.ToolTip:
             wide = self.fontMetrics().horizontalAdvance(self.text()) > self.width()
-            self.setToolTip(self.hint or (self.text() if wide else ""))
+            # Not setToolTip: that would keep a subtitle after the label has let go of it.
+            QToolTip.showText(event.globalPos(), self.hint or (self.text() if wide else ""), self)
+            return True
         return super().event(event)
 
     def paintEvent(self, event):

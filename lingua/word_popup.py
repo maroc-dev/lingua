@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QPushBut
                              QTextBrowser, QVBoxLayout, QWidget)
 
 from lingua import models, theme
+from lingua.history import KEPT
 from lingua.pages.dictionaries import DictionaryDownloads
 from lingua.pages.history import HistoryPage, speaker
 from lingua.widgets import Segments, button, label
@@ -52,6 +53,7 @@ class EarlierLine(QWidget):
         super().__init__()
         self.line = line
         self.open = button("", lambda: popup.show_line(line), f"Open {line.translated or line.original}", "earlier")
+        self.open.clicked.connect(popup.used)
         texts = QVBoxLayout(self.open)
         texts.setContentsMargins(8, 4, 8, 4)
         texts.setSpacing(0)
@@ -65,6 +67,7 @@ class EarlierLine(QWidget):
         self.open.setFixedSize(room, texts.heightForWidth(room))
         self.hear = button("", lambda: popup.app.voices.say(line.translated, line.learn),
                            f"Read aloud {line.translated}", "gear")
+        self.hear.clicked.connect(popup.used)
         self.hear.setIcon(icon)
         self.hear.setIconSize(QSize(18, 18))
         self.hear.setToolTip("Read aloud")
@@ -233,6 +236,9 @@ class WordPopup:
                 card.grid.addLayout(part, row, 0)
             else:
                 card.grid.addWidget(part, row, 0)
+        for part in (self.translation, self.original, self.hear_sentence, self.hear_word, self.next, self.download):
+            part.clicked.connect(self.used)
+        self._expiry = QTimer(self.window, singleShot=True, interval=1000 * KEPT, timeout=self.window.reject)
         for key, step in ((Qt.Key_Left, -1), (Qt.Key_Right, 1)):
             QShortcut(QKeySequence(key), self.window, activated=lambda step=step: self._move(step))
         self.language, self.source_id, self.buttons = "", "", []
@@ -241,9 +247,14 @@ class WordPopup:
         app.history.cleared.connect(lambda: self.window.isVisible() and self.window.reject())
         self.window.finished.connect(self._forget)
 
+    def used(self):
+        """The window keeps its sentence, which the history may have forgotten, for five minutes after the last click."""
+        self._expiry.start()
+
     def show_word(self, sentence, index, language, where, source_id="", line=None):
         """Show a sentence and the word at a character of it near the given screen point. index -1: the sentence, but
         no word of it. source_id: whose earlier subtitles to offer. line: the history line it comes from, if known."""
+        self.used()
         self.where, self.source_id, self.spoken = where, source_id, {}
         if not sentence and (lines := self.lines()):  # nothing is on screen, so the last one said
             line = lines[-1]
@@ -331,6 +342,7 @@ class WordPopup:
             part = WordButton(area, word, before, self.sentence[word.end:until].strip(), language,
                               self.app.colors, readings)
             part.clicked.connect(lambda _, number=number: self._choose(number))
+            part.clicked.connect(self.used)
             size = part.wanted.boundedTo(QSize(self.inside, 200))
             if x and x + size.width() > self.inside:
                 x, y = 0, y + size.height() + 2
@@ -356,6 +368,7 @@ class WordPopup:
             self.buttons[number].setFocus()
 
     def _move(self, step):
+        self.used()
         if self.buttons:
             first = 0 if step > 0 else len(self.buttons) - 1
             self._choose(first if self.chosen is None else max(0, min(self.chosen + step, len(self.buttons) - 1)))
@@ -432,7 +445,7 @@ class WordPopup:
                 self._show_earlier()
 
     def _removed(self):
-        """The sentence at the top stays until the window closes, because somebody is reading it."""
+        """The sentence at the top stays, because somebody is reading it. See used()."""
         if self.window.isVisible() and self.earlier.rows:
             self.earlier.expire()
             if not self.earlier.rows:
@@ -440,6 +453,7 @@ class WordPopup:
 
     def _forget(self):
         """A closed window keeps nothing that was said."""
+        self._expiry.stop()
         self.line, self.sentence, self.source_id, self.matches = None, "", "", []
         self._show_words(())
         for part in (self.word, self.reading):

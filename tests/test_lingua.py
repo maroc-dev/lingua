@@ -451,6 +451,77 @@ def test_a_late_translation_only_goes_to_the_history_and_the_words_are_forgotten
     assert forgotten
 
 
+def test_clear_leaves_nothing_in_a_box_and_in_the_dictionary(qt):
+    source = settings.Source("Chrome", "C:/chrome.exe")
+    settings.save(settings.Settings(ready=True, sources=[source]))
+    lingua = app.App(qt)
+    box = lingua.overlays[source.id]
+    box.set_state(engine.LISTENING)
+    for editing in (False, True):
+        if editing != lingua.editing:
+            lingua.toggle_editing()
+        lingua.engine.subtitle.emit(engine.Subtitle(source.id, "Secret", "秘密", 0.1, line=1))
+        lingua.dictionary._rows["ja", "秘密"] = []
+        box.open_sentence(QPoint(5, 5))
+        assert box._lines and lingua.popup.sentence == "秘密"
+        lingua.history.clear()
+        assert not box._lines and not box._unread and not lingua.dictionary._rows and not lingua.popup.window.isVisible()
+        box.open_sentence(QPoint(5, 5))
+        assert not lingua.popup.sentence
+        lingua.popup.window.reject()
+    lingua.dictionary._rows["ja", "秘"] = []  # words that never became a subtitle
+    lingua.history.clear()
+    assert not lingua.dictionary._rows
+
+
+def test_the_dashboard_never_shows_words_of_one_website_under_another(qt):
+    source = settings.Source("Chrome", "C:/chrome.exe")
+    settings.save(settings.Settings(ready=True, sources=[source]))
+    lingua = app.App(qt)
+    board, box = lingua.window.dashboard, lingua.overlays[source.id]
+    box.set_state(engine.LISTENING)
+
+    def say(number, text, final=True, delay=0.1):
+        lingua.engine.subtitle.emit(engine.Subtitle(source.id, "", text, delay, line=number, final=final))
+
+    def site(name):
+        lingua.identities._set_site(source, (source.path, name, time.monotonic()) if name else None)
+
+    def shown():
+        board.show_said()
+        return board.cards[source.id].said.text()
+    site("YouTube")
+    say(1, "one", False)
+    say(2, "two", False)
+    site("Netflix")
+    say(1, "one")  # its translation comes late
+    lingua.engine.status.emit(source.id, engine.PAUSED, "")
+    assert shown() == ""
+    lingua.engine.status.emit(source.id, engine.LISTENING, "")
+    say(2, "two")
+    assert shown() == "two"
+    board.rebuild()
+    assert shown() == "two"
+    lingua.engine.status.emit(source.id, engine.PAUSED, "")
+    site("Twitch")
+    assert shown() == ""
+    say(3, "three")
+    assert shown() == "three"
+    lingua.engine.status.emit(source.id, engine.STOPPED, "")  # the box forgets its lines and its website
+    lingua.identities.forget(source.id)
+    assert shown() == "three"  # beside the name of the browser
+    lingua.engine.status.emit(source.id, engine.LISTENING, "")
+    say(4, "four", False)
+    site("YouTube")
+    lingua.engine.status.emit(source.id, engine.PAUSED, "")
+    assert shown() == ""
+    say(5, "too late for the box", delay=engine.STALE_SECONDS + 1)
+    assert shown() == "too late for the box"
+    site("Netflix")
+    assert shown() == ""
+    assert [line.translated for line in lingua.history.lines] == ["one", "two", "three", "too late for the box"]
+
+
 def test_dashboard_shows_what_a_source_is_doing(qt, monkeypatch):
     fake = SimpleNamespace(settings=settings.Settings(sources=[settings.Source("Discord", "C:/Discord.exe")]),
                            colors=theme.palette("dark"), engine=SimpleNamespace(sessions={}), editing=False,

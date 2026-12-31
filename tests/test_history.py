@@ -149,6 +149,25 @@ def test_a_held_file_does_not_stop_the_start(qt, data, monkeypatch):
     assert until(lambda: not (data / "history.db").exists())
 
 
+def test_one_held_file_keeps_only_itself(data, monkeypatch):
+    for end in ("", "-journal", "-wal", "-shm"):
+        (data / f"history.db{end}").write_text("private words")
+    unlink, logged = Path.unlink, []
+
+    def in_use(path, missing_ok=False):
+        if path.name.endswith(("-journal", "-wal")):
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok)
+    monkeypatch.setattr(Path, "unlink", in_use)
+    sink = logger.add(logged.append, format="{message}")
+    try:
+        history._delete_saved(data)
+    finally:
+        logger.remove(sink)
+    assert {path.name for path in data.iterdir()} == {"history.db-journal", "history.db-wal"}
+    assert logged == ["the old history could not be deleted, trying again at the next start: in use\n"]
+
+
 def test_settings_of_an_earlier_version_still_load(data):
     settings.save(settings.Settings(theme="light", sources=[settings.Source("Game")]))
     file = data / "settings.json"

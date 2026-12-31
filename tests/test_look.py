@@ -4,11 +4,11 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QEvent, QRect, Qt
-from PyQt5.QtGui import QFocusEvent, QTextDocument
+from PyQt5.QtCore import QEvent, QPoint, QRect, Qt
+from PyQt5.QtGui import QFocusEvent, QHelpEvent, QTextDocument
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QLineEdit, QMessageBox, QPushButton,
-                             QRadioButton, QSlider, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
+                             QRadioButton, QSlider, QSpinBox, QTextBrowser, QToolTip, QVBoxLayout, QWidget)
 
 from lingua import app, history, models, settings, source_dialog, theme, widgets
 from lingua.engine import LISTENING, PAUSED, Subtitle
@@ -16,6 +16,7 @@ from lingua.pages import dashboard
 from lingua.pages import languages as pages_languages
 from lingua.pages import performance as pages_performance
 from lingua.pages.settings import SettingsPage
+from lingua.widgets import Elided
 
 
 INSTALLED = models.installed
@@ -128,6 +129,15 @@ def test_the_last_subtitle_comes_and_goes(qt, lingua, monkeypatch):
     board.show_said()
     lingua.history.clear()
     assert shown(film) is None
+
+
+def test_a_tooltip_does_not_keep_a_subtitle(qt):
+    caption = Elided("private sentence " * 9)
+    caption.resize(100, 20)
+    caption.show()
+    qt.sendEvent(caption, QHelpEvent(QEvent.ToolTip, QPoint(1, 1), caption.mapToGlobal(QPoint(1, 1))))
+    assert QToolTip.text() == caption.text() and not caption.toolTip()
+    QToolTip.hideText()
 
 
 def test_words_being_said_show_in_the_accent_until_the_box_lets_go(qt, lingua, monkeypatch):
