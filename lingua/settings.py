@@ -92,6 +92,7 @@ class Settings:
     edit_hotkey: str = "Ctrl+Alt+E"
     hide_hotkey: str = "Ctrl+Alt+H"
     look: Look = field(default_factory=Look)  # what new sources start with
+    word_order: bool = False  # the word window puts the original in the order of the translation
     voice_rate: float = 1.0
     voices: dict = field(default_factory=dict)  # language code: voice id
     discord_client_id: str = ""

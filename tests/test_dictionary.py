@@ -19,7 +19,8 @@ from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
-from lingua import dictionary as dictionary_module, history as history_module, models, theme
+from lingua import (dictionary as dictionary_module, history as history_module, models, settings as settings_module, theme,
+                    word_popup)
 from lingua.dictionary import Dictionary, Entry, Word
 from lingua.engine import Subtitle
 from lingua.history import History
@@ -863,7 +864,8 @@ def test_words_of_languages_with_spaces(serve):
 
 def window_app(dictionary, spoken, speaks=lambda _: True, sources=()):
     qt = window_app.qt = QApplication.instance() or QApplication(["test"])  # kept, or the screens go with it
-    app = SimpleNamespace(dictionary=dictionary, colors=theme.apply(qt, "dark"), history=History(),
+    app = SimpleNamespace(dictionary=dictionary, colors=theme.apply(qt, "dark"), history=History(), save=lambda: None,
+                          engine=SimpleNamespace(translator=SimpleNamespace(pairs=lambda *_: ())),
                           settings=Settings(sources=list(sources)),
                           voices=SimpleNamespace(available=speaks, say=lambda *said: spoken.append(said)))
     app.popup = WordPopup(app)
@@ -911,7 +913,7 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     add = lambda source, original, text: app.history.add(  # noqa: E731
         source.name, source, Subtitle(source.id, original, text, 1.0))
     popup.show_word("", -1, "ja", QPoint(5, 5), game.id)
-    assert popup.title.isHidden() and popup.sentence_text.text() == "No subtitles in the last five minutes"
+    assert popup.title.isHidden() and popup.translation.whole.text() == "No subtitles in the last five minutes"
     for number in range(20):
         add(game, f"I live in Tokyo {number}", "東京都に住む。" * (number % 3 + 1))
         add(other, "Other", "雨が降る")
@@ -921,7 +923,7 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     qt.processEvents()
     earlier, bar = popup.earlier, popup.earlier.verticalScrollBar()
     assert popup.sentence == "東京都に住む。" * 2 and len(popup.buttons) == 6
-    assert len(earlier.rows) < 20 and not popup.sides.isHidden()
+    assert len(earlier.rows) < 20 and not popup.second.isHidden()
     for _ in range(9):
         bar.setValue(bar.maximum())
     assert len(earlier.rows) == 20, (popup.window.isVisible(), bar.value(), bar.maximum())  # the rest came while scrolling
@@ -941,9 +943,13 @@ def test_sentence_window_shows_the_earlier_subtitles(serve):
     assert spoken == [("雨が降る", "ja")]
     earlier.rows[0].open.click()
     assert [button.accessibleName().split(",")[0] for button in popup.buttons] == ["雨", "が", "降る"]
-    popup.original.click()
-    assert (popup.sentence, popup.language, popup.original.isChecked()) == ("It rains", "en", True)
-    popup.translation.click()
+    assert [row.name.text() for row in popup.sentences] == ["Japanese", "English"]
+    popup.original.buttons[1].click()
+    assert (popup.sentence, popup.language, popup.word.text()) == ("It rains", "en", "rains")
+    popup.hear_word.click()
+    popup.hear_sentence.click()
+    assert spoken[1:] == [("rains", "en"), ("It rains", "en")]
+    popup.translation.buttons[0].click()
     assert popup.sentence == "雨が降る"
 
     app.window = SimpleNamespace(pages={"Dashboard": 0, HistoryPage: 1}, open_page=opened.append)
@@ -983,7 +989,7 @@ def test_expired_subtitles_leave_the_sentence_window(monkeypatch):
     assert popup.sentence == "秘密 19" and popup.window.isVisible()  # somebody is reading it
     timer = popup._expiry
     assert timer.isSingleShot() and timer.interval() == 300_000
-    for used in (popup.original.click, popup.hear_sentence.click, lambda: popup._move(1)):
+    for used in (popup.original.buttons[0].click, popup.hear_sentence.click, lambda: popup._move(1)):
         timer.stop()
         used()
         assert timer.isActive()
@@ -1028,10 +1034,11 @@ def test_the_window_shows_the_original_of_the_clicked_line():
         app.history.add(source.name, source, Subtitle(source.id, original, "はい", 1.0))
     popup = app.popup
     popup.show_word("はい", 0, "ja", QPoint(5, 5), line=app.history.lines[0])
-    popup.original.click()
+    assert (popup.original.text, popup.sentence) == ("Yes", "はい")
+    popup.original.buttons[0].click()
     assert popup.sentence == "Yes"
     popup.show_word("はい", 0, "ja", QPoint(5, 5), game.id)  # no line, so no guess
-    assert popup.line is None and popup.sides.isHidden()
+    assert popup.line is None and popup.second.isHidden() and not popup.original.buttons
     popup.window.close()
 
 
@@ -1065,7 +1072,7 @@ def test_dictionary_page_and_popup(serve):
     popup.show_word("学校", 0, "ja", point)
     assert popup.download.text() == "Download Japanese dictionary"
     popup.hear_sentence.click()  # needs no dictionary
-    assert spoken.pop() == ("学校", "ja") and popup.sentence_text.text() == "学校"
+    assert spoken.pop() == ("学校", "ja") and popup.translation.whole.text() == "学校"
     with models._lock:  # something else is being downloaded
         popup.download.click()
         assert "Downloading" in popup.status.text()
@@ -1142,3 +1149,239 @@ def test_popup_breaks_a_very_long_word():
     assert popup.word.minimumSizeHint().width() <= popup.word.width() and popup.word.height() > one_line
     assert popup.word.accessibleName() == word == popup.word.text().replace("\u200b", "")
     popup.window.close()
+
+
+JA, EN = "私は昨日、市場で老人から新しい剣を買った。", "I bought a new sword from the old man at the market yesterday."
+JA_WORDS = ("私", "は", "昨日", "市場", "で", "老人", "から", "新しい", "剣", "を", "買った")
+JA_EN = ((0,), (), (12,), (9, 10, 11), (), (7, 8), (), (3,), (4,), (), (1,))
+
+
+class Split(Dictionary):
+    """Has no dictionary, but knows where the words of one Japanese sentence are."""
+
+    def words(self, text, language):
+        if text == JA:
+            return tuple(Word(word, JA.index(word), JA.index(word) + len(word)) for word in JA_WORDS)
+        return super().words(text, language)
+
+
+def line_window(*texts, listen="en", learn="ja", dictionary=None, pairs=lambda *_: JA_EN):
+    """The word window over the last of these (original, translation)."""
+    spoken, source = [], Source("Game", listen=listen, learn=learn)
+    app = window_app(dictionary or Split(), spoken, sources=[source])[1]
+    app.engine.translator.pairs = pairs
+    for original, translated in texts or [(EN, JA)]:
+        app.history.add("Game", source, Subtitle(source.id, original, translated, 0.0))
+    app.popup.show_word("", -1, learn, QPoint(5, 5), source.id)
+    return app, app.popup, spoken
+
+
+def until(done):
+    for _ in range(400):
+        QApplication.processEvents()
+        if done():
+            return
+        QTest.qWait(5)
+    raise AssertionError("it never came")
+
+
+def lit(row):
+    return [row.words[part.number].text for part in row.buttons if part.lit]
+
+
+def standing(row):
+    """The words as they stand on the screen."""
+    return [row.words[part.number].text for part in sorted(row.buttons, key=lambda part: (part.y(), part.x()))]
+
+
+def test_a_word_and_its_partners_light_up_both_ways():
+    asked = []
+    _, popup, spoken = line_window(pairs=lambda *args: asked.append(args) or JA_EN)
+    until(lambda: popup.original.partners)
+    (text, translated, source, target, text_words, translated_words), = asked
+    assert (text, translated, source, target) == (EN, JA, "en", "ja")
+    assert text_words[1] == (2, 8) and translated_words[:3] == ((0, 1), (1, 2), (2, 4))
+    ja, en = popup.translation, popup.original
+    ja.buttons[5].click()
+    assert (lit(ja), lit(en), popup.partner.text()) == (["老人"], ["old", "man"], "In this sentence: old man")
+    popup.hear_word.click()
+    en.buttons[8].click()
+    assert (lit(ja), lit(en), popup.partner.accessibleName()) == (["老人"], ["old", "man"], "In this sentence: 老人")
+    assert popup.language == "en" and popup.download.text() == "Download English dictionary"
+    popup.hear_word.click()
+    popup.hear_sentence.click()
+    assert spoken == [("老人", "ja"), ("man", "en"), (EN, "en")]
+    assert en.buttons[4].accessibleDescription() == "In this sentence: 剣"
+
+    QApplication.sendEvent(ja.buttons[8], QEvent(QEvent.Enter))
+    assert (lit(ja), lit(en), popup.word.text()) == (["剣"], ["sword"], "man")
+    QApplication.sendEvent(ja.buttons[8], QEvent(QEvent.Leave))
+    assert (lit(ja), lit(en)) == (["老人"], ["old", "man"])
+
+    ja.buttons[1].click()
+    assert (lit(ja), lit(en)) == (["は"], [])
+    assert popup.partner.text() == "No English word of its own in this sentence"
+    assert [part.paired for part in ja.buttons[:3]] == [True, False, True]
+    popup.window.close()
+
+
+def test_the_keyboard_goes_to_the_partner_in_the_other_sentence():
+    _, popup, _ = line_window()
+    until(lambda: popup.original.partners)
+    popup.translation.buttons[8].click()
+    key(popup, Qt.Key_Down)
+    assert (popup.language, popup.word.text(), popup._focused()) == ("en", "sword", popup.original.buttons[4])
+    key(popup, Qt.Key_Down)  # there is no third one
+    key(popup, Qt.Key_Left)
+    assert popup.word.text() == "new"
+    key(popup, Qt.Key_Left)
+    key(popup, Qt.Key_Up)  # "a" has no partner
+    assert popup.word.text() == "私" and lit(popup.original) == ["I"]
+    popup.original.buttons[4].setFocus(Qt.TabFocusReason)
+    assert lit(popup.translation) == ["剣"] and popup.word.text() == "私"
+    key(popup, Qt.Key_Right)  # from where the focus is
+    assert popup.word.text() == "from"
+    popup.window.close()
+
+
+def test_the_original_can_stand_in_the_order_of_the_translation():
+    app, popup, spoken = line_window()
+    saved = []
+    app.save = lambda: saved.append(app.settings.word_order)
+    assert popup.reorder.isHidden()
+    until(lambda: popup.original.partners)
+    row, before = popup.original, popup.window.height()
+    assert popup.reorder.text() == popup.reorder.accessibleName() == "Japanese word order"
+    assert not popup.reorder.isHidden() and standing(row) == [word.text for word in row.words]
+    popup.reorder.click()
+    assert saved == [True] and popup.window.height() - before < 60
+    assert standing(row) == "I yesterday at the market from the old man a new sword bought".split()
+    assert [[row.words[number].text for number in group] for group in popup.groups] == [
+        ["I"], ["yesterday"], ["at", "the", "market"], ["from", "the", "old", "man"], ["a", "new"], ["sword"], ["bought"]]
+    assert row.buttons[12].rows[0][0] == "yesterday"  # the dot belongs to the end of the sentence
+    row.buttons[0].click()
+    key(popup, Qt.Key_Right)
+    assert popup.word.text() == "yesterday" and lit(popup.translation) == ["昨日"]
+    popup.hear_sentence.click()
+    assert spoken == [(EN, "en")] and popup.sentence == EN
+    popup.window.close()
+    QApplication.processEvents()
+
+    popup.show_word("", -1, "ja", QPoint(5, 5), app.settings.sources[0].id)
+    until(lambda: popup.original.partners)
+    assert popup.reorder.isChecked() and standing(popup.original)[1] == "yesterday"
+    popup.reorder.click()
+    assert saved == [True, False] and standing(popup.original) == [word.text for word in popup.original.words]
+    assert popup.original.buttons[12].rows[0][0] == "yesterday."
+    popup.window.close()
+
+
+@pytest.mark.parametrize("partners, groups", [
+    (((), (1,), (0,), ()), [[2, 3], [0, 1]]),  # none at the start and the end
+    (((0, 3), (1,), (3,)), [[0], [1], [2]]),  # several: at the first
+    (((2,), (), (0,), (2,)), [[1, 2], [0, 3]]),
+    (((), (5,), ()), [[0, 1, 2]]),
+])
+def test_words_without_a_partner_stay_with_their_neighbour(partners, groups):
+    assert word_popup.in_order(partners) == groups
+
+
+def test_the_same_order_has_no_button():
+    _, popup, _ = line_window(("Good morning", "Guten Morgen"), learn="de", pairs=lambda *_: ((0,), (1,)))
+    until(lambda: popup.original.partners)  # no dictionary is there, and the words are
+    assert popup.reorder.isHidden()
+    popup.translation.buttons[1].click()
+    assert lit(popup.original) == ["morning"] and popup.download.text() == "Download German dictionary"
+    assert popup.word.text() == "Morgen" and "No entry" not in popup.status.text()
+    popup.window.close()
+
+
+def test_the_window_never_waits_and_a_late_answer_is_thrown_away():
+    go, asked, threads = threading.Event(), [], []
+
+    def pairs(text, *_):
+        asked.append(text)
+        threads.append(threading.current_thread())
+        assert go.wait(20)
+        return ((0,), (1,))
+    _, popup, _ = line_window(("One two", "Eins zwei"), ("Three four", "Drei vier"), ("Five six", "Fünf sechs"),
+                              learn="de", pairs=pairs)
+    until(lambda: asked)
+    assert popup.window.isVisible() and threads[0] is not threading.main_thread()
+    popup.translation.buttons[0].click()
+    assert popup.word.text() == "Fünf" and not popup.partner.text() and not lit(popup.translation)
+    height = popup.window.height()
+    popup.earlier.rows[1].open.click()
+    popup.earlier.rows[2].open.click()
+    QTest.qWait(30)
+    assert asked == ["Five six"]  # one at a time
+    popup.translation.buttons[0].click()
+    go.set()
+    until(lambda: popup.original.partners)
+    assert asked == ["Five six", "One two"] and lit(popup.original) == ["One"]
+    assert list(popup.pairs)[0][0] == "One two" and len(popup.pairs) == 1 and popup.window.height() == height
+    popup.earlier.rows[1].open.click()
+    until(lambda: popup.original.partners)
+    popup.earlier.rows[2].open.click()
+    assert popup.original.partners and len(asked) == 3  # kept while the window is open
+
+    go.clear()
+    popup.earlier.rows[0].open.click()
+    until(lambda: len(asked) == 4)
+    popup.window.close()
+    go.set()
+    until(lambda: not popup.asking)
+    assert not popup.pairs and not popup.original.partners and not popup.partner.text()
+    assert not popup.original.text and not popup.translation.text and not popup.groups
+
+
+@pytest.mark.parametrize("answer", [lambda *_: ((), ()), lambda *_: ()])
+def test_without_partners_the_window_works_as_before(answer):
+    _, popup, _ = line_window(("One two", "Eins zwei"), learn="de", pairs=answer)
+    until(lambda: popup.pairs)
+    popup.translation.buttons[0].click()
+    assert popup.translation.buttons[0].isChecked() and not lit(popup.translation) and popup.reorder.isHidden()
+    assert popup.translation.buttons[0].paired is None and not popup.partner.text()
+    popup.window.close()
+
+
+def test_japanese_without_its_dictionary_stays_whole():
+    asked = []
+    _, popup, spoken = line_window((EN, "私は剣を買った。"), pairs=lambda *args: asked.append(args))
+    assert not popup.translation.words and popup.translation.whole.text() == "私は剣を買った。"
+    assert popup.download.text() == "Download Japanese dictionary"
+    popup.original.buttons[4].click()
+    assert popup.word.text() == "sword" and popup.download.text() == "Download English dictionary"
+    key(popup, Qt.Key_Up)
+    assert popup.language == "ja" and popup.download.text() == "Download Japanese dictionary"
+    QTest.mouseClick(popup.original.buttons[4], Qt.LeftButton)
+    QTest.mouseClick(popup.translation.whole, Qt.LeftButton)
+    popup.hear_sentence.click()
+    assert spoken == [("私は剣を買った。", "ja")]
+    QTest.qWait(20)
+    assert not asked
+    popup.window.close()
+
+
+def test_only_the_original_shows_as_one_sentence():
+    asked = []
+    _, popup, _ = line_window(("It rains", ""), pairs=lambda *args: asked.append(args))
+    QTest.qWait(20)
+    assert popup.sentence == "It rains" and popup.second.isHidden() and not popup.translation.name.text()
+    popup.buttons[1].click()
+    assert popup.word.text() == "rains" and popup.partner.isHidden() and not asked
+    popup.window.close()
+
+
+@pytest.mark.parametrize("name", theme.THEMES)
+@pytest.mark.parametrize("accent", [*theme.ACCENTS.values(), "#000000", "#0000FF"])
+def test_a_lit_word_can_be_read_and_differs_from_the_others_in_brightness(name, accent):
+    colors = theme.palette(name, accent)
+    assert theme.contrast(colors["card"], colors["ink"]) >= 4.5
+
+
+def test_word_order_is_remembered(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    assert not settings_module.load().word_order
+    settings_module.save(Settings(word_order=True))
+    assert settings_module.load().word_order
