@@ -1075,7 +1075,8 @@ class Dictionary(QObject):
         self._rows = {}
 
     def words(self, text, language) -> tuple:
-        """Every Word of a sentence in its order, () if the language's dictionary is not there."""
+        """Every Word of a sentence in its order. Without the dictionary of the language they have no meaning, and for
+        Japanese and Chinese, which need it to tell the words apart, it is ()."""
         if language not in models.DICTIONARY:
             return ()
         result = []
@@ -1100,7 +1101,8 @@ class Dictionary(QObject):
                                            _short(entry.meanings) if entries else ""))
                         at = next((span[0] for span in spans if span[0] >= end), token.end())
         except (OSError, sqlite3.Error):
-            return ()
+            return () if language in ("ja", "zh") else tuple(
+                Word(token[0], *token.span()) for token in _WORD.finditer(text))
         return tuple(result)
 
     def spans(self, text, language) -> tuple:

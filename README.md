@@ -37,7 +37,7 @@ light enough to stay on while you play.
 | **Live subtitles for any app** | Words and translation appear while people talk, or as whole sentences |
 | **Up to four apps at once** | Your game, your call and your browser each get their own subtitles |
 | **Your own voice** | Speak into your microphone and see your words with their translation |
-| **Click a word** | See its meaning and reading, and hear it spoken, without internet |
+| **Click a word** | See its meaning and reading, which word of the other sentence it belongs to, and hear it spoken, without internet |
 | **Names in Discord calls** | See who said each line, also when people talk at once |
 | **Layouts** | Gaming, Cinema, Communication or your own, switched by a shortcut or by the app in front |
 | **Private** | No account, no tracking, no server. Your audio and subtitles never leave your PC |
