@@ -22,6 +22,9 @@ WINDOWS = [("HKEY_LOCAL_MACHINE\\Zira", "Zira", {"en"}), ("HKEY_LOCAL_MACHINE\\K
 def data(tmp_path, monkeypatch):
     monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
     yield
+    for thread in threading.enumerate():
+        if thread.name == "voices":  # it still stops its sound after close(), and the next test would count that
+            thread.join(5)
     speakers.Speaker.forget()
 
 
