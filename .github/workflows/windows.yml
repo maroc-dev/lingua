@@ -9,8 +9,31 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}  # there, each merge gets its release
-# The rules of main ask for the first three jobs by name. None of them may need another: a skipped check counts as passed.
+# The rules of main ask for Lint, Tests and installer and Graphics card by name. A skipped check counts as passed, so the two
+# long ones may only be skipped when "changes" surely found nothing but text. If it fails, its output is empty and they run.
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      text: ${{ steps.look.outputs.text }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # a pull request is checked out as its merge into main, and the first parent is main
+      # These files are not in the installer and no test reads them. NOTICE.md and LICENSE are, so they are not in the list.
+      - name: Look if a pull request changes only text
+        id: look
+        if: github.base_ref == 'main'  # only pull requests to main have it
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^(docs/.+\.(md|png)|(README|CONTRIBUTING|CODE_OF_CONDUCT|PRIVACY|SECURITY)\.md)$' <<< "$files"; then
+            echo "Only text, so the long checks are skipped."
+            echo "text=true" >> "$GITHUB_OUTPUT"
+          fi
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -29,6 +52,8 @@ jobs:
       - run: ruff check .
   build:
     name: Tests and installer
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.text != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 90  # with building CTranslate2, which happens only after a change of its script
     outputs:
@@ -146,6 +171,8 @@ jobs:
   # A job of its own, so the files for the software graphics card never touch the machine that builds the installer.
   graphics:
     name: Graphics card
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.text != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:

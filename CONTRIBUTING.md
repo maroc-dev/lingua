@@ -72,11 +72,13 @@ python -m pytest
    | Check | What it does | Takes about |
    |---|---|---|
    | Lint | `ruff check .` | 1 minute |
-   | Tests and installer | All tests on Windows, then builds, installs, uses and removes Lingua | 12 minutes |
+   | Tests and installer | All tests on Windows, then builds, installs, uses and removes Lingua | 16 minutes |
    | Graphics card | Hears sentences again on a graphics card made of software | 3 minutes |
 
    The second one takes much longer when it has to build CTranslate2: after a change of `installer/build_ctranslate2.py`, or when
    GitHub has thrown away the kept build, which it does after a week without use.
+
+   If you change only text, such as the README or the pages and pictures in `docs`, the two long checks are skipped.
 
 4. A maintainer reads it, may ask for changes, and merges it.
 
