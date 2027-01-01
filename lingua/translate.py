@@ -18,6 +18,10 @@ from voxgo.runtime.priority import model_threads
 TARGET_WORDS = {"opus-en-zh": "<unk>", "opus-en-pt": ">>pt_br<<"}
 TURN = 0.05  # seconds that the search for word pairs keeps live subtitles waiting at a time
 SAID = re.compile(r"[^\W_]")
+# English words that are seldom a part of the word beside them, such as "me" in "send me".
+SMALL = re.compile(r"(?:I|you|s?he|it|we|they|me|him|hers?|us|them|my|your|his|its|our|their|is|are|am|was|were|be|do|does|did|an?|the"
+                   r"|to|of|in|on|at|by|for|from|with|behind|under|over|and|or|but|not|no|this|that|these|those)(?:'\w+)?", re.I)
+KANA = re.compile("[ぁ-ゟ]")  # は, を or だ: alone they have no partner
 # A tag for the model, never something a person said.
 CONTROL = re.compile(r">>\w+<<")
 # Full stops, and the quote or bracket that closes with them. Chinese needs no space before the next sentence.
@@ -99,12 +103,22 @@ def _owners(offsets, text, words):
     return found
 
 
-def _partners(drops):
+def _partners(drops, phrase=()):
     """drops[word of the translation][word of the text]: how much less likely the first is without the second. Measured with
-    sentences in all directions: each word goes only to the one that needs it most, as a wrong partner is worse than none."""
-    most = [max(column) for column in zip(*drops)]
-    return [tuple(word for word, drop in enumerate(row) if drop > 1 and drop >= most[word] and drop >= 0.7 * max(row))
-            for row in drops]
+    sentences in all directions: each word goes only to the one that needs it most, as a wrong partner is worse than none.
+    One word of a phrase such as "old man" can be enough to expect 老人, so those of the text in `phrase` need less beside
+    a partner."""
+    most, result = [max(column) for column in zip(*drops)], []
+    for row in drops:
+        own = [drop > 1 and drop >= most[word] for word, drop in enumerate(row)]
+        found = {word for word, drop in enumerate(row) if own[word] and drop >= 0.7 * max(row)}
+        beside = found
+        while beside:
+            beside = {word for near in beside for word in (near - 1, near + 1)
+                      if word in phrase and own[word] and row[word] >= 0.2 * max(row)} - found
+            found |= beside
+        result.append(tuple(sorted(found)))
+    return result
 
 
 class Translator:
@@ -182,13 +196,20 @@ class Translator:
                 places = [(0, len(text))], [(0, len(translated))]
             for (start, end), (first, last) in zip(*places):
                 here = [index for index, word in enumerate(text_words) if start <= word[0] < end]
-                there = [index for index, word in enumerate(translated_words) if first <= word[0] < last]
+                there = [index for index, word in enumerate(translated_words) if first <= word[0] < last
+                         and not KANA.fullmatch(translated, *word)]
                 if here and there:
                     drops = self._drops(key, model, text[start:end], translated[first:last], source, target,
                                         [(text_words[index][0] - start, text_words[index][1] - start) for index in here],
                                         [(translated_words[index][0] - first, translated_words[index][1] - first)
                                          for index in there])
-                    for index, partners in zip(there, _partners(drops)):
+                    if target == "en":  # the model can tell "old" from "an", so 古い would get the "an"
+                        drops = [[drop / 2 for drop in row] if SMALL.fullmatch(translated, *translated_words[index]) else row
+                                 for index, row in zip(there, drops)]
+                    # Languages with spaces write a phrase as more words, and the first one would get all partners.
+                    phrase = {number for number, index in enumerate(here) if target in ("ja", "zh")
+                              and not SMALL.fullmatch(text, *text_words[index])}
+                    for index, partners in zip(there, _partners(drops, phrase)):
                         found[index] = tuple(here[partner] for partner in partners)
         except Exception as exc:
             logger.warning("no word pairs: {}", type(exc).__name__)  # the message could hold what was said

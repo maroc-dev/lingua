@@ -1,4 +1,5 @@
-"""Which word of the original became which word of the translation, with a fake model."""
+"""Which word of the original became which word of the translation, with a fake model and once with a real one."""
+import os
 import re
 from types import SimpleNamespace
 
@@ -97,3 +98,30 @@ def test_a_piece_in_two_words_belongs_to_one():
 
 def test_a_wrong_partner_is_worse_than_none():
     assert translate._partners([[9, 0.5, 0], [6, 0.9, 0], [0, 0, 5], [0, 4, 4.5]]) == [(0,), (), (2,), (1,)]
+
+
+def test_a_phrase_is_one_word_only_beside_a_partner():
+    drops = [[0, 6.7, 1.6, 0, 2], [0, 0, 0, 9, 0]]
+    assert translate._partners(drops) == [(1,), (3,)]
+    assert translate._partners(drops, {0, 1, 2, 3, 4}) == [(1, 2), (3,)]  # the last one is too far away
+
+
+def test_small_words_do_not_take_the_partner_of_others(translator, monkeypatch):
+    seen = []
+    monkeypatch.setattr(translate, "_partners", lambda drops, phrase: seen.append((drops, phrase)) or [()] * len(drops))
+    monkeypatch.setattr(translator, "_drops", lambda *args: [[4, 2]] * len(args[-1]))
+    translator.pairs("古い 剣", "an old sword", "ja", "en", ((0, 2), (3, 4)), words("an old sword"))
+    translator.pairs("send me", "剣を見せて", "en", "ja", words("send me"), ((0, 1), (1, 2), (2, 5)))
+    assert seen == [([[2, 1], [4, 2], [4, 2]], set()), ([[4, 2], [4, 2]], {0})]  # を is not asked
+
+
+@pytest.mark.skipif(not os.environ.get("LINGUA_SOUND_TESTS"), reason="downloads 79 MB, so only on GitHub, like the speech models")
+def test_a_real_model_translates_and_finds_the_pairs(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINGUA_DATA", str(tmp_path))
+    models.download("opus-en-de")
+    translator, text = translate.Translator(), "The dragon sleeps under the old castle."
+    translated = translator.translate(text, "en", "de")
+    found = pairs(translator, text, translated)
+    german = {text[slice(*words(text)[partner])]: translated[slice(*place)]
+              for place, partners in zip(words(translated), found) for partner in partners}
+    assert (german["dragon"], german["sleeps"], german["old"]) == ("Drache", "schläft", "alten"), (translated, german)

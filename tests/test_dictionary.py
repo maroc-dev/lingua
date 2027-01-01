@@ -1286,6 +1286,11 @@ def test_words_without_a_partner_stay_with_their_neighbour(partners, groups):
     assert word_popup.in_order(partners) == groups
 
 
+def test_small_words_of_japanese_stay_behind_theirs():  # 昨日 の 夜 、 映画 を 見ました and "saw a movie last night"
+    assert word_popup.in_order(((3,), (), (4,), (2,), (), (0,)), behind=True) == [[5], [3, 4], [0, 1], [2]]
+    assert word_popup.in_order(((), (1,), (0,)), behind=True) == [[2], [0, 1]]
+
+
 def test_the_same_order_has_no_button():
     _, popup, _ = line_window(("Good morning", "Guten Morgen"), learn="de", pairs=lambda *_: ((0,), (1,)))
     until(lambda: popup.original.partners)  # no dictionary is there, and the words are

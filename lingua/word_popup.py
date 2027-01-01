@@ -165,18 +165,19 @@ class Sentence(QScrollArea):
         return " … ".join(self.text[start:end] for start, end in pieces)
 
 
-def in_order(partners):
+def in_order(partners, behind=False):
     """The numbers of the words in the order of their partners, in groups with the same first one. A word without a
-    partner stays in front of the next word that has one, or behind the last one. At least one has to have one."""
+    partner stays in front of the next word that has one, or behind the last one. behind: the other way round, because
+    the small words of Japanese follow theirs. At least one has to have a partner."""
     groups, waiting, last = {}, [], None
-    for number, found in enumerate(partners):
+    for number, found in sorted(enumerate(partners), reverse=behind):
         waiting.append(number)
         if found:
             last = found[0]
             groups.setdefault(last, []).extend(waiting)
             waiting = []
     groups[last] += waiting
-    return [groups[key] for key in sorted(groups)]
+    return [sorted(groups[key]) for key in sorted(groups)]
 
 
 class EarlierLine(QWidget):
@@ -526,7 +527,7 @@ class WordPopup:
                 part.paired = bool(partners)
                 part.setAccessibleDescription(self._partner(row, part.number))
                 part.update()
-        self.groups = in_order(self.original.partners)
+        self.groups = in_order(self.original.partners, behind=self.original.language == "ja")
         if sum(self.groups, []) == self.original.order:
             self.groups = []
         self.reorder.setText(f"{self.translation.name.text()} word order")
