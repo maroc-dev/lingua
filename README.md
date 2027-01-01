@@ -22,9 +22,6 @@ Speech recognition, translation, dictionaries and voices all run on your own com
 
 </div>
 
-> [!NOTE]
-> Lingua is an early version and still being tested. Discord speaker names have not been tried with a real account yet.
-
 ## Why Lingua
 
 You learn a language by meeting it often, in things you care about. But most games, calls and streams have no subtitles in the
@@ -82,7 +79,9 @@ The recommended ones are all you need to start. Lingua downloads only what you c
 | | Recommended | Download |
 |---|---|---|
 | **Speech** | TinyASR | 32 to 39 MB for each language |
-| **Translation** | FuguMT or OPUS-MT, to or from English | 64 to 159 MB |
+| **Translation** | FuguMT, for Japanese to English and English to Japanese | 64 or 124 MB |
+| | OPUS-MT, for Chinese, German, Portuguese and Russian to or from English, and Korean to English | 79 to 159 MB |
+| | M2M100, for English to Korean and between two languages other than English | 496 MB |
 | **Voice** | Darian Clear, English | Included |
 
 <details>
@@ -93,8 +92,7 @@ The recommended ones are all you need to start. Lingua downloads only what you c
 | Speech | Nemotron Live | 682 MB | Shows words while people talk, one model for every language |
 | | Whisper Base | 148 MB | Shows each sentence after it was said |
 | | Whisper Small | 486 MB | The same, best with one app |
-| Translation | M2M100 | 496 MB | Slower, one model for every language |
-| | M2M100 Large | 1.3 GB | Slowest, usually reads more naturally |
+| Translation | M2M100 Large | 1.3 GB | Slowest, usually reads more naturally |
 | Corrections | Parakeet | 672 MB | Hears each sentence again on the processor |
 | | Whisper Large Turbo | 574 MB | The same on a graphics card |
 | Voices | Chotu-TTS | 5 MB | English, six voices |
