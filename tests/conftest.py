@@ -6,9 +6,9 @@ import tempfile
 from contextlib import suppress
 
 import pytest
-from PyQt5.QtCore import QCoreApplication
 
-from lingua.layouts import Layouts
+from lingua.layouts import Layouts  # before Qt, see lingua/__init__.py, or the translator crashes on Windows
+from PyQt5.QtCore import QCoreApplication
 
 os.environ["LINGUA_DATA"] = tempfile.mkdtemp(prefix="lingua-tests-")  # whatever a test forgets, never the real settings
 if sys.platform == "win32" and "GITHUB_ACTIONS" in os.environ:
