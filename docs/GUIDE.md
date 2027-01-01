@@ -47,6 +47,15 @@ language you speak. It has its own subtitles, next to those of your game or call
 Click a word in the subtitles for its meaning and sound. This works after `Ctrl+Alt+E`, or at any time with **Click without edit
 mode** in the right click menu. Clicks on the subtitles then no longer reach the app underneath.
 
+The window shows the translation and the original below each other. Point at a word, or click it, and the words that mean the same
+in the other sentence light up with it. Words without a partner are a little greyer: small words and idioms often have none. Lingua
+calculates the pairs on your PC, so they can be wrong. They need a dictionary only for Japanese and Chinese.
+
+**Japanese word order**, or that of the language you are learning, puts the words of the original in the order of the translation, so
+both are easier to follow. It only changes how the words stand there.
+
+On the keyboard, the left and right arrows go from word to word, and up and down to the other sentence.
+
 **Furigana above kanji** (Japanese) and **Pinyin above words** (Chinese) show how to say each word, like はし above 橋. Press
 `Ctrl+Alt+E` and open the quick settings of the subtitles to turn them on. They need the dictionary of the language.
 
